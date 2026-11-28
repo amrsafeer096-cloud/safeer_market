@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -267,8 +268,17 @@ class UnifiedDashboardScreen extends ConsumerStatefulWidget {
 
 class _UnifiedDashboardScreenState
     extends ConsumerState<UnifiedDashboardScreen> {
+  static const _alarmUrl =
+      'https://jugdxfhmjakmzjvfltjv.supabase.co/storage/v1/object/public/product_images/new_order.mp3.ogg';
+
   final AudioPlayer _audioPlayer = AudioPlayer();
   int _pendingCount = 0;
+
+  /// Browser autoplay lock (mobile Chrome/Safari): first user gesture unlocks.
+  var _audioUnlocked = !kIsWeb;
+
+  /// Soft cue until the preparer/taker taps once to enable sound on web.
+  var _showAudioUnlockCue = kIsWeb;
 
   /// Orders placed on this device via «تلقي الطلبات»; they must not ring
   /// the local alarm (other devices still hear them).
@@ -287,6 +297,55 @@ class _UnifiedDashboardScreenState
     HardwareKeyboard.instance.removeHandler(_onHardwareEscape);
     _audioPlayer.dispose();
     super.dispose();
+  }
+
+  /// Satisfies mobile-web autoplay policy so later alarm plays are allowed.
+  Future<void> _unlockAudio({bool playPreview = false}) async {
+    try {
+      if (!_audioUnlocked) {
+        await _audioPlayer.setReleaseMode(ReleaseMode.stop);
+        await _audioPlayer.setVolume(0.01);
+        await _audioPlayer.play(UrlSource(_alarmUrl));
+        await _audioPlayer.stop();
+        await _audioPlayer.setVolume(1);
+      }
+      _audioUnlocked = true;
+      if (mounted && _showAudioUnlockCue) {
+        setState(() => _showAudioUnlockCue = false);
+      }
+      if (playPreview && mounted) {
+        await _audioPlayer.setReleaseMode(ReleaseMode.stop);
+        await _audioPlayer.play(UrlSource(_alarmUrl));
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        if (mounted) await _audioPlayer.stop();
+      }
+    } catch (error) {
+      debugPrint('admin alarm unlock failed: $error');
+      if (mounted) {
+        setState(() => _showAudioUnlockCue = true);
+      }
+    }
+  }
+
+  Future<void> _startAlarmLoop() async {
+    if (!_audioUnlocked && kIsWeb) {
+      if (mounted && !_showAudioUnlockCue) {
+        setState(() => _showAudioUnlockCue = true);
+      }
+      return;
+    }
+    try {
+      await _audioPlayer.setReleaseMode(ReleaseMode.loop);
+      await _audioPlayer.play(UrlSource(_alarmUrl));
+    } catch (error) {
+      debugPrint('admin alarm play failed: $error');
+      if (kIsWeb && mounted) {
+        setState(() {
+          _audioUnlocked = false;
+          _showAudioUnlockCue = true;
+        });
+      }
+    }
   }
 
   /// Always consumes Esc while the admin dashboard is alive.
@@ -371,12 +430,9 @@ class _UnifiedDashboardScreenState
     if (placingPhoneOrder) return;
 
     if (!muted && currentPending > _pendingCount) {
-      _audioPlayer.setReleaseMode(ReleaseMode.loop).then((_) {
-        _audioPlayer.play(UrlSource(
-            'https://jugdxfhmjakmzjvfltjv.supabase.co/storage/v1/object/public/product_images/new_order.mp3.ogg'));
-      });
+      unawaited(_startAlarmLoop());
     } else if (muted || currentPending == 0) {
-      _audioPlayer.stop();
+      unawaited(_audioPlayer.stop());
     }
     _pendingCount = currentPending;
   }
@@ -521,6 +577,12 @@ class _UnifiedDashboardScreenState
     // Staff session drives tabs; profile admin / PIN still unlocks sidebar tools.
     final bool showAdminFeatures =
         isAdmin || isSuperAdmin || staffSession.isAdmin || staffSession.isTaker;
+    // Preparers share the same order-status workspace + new-order alarm bell.
+    final bool showOrderAlarms =
+        showAdminFeatures || staffSession.isPreparer;
+    // Same blue management chrome for takers/admins and preparers.
+    final bool useManagementChrome =
+        showAdminFeatures || staffSession.isPreparer;
     // System sidebar (products / magazines / notifications / …) is admin-only.
     final bool showSystemSidebar = staffSession.isAdmin;
     final palette = context.palette;
@@ -554,7 +616,7 @@ class _UnifiedDashboardScreenState
       _seenUnread = null;
     }
 
-    if (showAdminFeatures) {
+    if (showOrderAlarms) {
       ref.listen(liveOrdersProvider, (previous, next) {
         next.whenData(_handleAlarms);
       });
@@ -707,7 +769,16 @@ class _UnifiedDashboardScreenState
             }
             return KeyEventResult.ignored;
           },
-          child: Scaffold(
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: showOrderAlarms
+                ? (_) {
+                    if (!_audioUnlocked || _showAudioUnlockCue) {
+                      unawaited(_unlockAudio());
+                    }
+                  }
+                : null,
+            child: Scaffold(
         backgroundColor:
             palette.isDark ? palette.background : const Color(0xFFF4F6F8),
         drawer: (!isDesktop && showSystemSidebar)
@@ -718,7 +789,7 @@ class _UnifiedDashboardScreenState
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                showAdminFeatures
+                useManagementChrome
                     ? l10n.adminAppBarTitleManagement(l10n.appTitle)
                     : l10n.adminAppBarTitleWorkspace(l10n.appTitle),
                 style:
@@ -730,8 +801,9 @@ class _UnifiedDashboardScreenState
               ),
             ],
           ),
-          backgroundColor:
-              showAdminFeatures ? Colors.blue.shade900 : AppColors.primaryDark,
+          backgroundColor: useManagementChrome
+              ? Colors.blue.shade900
+              : AppColors.primaryDark,
           foregroundColor: Colors.white,
           elevation: 0,
           automaticallyImplyLeading: false,
@@ -741,23 +813,51 @@ class _UnifiedDashboardScreenState
               ? null
               : Row(mainAxisSize: MainAxisSize.min, children: leading),
           actions: [
-            if (showAdminFeatures) ...[
+            if (showOrderAlarms) ...[
               Builder(builder: (context) {
                 final muted = ref.watch(adminOrderAlarmMutedProvider);
+                final needsUnlockCue =
+                    !muted && (_showAudioUnlockCue || !_audioUnlocked);
                 return IconButton(
                   key: const Key('admin-alarm-mute'),
                   tooltip: muted
                       ? 'تشغيل منبّه الطلبات'
-                      : 'كتم منبّه الطلبات',
-                  icon: Icon(
-                    muted
-                        ? Icons.notifications_off_rounded
-                        : Icons.notifications_active_rounded,
+                      : needsUnlockCue
+                          ? 'اضغط لتفعيل صوت التنبيه'
+                          : 'كتم منبّه الطلبات',
+                  icon: Badge(
+                    isLabelVisible: muted || needsUnlockCue,
+                    backgroundColor:
+                        muted ? Colors.orange.shade700 : Colors.amber.shade700,
+                    smallSize: 10,
+                    child: Icon(
+                      muted
+                          ? Icons.notifications_off_rounded
+                          : needsUnlockCue
+                              ? Icons.notifications_none_rounded
+                              : Icons.notifications_active_rounded,
+                    ),
                   ),
-                  onPressed: () {
+                  onPressed: () async {
+                    // First tap on web: unlock audio (and unmute) without
+                    // immediately flipping into mute.
+                    if (!_audioUnlocked || _showAudioUnlockCue) {
+                      await _unlockAudio(playPreview: true);
+                      if (muted) {
+                        ref
+                            .read(adminOrderAlarmMutedProvider.notifier)
+                            .state = false;
+                      }
+                      return;
+                    }
                     final next = !muted;
-                    ref.read(adminOrderAlarmMutedProvider.notifier).state = next;
-                    if (next) _audioPlayer.stop();
+                    ref.read(adminOrderAlarmMutedProvider.notifier).state =
+                        next;
+                    if (next) {
+                      await _audioPlayer.stop();
+                    } else {
+                      await _unlockAudio(playPreview: true);
+                    }
                   },
                 );
               }),
@@ -816,28 +916,87 @@ class _UnifiedDashboardScreenState
             const SizedBox(width: 8),
           ],
         ),
-        body: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (isDesktop && showSystemSidebar)
-              AnimatedContainer(
-                key: const Key('admin-sidebar'),
-                duration: const Duration(milliseconds: 250),
-                curve: Curves.easeInOutCubic,
-                width: sidebarVisible ? _SidebarMenu.width : 0,
-                clipBehavior: Clip.hardEdge,
-                decoration: const BoxDecoration(),
-                child: const OverflowBox(
-                  alignment: AlignmentDirectional.centerStart,
-                  minWidth: _SidebarMenu.width,
-                  maxWidth: _SidebarMenu.width,
-                  child: _SidebarMenu(isDesktop: true),
+            if (showOrderAlarms &&
+                (_showAudioUnlockCue ||
+                    ref.watch(adminOrderAlarmMutedProvider)))
+              Material(
+                color: ref.watch(adminOrderAlarmMutedProvider)
+                    ? Colors.orange.shade50
+                    : Colors.amber.shade50,
+                child: InkWell(
+                  key: const Key('admin-alarm-unlock-banner'),
+                  onTap: () async {
+                    final muted = ref.read(adminOrderAlarmMutedProvider);
+                    await _unlockAudio(playPreview: true);
+                    if (muted) {
+                      ref.read(adminOrderAlarmMutedProvider.notifier).state =
+                          false;
+                    }
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          ref.watch(adminOrderAlarmMutedProvider)
+                              ? Icons.notifications_off_rounded
+                              : Icons.touch_app_rounded,
+                          color: ref.watch(adminOrderAlarmMutedProvider)
+                              ? Colors.orange.shade800
+                              : Colors.amber.shade900,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            ref.watch(adminOrderAlarmMutedProvider)
+                                ? 'منبّه الطلبات مكتوم — اضغط هنا أو على الجرس لتفعيله'
+                                : 'اضغط هنا مرة واحدة لتفعيل صوت تنبيه الطلبات الجديدة',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12.5,
+                              color: ref.watch(adminOrderAlarmMutedProvider)
+                                  ? Colors.orange.shade900
+                                  : Colors.amber.shade900,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-            Expanded(child: menuBody),
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (isDesktop && showSystemSidebar)
+                    AnimatedContainer(
+                      key: const Key('admin-sidebar'),
+                      duration: const Duration(milliseconds: 250),
+                      curve: Curves.easeInOutCubic,
+                      width: sidebarVisible ? _SidebarMenu.width : 0,
+                      clipBehavior: Clip.hardEdge,
+                      decoration: const BoxDecoration(),
+                      child: const OverflowBox(
+                        alignment: AlignmentDirectional.centerStart,
+                        minWidth: _SidebarMenu.width,
+                        maxWidth: _SidebarMenu.width,
+                        child: _SidebarMenu(isDesktop: true),
+                      ),
+                    ),
+                  Expanded(child: menuBody),
+                ],
+              ),
+            ),
           ],
         ),
       ),
+          ),
         ),
       );
     });

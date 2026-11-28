@@ -39,7 +39,6 @@ import '../../features/notifications/presentation/screens/notifications_screen.d
 import '../../features/support/presentation/screens/customer_support_chat_screen.dart';
 import '../../features/wallet/presentation/screens/wallet_screen.dart';
 import '../../features/warehouse/presentation/screens/goods_receipt_screen.dart';
-import '../../features/warehouse/presentation/screens/warehouse_dashboard_screen.dart'; // شاشة الموبايل القديمة
 import '../../features/splash/presentation/screens/splash_screen.dart';
 import '../../features/onboarding/presentation/screens/onboarding_screen.dart';
 import '../providers/settings_providers.dart';
@@ -103,11 +102,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) =>
             _smoothPage(state, const OnboardingScreen()),
       ),
+      // Legacy `/warehouse` mobile prep screen → unified dashboard (preparers
+      // share حالة الطلب + notification bell / new-order sound there).
       GoRoute(
         path: AppRoutes.warehouse,
         name: 'warehouse',
-        pageBuilder: (context, state) =>
-            _smoothPage(state, const WarehouseDashboardScreen()),
+        redirect: (context, state) => AppRoutes.adminOrders,
       ),
       GoRoute(
         path: AppRoutes.goodsReceipt,
