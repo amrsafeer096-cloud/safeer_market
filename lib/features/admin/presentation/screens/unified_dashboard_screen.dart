@@ -2423,6 +2423,36 @@ class _PrepItemCard extends StatelessWidget {
                         color: isChecked ? palette.muted : palette.onSurface,
                       ),
                     ),
+                    if (item.stockLabel case final stock?)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Container(
+                          key: Key('prep-item-stock-${item.id}'),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: item.isStockShort
+                                ? Colors.red.shade50
+                                : palette.accent.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: item.isStockShort
+                                  ? Colors.red.shade400
+                                  : palette.accent.withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: Text(
+                            'المخزون: $stock',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w900,
+                              color: item.isStockShort
+                                  ? Colors.red.shade800
+                                  : palette.accent,
+                            ),
+                          ),
+                        ),
+                      ),
                     if (item.isWeighted)
                       Padding(
                         padding: const EdgeInsets.only(top: 2),

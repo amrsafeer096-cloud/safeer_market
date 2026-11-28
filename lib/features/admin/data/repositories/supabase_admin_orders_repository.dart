@@ -40,14 +40,20 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
         .from('order_items')
         .select(
           'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
-          'products(name, image_url, barcode, unit, is_weight_based)',
+          'products(name, image_url, barcode, unit, is_weight_based, '
+          'stock_quantity)',
         )
         .eq('order_id', orderId);
 
-    return rows.map((row) {
+    final items = <AdminOrderItem>[];
+    final missingStockIds = <String>{};
+    final missingStockBarcodes = <String>{};
+
+    for (final row in rows) {
       final product = _single(row['products']);
       final imageUrl = (product?['image_url'] as String?)?.trim();
       final barcode = _text(product?['barcode']);
+      final productId = _text(row['product_id']);
       final weight = switch (row['weight_in_grams']) {
         final num grams when grams > 0 => grams.toInt(),
         final String text => int.tryParse(text),
@@ -58,9 +64,20 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
       final weightBased = product?['is_weight_based'] == true ||
           positiveWeight != null ||
           _unitLooksWeighted(unit);
-      return AdminOrderItem(
+      num? stock = switch (product?['stock_quantity']) {
+        final num n => n,
+        final String t => num.tryParse(t),
+        _ => null,
+      };
+      if (stock == null) {
+        if (productId != null) missingStockIds.add(productId);
+        if (barcode != null && barcode.isNotEmpty) {
+          missingStockBarcodes.add(barcode);
+        }
+      }
+      items.add(AdminOrderItem(
         id: row['id'].toString(),
-        productId: _text(row['product_id']),
+        productId: productId,
         productName: (product?['name'] as String?)?.trim() ??
             L10n.current.deletedProduct,
         barcode: barcode,
@@ -72,8 +89,80 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
         weightInGrams: positiveWeight,
         notes: _text(row['notes']),
         isWeightBased: weightBased && positiveWeight != null,
-      );
-    }).toList();
+        stockQuantity: stock,
+      ));
+    }
+
+    // One batch fallback when the embed omitted stock (deleted join / RLS).
+    if (missingStockIds.isNotEmpty || missingStockBarcodes.isNotEmpty) {
+      final stockById = <String, num>{};
+      final stockByBarcode = <String, num>{};
+      try {
+        void ingest(List<Map<String, dynamic>> stockRows) {
+          for (final row in stockRows) {
+            final stock = switch (row['stock_quantity']) {
+              final num n => n,
+              final String t => num.tryParse(t),
+              _ => null,
+            };
+            if (stock == null) continue;
+            final id = row['id']?.toString();
+            final code = (row['barcode'] as String?)?.trim();
+            if (id != null) stockById[id] = stock;
+            if (code != null && code.isNotEmpty) {
+              stockByBarcode[code] = stock;
+            }
+          }
+        }
+
+        if (missingStockIds.isNotEmpty) {
+          ingest(await _client
+              .from('products')
+              .select('id, barcode, stock_quantity')
+              .inFilter('id', missingStockIds.toList()));
+        }
+        final stillMissingCodes = [
+          for (final code in missingStockBarcodes)
+            if (!stockByBarcode.containsKey(code)) code,
+        ];
+        if (stillMissingCodes.isNotEmpty) {
+          ingest(await _client
+              .from('products')
+              .select('id, barcode, stock_quantity')
+              .inFilter('barcode', stillMissingCodes));
+        }
+      } catch (_) {
+        // Prep UI still works without the badge.
+      }
+
+      return [
+        for (final item in items)
+          if (item.stockQuantity != null)
+            item
+          else
+            AdminOrderItem(
+              id: item.id,
+              productId: item.productId,
+              productName: item.productName,
+              barcode: item.barcode,
+              imageUrl: item.imageUrl,
+              unit: item.unit,
+              quantity: item.quantity,
+              price: item.price,
+              weightInGrams: item.weightInGrams,
+              notes: item.notes,
+              isWeightBased: item.isWeightBased,
+              stockQuantity: (item.productId != null
+                      ? stockById[item.productId!]
+                      : null) ??
+                  (item.barcode != null
+                      ? stockByBarcode[item.barcode!]
+                      : null),
+            ),
+      ];
+    }
+
+    return items;
   }
 
   @override

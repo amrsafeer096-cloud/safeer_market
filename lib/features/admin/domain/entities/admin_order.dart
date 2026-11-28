@@ -71,6 +71,7 @@ class AdminOrderItem {
     this.weightInGrams,
     this.notes,
     this.isWeightBased = false,
+    this.stockQuantity,
   });
 
   /// `order_items.id`.
@@ -95,6 +96,9 @@ class AdminOrderItem {
   /// Optional per-item instruction («ملاحظة للصنف»).
   final String? notes;
 
+  /// Live `products.stock_quantity` at fetch time (prep screen).
+  final num? stockQuantity;
+
   String? get trimmedNotes {
     final t = notes?.trim();
     return (t == null || t.isEmpty) ? null : t;
@@ -104,6 +108,31 @@ class AdminOrderItem {
   bool get isWeighted => weightInGrams != null && weightInGrams! > 0;
 
   double get total => price * quantity;
+
+  /// Compact stock label for the preparer badge, e.g. `14` or `1.25`.
+  String? get stockLabel {
+    final stock = stockQuantity;
+    if (stock == null) return null;
+    if (stock == stock.roundToDouble()) return '${stock.round()}';
+    var text = stock.toStringAsFixed(3);
+    while (text.contains('.') && text.endsWith('0')) {
+      text = text.substring(0, text.length - 1);
+    }
+    if (text.endsWith('.')) text = text.substring(0, text.length - 1);
+    return text;
+  }
+
+  /// Out of stock, or less than the quantity / weight this line needs.
+  bool get isStockShort {
+    final stock = stockQuantity;
+    if (stock == null) return false;
+    if (stock <= 0) return true;
+    if (isWeighted) {
+      final neededKg = weightInGrams! / 1000.0;
+      return stock + 1e-9 < neededKg;
+    }
+    return stock < quantity;
+  }
 
   /// Badge / subtitle for preparers: weight label or «1 قطعة».
   String get quantityLabel {
