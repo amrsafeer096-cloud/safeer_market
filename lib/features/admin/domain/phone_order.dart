@@ -194,6 +194,12 @@ class PhoneOrderCustomer {
   /// All non-empty phone slots in order (up to 5).
   List<String?> get phoneSlots => [phone, phone2, phone3, phone4, phone5];
 
+  /// True when a real Fujitsu customer number is linked (not null / 0).
+  bool get hasFujitsuCustomerCode {
+    final code = fujitsuCustomerNo;
+    return code != null && code > 0;
+  }
+
   /// Stable across searches, for list keys and "is this the same caller".
   String get key => userId ?? 'pos-$posCustomerId';
 

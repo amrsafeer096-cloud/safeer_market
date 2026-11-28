@@ -7,6 +7,7 @@ import '../../../auth/domain/customer_phone.dart';
 import '../../domain/phone_order.dart';
 import '../providers/phone_order_providers.dart';
 import 'customer_phones_editor.dart';
+import 'fujitsu_customer_code_badge.dart';
 import 'structured_address_fields.dart';
 
 String? _optional(TextEditingController c) =>
@@ -278,17 +279,12 @@ class _CustomerDetailsSheetState extends ConsumerState<CustomerDetailsSheet> {
                           TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
                     ),
                   ),
-                  if (_customer.fujitsuCustomerNo != null)
+                  if (_customer.hasFujitsuCustomerCode)
                     Padding(
                       padding: const EdgeInsetsDirectional.only(end: 8),
-                      child: Text(
-                        'رقم العميل: ${_customer.fujitsuCustomerNo}',
+                      child: KeyedSubtree(
                         key: const Key('customer-details-fujitsu-no'),
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                          color: palette.muted,
-                        ),
+                        child: FujitsuCustomerCodeBadge(customer: _customer),
                       ),
                     ),
                 ],

@@ -22,6 +22,8 @@ import '../providers/phone_order_providers.dart';
 import '../providers/system_admin_providers.dart';
 import 'customer_details_sheet.dart';
 import 'customer_purchase_history_dialog.dart';
+import 'draggable_product_image.dart';
+import 'fujitsu_customer_code_badge.dart';
 import 'new_customer_dialogs.dart';
 import 'payment_confirm_dialog.dart';
 import 'phone_order_customer_history_panel.dart';
@@ -29,7 +31,6 @@ import 'phone_order_staged_review.dart';
 import 'phone_order_today_panel.dart';
 import 'product_details_dialog.dart';
 import 'same_day_order_dialog.dart';
-import 'draggable_product_image.dart';
 import 'staff_product_search_tile.dart';
 
 /// «تلقي الطلبات»: find (or add) the caller, build their cart, and place
@@ -829,18 +830,30 @@ class _CustomerTile extends StatelessWidget {
           color: isApp ? palette.accent : Colors.orange.shade800,
         ),
       ),
-      title: Text(customer.fullName ?? l10n.adminNoName,
-          style: const TextStyle(fontWeight: FontWeight.w800)),
+      title: Row(
+        children: [
+          Expanded(
+            child: Text(customer.fullName ?? l10n.adminNoName,
+                style: const TextStyle(fontWeight: FontWeight.w800)),
+          ),
+          if (customer.hasFujitsuCustomerCode) ...[
+            const SizedBox(width: 6),
+            // Absorb ListTile tap so copy still works without selecting.
+            GestureDetector(
+              onTap: () {},
+              child: FujitsuCustomerCodeBadge(
+                customer: customer,
+                compact: true,
+              ),
+            ),
+          ],
+        ],
+      ),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(customer.phone ?? l10n.adminNoPhoneNumber,
               textDirection: TextDirection.ltr),
-          if (customer.fujitsuCustomerNo != null)
-            Text(
-              'فوجيتسو: ${customer.fujitsuCustomerNo}',
-              style: TextStyle(fontSize: 12, color: palette.accent),
-            ),
           Text(
             customer.address ?? l10n.phoneOrderNoAddress,
             maxLines: 2,
@@ -1862,39 +1875,55 @@ class _LockedCustomerState extends ConsumerState<_LockedCustomer> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text.rich(
-                      TextSpan(children: [
-                        TextSpan(
-                          text: customer.fullName ?? l10n.adminNoName,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: compact ? 14 : 15,
-                            color: const Color(0xFF111827),
-                            height: 1.25,
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text.rich(
+                            TextSpan(children: [
+                              TextSpan(
+                                text: customer.fullName ?? l10n.adminNoName,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: compact ? 14 : 15,
+                                  color: const Color(0xFF111827),
+                                  height: 1.25,
+                                ),
+                              ),
+                              TextSpan(
+                                text: '  •  ',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: compact ? 13 : 13.5,
+                                  color: const Color(0xFF111827),
+                                ),
+                              ),
+                              TextSpan(
+                                text: phones.isEmpty
+                                    ? l10n.adminNoPhoneNumber
+                                    : phones,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: compact ? 13 : 13.5,
+                                  color: const Color(0xFF111827),
+                                  height: 1.25,
+                                ),
+                              ),
+                            ]),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        TextSpan(
-                          text: '  •  ',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: compact ? 13 : 13.5,
-                            color: const Color(0xFF111827),
+                        if (customer.hasFujitsuCustomerCode) ...[
+                          const SizedBox(width: 6),
+                          GestureDetector(
+                            onTap: () {},
+                            child: FujitsuCustomerCodeBadge(
+                              customer: customer,
+                              compact: compact,
+                            ),
                           ),
-                        ),
-                        TextSpan(
-                          text: phones.isEmpty
-                              ? l10n.adminNoPhoneNumber
-                              : phones,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: compact ? 13 : 13.5,
-                            color: const Color(0xFF111827),
-                            height: 1.25,
-                          ),
-                        ),
-                      ]),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                        ],
+                      ],
                     ),
                     if (multi)
                       Padding(
