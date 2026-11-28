@@ -224,15 +224,32 @@ class OrderProductTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final barcode = item.barcode?.trim();
+    final prepared = item.isPrepared;
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        border: Border.all(color: palette.border),
+        color: prepared
+            ? (palette.isDark
+                ? Colors.green.withValues(alpha: 0.12)
+                : Colors.green.shade50)
+            : null,
+        border: Border.all(
+          color: prepared ? Colors.green : palette.border,
+          width: prepared ? 1.5 : 1,
+        ),
         borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
         children: [
+          Icon(
+            prepared
+                ? Icons.check_circle_rounded
+                : Icons.radio_button_unchecked_rounded,
+            size: 22,
+            color: prepared ? Colors.green : palette.muted,
+          ),
+          const SizedBox(width: 8),
           ProductThumb(imageUrl: item.imageUrl, size: 46, iconSize: 20),
           const SizedBox(width: 10),
           Expanded(
@@ -241,8 +258,13 @@ class OrderProductTile extends StatelessWidget {
               children: [
                 Text(
                   item.productName,
-                  style: const TextStyle(
-                      fontSize: 15, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    decoration:
+                        prepared ? TextDecoration.lineThrough : null,
+                    color: prepared ? palette.muted : palette.onSurface,
+                  ),
                 ),
                 if (item.isWeighted)
                   Padding(

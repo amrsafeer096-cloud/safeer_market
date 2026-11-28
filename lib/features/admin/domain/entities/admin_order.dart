@@ -72,6 +72,7 @@ class AdminOrderItem {
     this.notes,
     this.isWeightBased = false,
     this.stockQuantity,
+    this.isPrepared = false,
   });
 
   /// `order_items.id`.
@@ -98,6 +99,9 @@ class AdminOrderItem {
 
   /// Live `products.stock_quantity` at fetch time (prep screen).
   final num? stockQuantity;
+
+  /// Preparer checked this line off (`order_items.is_prepared`).
+  final bool isPrepared;
 
   String? get trimmedNotes {
     final t = notes?.trim();

@@ -311,6 +311,9 @@ class FakeAdminOrdersRepository implements AdminOrdersRepository {
       items[orderId] ?? const [];
 
   @override
+  Future<void> setItemPrepared(String itemId, bool prepared) async {}
+
+  @override
   Future<void> updateStatus(String orderId, OrderStatus status) async {
     if (failUpdates) {
       throw const AdminFailure('لا تملك صلاحية تعديل هذا الطلب');

@@ -9,6 +9,9 @@ abstract interface class AdminOrdersRepository {
 
   Future<List<AdminOrderItem>> fetchOrderItems(String orderId);
 
+  /// Persist a preparer checkbox toggle to `order_items.is_prepared`.
+  Future<void> setItemPrepared(String itemId, bool prepared);
+
   Future<void> updateStatus(String orderId, OrderStatus status);
 
   /// Name and phone of each customer in [userIds] (`orders.user_id`), by id.

@@ -1,4 +1,8 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/network/supabase_providers.dart';
 import '../../../orders/presentation/providers/orders_providers.dart';
@@ -21,9 +25,68 @@ final adminOrderProvider =
   return ref.watch(adminOrdersRepositoryProvider).fetchOrder(orderId);
 });
 
-final adminOrderItemsProvider = FutureProvider.autoDispose
+/// Live order lines for the Admin «حالة الطلب» detail pane.
+///
+/// HTTP fetch first, then Realtime on `order_items` (and parent `orders`
+/// edits that may replace lines) so preparer checkmarks, adds, removes,
+/// and substitutes appear instantly for Admin/Taker viewers.
+final adminOrderItemsProvider = StreamProvider.autoDispose
     .family<List<AdminOrderItem>, String>((ref, orderId) {
-  return ref.watch(adminOrdersRepositoryProvider).fetchOrderItems(orderId);
+  final client = ref.watch(supabaseClientProvider);
+  final repo = ref.watch(adminOrdersRepositoryProvider);
+  final controller =
+      StreamController<List<AdminOrderItem>>.broadcast();
+  var closed = false;
+
+  Future<void> push() async {
+    try {
+      final items = await repo.fetchOrderItems(orderId);
+      if (!closed && !controller.isClosed) controller.add(items);
+    } catch (error, stack) {
+      debugPrint('adminOrderItemsProvider($orderId) fetch failed: $error');
+      if (!closed && !controller.isClosed) {
+        controller.addError(error, stack);
+      }
+    }
+  }
+
+  unawaited(push());
+  final poll = Timer.periodic(const Duration(seconds: 20), (_) => push());
+
+  final channel = client.channel('admin-order-items-$orderId');
+  channel
+      .onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'order_items',
+        filter: PostgresChangeFilter(
+          type: PostgresChangeFilterType.eq,
+          column: 'order_id',
+          value: orderId,
+        ),
+        callback: (_) => push(),
+      )
+      .onPostgresChanges(
+        event: PostgresChangeEvent.update,
+        schema: 'public',
+        table: 'orders',
+        filter: PostgresChangeFilter(
+          type: PostgresChangeFilterType.eq,
+          column: 'id',
+          value: orderId,
+        ),
+        callback: (_) => push(),
+      )
+      .subscribe();
+
+  ref.onDispose(() {
+    closed = true;
+    poll.cancel();
+    unawaited(client.removeChannel(channel));
+    unawaited(controller.close());
+  });
+
+  return controller.stream;
 });
 
 /// Customer rating for one order, if submitted. Null when not rated yet.

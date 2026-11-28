@@ -277,9 +277,6 @@ class _UnifiedDashboardScreenState
   /// Native mobile has no autoplay lock. Web/PWA needs a user gesture first.
   var _audioUnlocked = !kIsWeb;
 
-  /// Web-only unlock cue. Never shown on native Android/iOS.
-  var _showAudioUnlockCue = kIsWeb;
-
   /// Orders placed on this device via «تلقي الطلبات»; they must not ring
   /// the local alarm (other devices still hear them).
   final Set<String> _locallyPlacedOrderIds = {};
@@ -299,18 +296,11 @@ class _UnifiedDashboardScreenState
     super.dispose();
   }
 
-  /// Updates unlock/banner UI immediately — never waits on audio I/O.
+  /// Unlocks web audio after any user gesture — no banner UI.
   void _markAudioUnlocked() {
-    if (!mounted) {
-      _audioUnlocked = true;
-      _showAudioUnlockCue = false;
-      return;
-    }
-    if (_audioUnlocked && !_showAudioUnlockCue) return;
-    setState(() {
-      _audioUnlocked = true;
-      _showAudioUnlockCue = false;
-    });
+    if (_audioUnlocked) return;
+    _audioUnlocked = true;
+    if (mounted) setState(() {});
   }
 
   void _showAlarmSnack(String message) {
@@ -344,23 +334,14 @@ class _UnifiedDashboardScreenState
   }
 
   Future<void> _startAlarmLoop() async {
-    if (kIsWeb && !_audioUnlocked) {
-      if (mounted && !_showAudioUnlockCue) {
-        setState(() => _showAudioUnlockCue = true);
-      }
-      return;
-    }
+    // Web autoplay: wait for a gesture (any tap / bell) — no unlock banner.
+    if (kIsWeb && !_audioUnlocked) return;
     try {
       await _audioPlayer.setReleaseMode(ReleaseMode.loop);
       await _audioPlayer.setVolume(1);
       await _audioPlayer.play(UrlSource(_alarmUrl));
     } catch (error) {
       debugPrint('admin alarm play failed: $error');
-      // Never re-show the unlock banner on native — sound can still be
-      // retried on the next new order.
-      if (kIsWeb && mounted && !_audioUnlocked) {
-        setState(() => _showAudioUnlockCue = true);
-      }
       try {
         await SystemSound.play(SystemSoundType.alert);
       } catch (_) {}
@@ -387,17 +368,6 @@ class _UnifiedDashboardScreenState
       unawaited(_playConfirmationChime());
       _showAlarmSnack('تم تفعيل صوت التنبيهات');
     }
-  }
-
-  /// Yellow unlock banner (web) or muted banner — always updates UI first.
-  void _onAlarmBannerPressed() {
-    final muted = ref.read(adminOrderAlarmMutedProvider);
-    _markAudioUnlocked();
-    if (muted) {
-      ref.read(adminOrderAlarmMutedProvider.notifier).state = false;
-    }
-    unawaited(_playConfirmationChime());
-    _showAlarmSnack('تم تفعيل صوت التنبيهات');
   }
 
   /// Always consumes Esc while the admin dashboard is alive.
@@ -859,28 +829,19 @@ class _UnifiedDashboardScreenState
             if (showOrderAlarms) ...[
               Builder(builder: (context) {
                 final muted = ref.watch(adminOrderAlarmMutedProvider);
-                // Unlock cue is web-only; native never shows the amber badge
-                // for "tap to unlock".
-                final needsUnlockCue =
-                    kIsWeb && !muted && (_showAudioUnlockCue || !_audioUnlocked);
                 return IconButton(
                   key: const Key('admin-alarm-mute'),
                   tooltip: muted
                       ? 'تشغيل منبّه الطلبات'
-                      : needsUnlockCue
-                          ? 'اضغط لتفعيل صوت التنبيه'
-                          : 'كتم منبّه الطلبات',
+                      : 'كتم منبّه الطلبات',
                   icon: Badge(
-                    isLabelVisible: muted || needsUnlockCue,
-                    backgroundColor:
-                        muted ? Colors.orange.shade700 : Colors.amber.shade700,
+                    isLabelVisible: muted,
+                    backgroundColor: Colors.orange.shade700,
                     smallSize: 10,
                     child: Icon(
                       muted
                           ? Icons.notifications_off_rounded
-                          : needsUnlockCue
-                              ? Icons.notifications_none_rounded
-                              : Icons.notifications_active_rounded,
+                          : Icons.notifications_active_rounded,
                     ),
                   ),
                   onPressed: _onBellPressed,
@@ -941,88 +902,32 @@ class _UnifiedDashboardScreenState
             const SizedBox(width: 8),
           ],
         ),
-        body: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (showOrderAlarms) ...[
-              Builder(builder: (context) {
-                final muted = ref.watch(adminOrderAlarmMutedProvider);
-                // Native APK/iOS: never show the web autoplay unlock banner.
-                final showUnlock = kIsWeb &&
-                    !_audioUnlocked &&
-                    (_showAudioUnlockCue || !_audioUnlocked);
-                final showMuted = muted && !showUnlock;
-                if (!showUnlock && !showMuted) {
-                  return const SizedBox.shrink();
-                }
-                final isMutedBanner = showMuted;
-                return Material(
-                  color: isMutedBanner
-                      ? Colors.orange.shade50
-                      : Colors.amber.shade50,
-                  child: InkWell(
-                    key: const Key('admin-alarm-unlock-banner'),
-                    onTap: _onAlarmBannerPressed,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 10),
-                      child: Row(
-                        children: [
-                          Icon(
-                            isMutedBanner
-                                ? Icons.notifications_off_rounded
-                                : Icons.touch_app_rounded,
-                            color: isMutedBanner
-                                ? Colors.orange.shade800
-                                : Colors.amber.shade900,
-                            size: 18,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              isMutedBanner
-                                  ? 'منبّه الطلبات مكتوم — اضغط هنا أو على الجرس لتفعيله'
-                                  : 'اضغط هنا مرة واحدة لتفعيل صوت تنبيه الطلبات الجديدة',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 12.5,
-                                color: isMutedBanner
-                                    ? Colors.orange.shade900
-                                    : Colors.amber.shade900,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+        body: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) {
+            if (kIsWeb) _markAudioUnlocked();
+          },
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (isDesktop && showSystemSidebar)
+                AnimatedContainer(
+                  key: const Key('admin-sidebar'),
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.easeInOutCubic,
+                  width: sidebarVisible ? _SidebarMenu.width : 0,
+                  clipBehavior: Clip.hardEdge,
+                  decoration: const BoxDecoration(),
+                  child: const OverflowBox(
+                    alignment: AlignmentDirectional.centerStart,
+                    minWidth: _SidebarMenu.width,
+                    maxWidth: _SidebarMenu.width,
+                    child: _SidebarMenu(isDesktop: true),
                   ),
-                );
-              }),
+                ),
+              Expanded(child: menuBody),
             ],
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (isDesktop && showSystemSidebar)
-                    AnimatedContainer(
-                      key: const Key('admin-sidebar'),
-                      duration: const Duration(milliseconds: 250),
-                      curve: Curves.easeInOutCubic,
-                      width: sidebarVisible ? _SidebarMenu.width : 0,
-                      clipBehavior: Clip.hardEdge,
-                      decoration: const BoxDecoration(),
-                      child: const OverflowBox(
-                        alignment: AlignmentDirectional.centerStart,
-                        minWidth: _SidebarMenu.width,
-                        maxWidth: _SidebarMenu.width,
-                        child: _SidebarMenu(isDesktop: true),
-                      ),
-                    ),
-                  Expanded(child: menuBody),
-                ],
-              ),
-            ),
-          ],
+          ),
         ),
       ),
         ),
@@ -1738,9 +1643,13 @@ class _OrderDetailsView extends ConsumerWidget {
                 isStaffAdmin || ref.watch(isRealAdminProvider);
             final checkedIds = ref.watch(orderPrepChecklistProvider);
             final itemsAsync = ref.watch(adminOrderItemsProvider(orderId));
-            final totalItems = itemsAsync.valueOrNull?.length ?? 0;
+            final prepItems = itemsAsync.valueOrNull ?? const <AdminOrderItem>[];
+            final totalItems = prepItems.length;
+            final preparedCount = prepItems
+                .where((i) => i.isPrepared || checkedIds.contains(i.id))
+                .length;
             final allItemsPrepared = prepDone ||
-                (totalItems > 0 && checkedIds.length == totalItems);
+                (totalItems > 0 && preparedCount == totalItems);
             final lockPrint = isStaffPreparer && !allItemsPrepared;
             final canShowPrint = hasPreparer || isAdminLike;
 
@@ -2264,8 +2173,12 @@ class _FinishPrepButton extends ConsumerWidget {
       }
     });
 
-    final totalItems = itemsAsync.valueOrNull?.length ?? 0;
-    final allChecked = totalItems > 0 && checkedIds.length == totalItems;
+    final prepItems = itemsAsync.valueOrNull ?? const <AdminOrderItem>[];
+    final totalItems = prepItems.length;
+    final preparedCount = prepItems
+        .where((i) => i.isPrepared || checkedIds.contains(i.id))
+        .length;
+    final allChecked = totalItems > 0 && preparedCount == totalItems;
     final locked = beingEdited;
 
     return SizedBox(
@@ -2484,14 +2397,32 @@ class _CheckableProductsList extends ConsumerWidget {
       for (final a in pendingAlts) a.originalOrderItemId,
     };
 
+    // Mirror live `is_prepared` from Supabase into the local checklist so
+    // Admin/Taker viewers see preparer checkmarks in real time.
+    ref.listen<AsyncValue<List<AdminOrderItem>>>(
+      adminOrderItemsProvider(orderId),
+      (previous, next) {
+        final list = next.valueOrNull;
+        if (list == null) return;
+        final prepared = <String>{
+          for (final item in list)
+            if (item.isPrepared) item.id,
+        };
+        final current = ref.read(orderPrepChecklistProvider);
+        if (setEquals(current, prepared)) return;
+        ref.read(orderPrepChecklistProvider.notifier).state = prepared;
+      },
+    );
+
     return Column(
       children: [
         for (final item in items)
           _PrepItemCard(
             item: item,
-            isChecked: checkedItemIds.contains(item.id),
+            isChecked: checkedItemIds.contains(item.id) || item.isPrepared,
             hasPendingAlternatives: pendingItemIds.contains(item.id),
-            onToggle: (checked) {
+            onToggle: (checked) async {
+              // Optimistic local update, then persist for live Admin viewers.
               if (checked) {
                 ref
                     .read(orderPrepChecklistProvider.notifier)
@@ -2500,6 +2431,27 @@ class _CheckableProductsList extends ConsumerWidget {
                 ref
                     .read(orderPrepChecklistProvider.notifier)
                     .update((state) => {...state}..remove(item.id));
+              }
+              try {
+                await ref
+                    .read(adminOrdersRepositoryProvider)
+                    .setItemPrepared(item.id, checked);
+              } catch (error) {
+                if (!context.mounted) return;
+                // Revert optimistic flip on failure.
+                if (checked) {
+                  ref
+                      .read(orderPrepChecklistProvider.notifier)
+                      .update((state) => {...state}..remove(item.id));
+                } else {
+                  ref
+                      .read(orderPrepChecklistProvider.notifier)
+                      .update((state) => {...state, item.id});
+                }
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                  content: Text('$error'),
+                  backgroundColor: AppColors.secondary,
+                ));
               }
             },
             onSendAlternatives: () async {

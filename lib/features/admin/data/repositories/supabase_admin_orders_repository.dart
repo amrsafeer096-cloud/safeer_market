@@ -36,14 +36,30 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
 
   @override
   Future<List<AdminOrderItem>> fetchOrderItems(String orderId) async {
-    final rows = await _client
-        .from('order_items')
-        .select(
-          'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
-          'products(name, image_url, barcode, unit, is_weight_based, '
-          'stock_quantity)',
-        )
-        .eq('order_id', orderId);
+    const withPrepared =
+        'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
+        'is_prepared, '
+        'products(name, image_url, barcode, unit, is_weight_based, '
+        'stock_quantity)';
+    const withoutPrepared =
+        'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
+        'products(name, image_url, barcode, unit, is_weight_based, '
+        'stock_quantity)';
+
+    List<dynamic> rows;
+    try {
+      rows = await _client
+          .from('order_items')
+          .select(withPrepared)
+          .eq('order_id', orderId);
+    } on PostgrestException catch (error) {
+      final msg = error.message.toLowerCase();
+      if (!msg.contains('is_prepared')) rethrow;
+      rows = await _client
+          .from('order_items')
+          .select(withoutPrepared)
+          .eq('order_id', orderId);
+    }
 
     final items = <AdminOrderItem>[];
     final missingStockIds = <String>{};
@@ -90,6 +106,7 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
         notes: _text(row['notes']),
         isWeightBased: weightBased && positiveWeight != null,
         stockQuantity: stock,
+        isPrepared: row['is_prepared'] == true,
       ));
     }
 
@@ -158,11 +175,35 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
                   (item.barcode != null
                       ? stockByBarcode[item.barcode!]
                       : null),
+              isPrepared: item.isPrepared,
             ),
       ];
     }
 
     return items;
+  }
+
+  @override
+  Future<void> setItemPrepared(String itemId, bool prepared) async {
+    try {
+      await _client.rpc(
+        'set_order_item_prepared',
+        params: {
+          'p_item_id': itemId,
+          'p_prepared': prepared,
+        },
+      );
+    } on PostgrestException catch (error) {
+      // Fallback for environments that have the column but not the RPC yet.
+      try {
+        await _client
+            .from('order_items')
+            .update({'is_prepared': prepared})
+            .eq('id', itemId);
+      } on PostgrestException {
+        throw AdminFailure(error.message);
+      }
+    }
   }
 
   @override

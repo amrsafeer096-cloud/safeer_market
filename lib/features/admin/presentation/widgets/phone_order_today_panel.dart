@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:developer' as developer;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -9,6 +10,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/network/supabase_providers.dart';
 import '../../../../core/theme/app_palette.dart';
+import '../../../../core/widgets/barcode_scan_icon.dart';
 import '../../domain/entities/order_status.dart';
 import '../providers/staff_session_providers.dart';
 
@@ -440,185 +442,316 @@ class _TodayOrderInspectionDialogState
         _ => (raw?.trim().isNotEmpty ?? false) ? raw!.trim() : '—',
       };
 
+  String _dash(Object? value) {
+    final text = value?.toString().trim();
+    return (text == null || text.isEmpty) ? '—' : text;
+  }
+
+  double _lineTotal(Map<String, dynamic> item) {
+    final price = (item['price_at_time'] as num?)?.toDouble() ?? 0;
+    final qty = (item['quantity'] as num?)?.toDouble() ?? 1;
+    final grams = item['weight_in_grams'];
+    if (grams is num && grams > 0) return price;
+    return price * qty;
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
     final dateFmt = DateFormat('dd/MM/yyyy hh:mm a');
     final order = _order;
-    final status = OrderStatus.normalize('${order?['status'] ?? ''}');
-    final prepDone = order?['prep_completed_at'] != null;
-    final preparedCount = prepDone ? _items.length : 0;
-    final pendingCount = prepDone ? 0 : _items.length;
+    final media = MediaQuery.sizeOf(context);
+    final dialogWidth = media.width >= 1000
+        ? 920.0
+        : media.width >= 700
+            ? media.width * 0.88
+            : media.width * 0.96;
+    final dialogHeight = media.height * 0.86;
 
-    return AlertDialog(
+    final deliveryFee = (order?['delivery_fee'] as num?)?.toDouble() ?? 0;
+    final grandTotal = (order?['total_amount'] as num?)?.toDouble() ?? 0;
+    final itemsTotal = _items.fold<double>(0, (sum, row) => sum + _lineTotal(row));
+
+    return Dialog(
       key: const Key('phone-order-today-inspection'),
-      title: const Text(
-        'تفاصيل طلب اليوم',
-        style: TextStyle(fontWeight: FontWeight.w900),
-      ),
-      content: SizedBox(
-        width: 480,
-        height: 460,
-        child: _loading
-            ? const Center(child: CircularProgressIndicator())
-            : _error != null
-                ? Center(child: Text('$_error', textAlign: TextAlign.center))
-                : order == null
-                    ? const Center(child: Text('الطلب غير موجود'))
-                    : ListView(
-                        children: [
-                          _kv('العميل', '${order['customer_name'] ?? '—'}'),
-                          _kv('تليفون', '${order['customer_phone'] ?? '—'}'),
-                          _kv(
-                            'العنوان',
-                            '${order['address_details'] ?? '—'}',
-                          ),
-                          _kv(
-                            'المنطقة',
-                            '${order['delivery_area'] ?? '—'}',
-                          ),
-                          _kv(
-                            'الحالة',
-                            todayStatusLabel(status),
-                          ),
-                          _kv(
-                            'وقت الطلب',
-                            dateFmt.format(
-                              DateTime.tryParse('${order['created_at']}')
-                                      ?.toLocal() ??
-                                  DateTime.now(),
-                            ),
-                          ),
-                          _kv('المتلقي', '${order['taker_name'] ?? '—'}'),
-                          _kv('المحضر', '${order['preparer_name'] ?? '—'}'),
-                          _kv('السائق', '${order['driver_name'] ?? '—'}'),
-                          _kv(
-                            'الدفع',
-                            _paymentLabel(order['payment_method']?.toString()),
-                          ),
-                          if (order['fujitsu_order_id'] != null)
-                            _kv(
-                              'رقم فوجيتسو',
-                              '${order['fujitsu_order_id']}',
-                            ),
-                          const SizedBox(height: 8),
-                          Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: palette.background,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: palette.border),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Text(
-                                  'تقدم التجهيز',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w900,
-                                    color: palette.accent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: dialogWidth,
+          maxHeight: dialogHeight,
+          minWidth: media.width < 600 ? 0 : 560,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'تفاصيل طلب اليوم',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 18,
+                        color: palette.onSurface,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'إغلاق',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _error != null
+                        ? Center(
+                            child:
+                                Text('$_error', textAlign: TextAlign.center))
+                        : order == null
+                            ? const Center(child: Text('الطلب غير موجود'))
+                            : ListView(
+                                children: [
+                                  _SummaryGrid(
+                                    cells: [
+                                      (
+                                        'العميل',
+                                        _dash(order['customer_name']),
+                                      ),
+                                      (
+                                        'التليفون',
+                                        _dash(order['customer_phone']),
+                                      ),
+                                      (
+                                        'العنوان',
+                                        _dash(order['address_details']),
+                                      ),
+                                      (
+                                        'المنطقة',
+                                        _dash(order['delivery_area']),
+                                      ),
+                                      (
+                                        'الحالة',
+                                        todayStatusLabel(
+                                          OrderStatus.normalize(
+                                            '${order['status'] ?? ''}',
+                                          ),
+                                        ),
+                                      ),
+                                      (
+                                        'وقت الطلب',
+                                        dateFmt.format(
+                                          DateTime.tryParse(
+                                                      '${order['created_at']}')
+                                                  ?.toLocal() ??
+                                              DateTime.now(),
+                                        ),
+                                      ),
+                                      (
+                                        'المتلقي',
+                                        _dash(order['taker_name']),
+                                      ),
+                                      (
+                                        'المحضر',
+                                        _dash(order['preparer_name']),
+                                      ),
+                                      (
+                                        'السائق',
+                                        _dash(order['driver_name']),
+                                      ),
+                                      (
+                                        'طريقة الدفع',
+                                        _paymentLabel(
+                                          order['payment_method']?.toString(),
+                                        ),
+                                      ),
+                                      (
+                                        'رقم فوجيتسو',
+                                        _dash(order['fujitsu_order_id']),
+                                      ),
+                                    ],
                                   ),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  prepDone
-                                      ? 'اكتمل تجهيز كل الأصناف ($_items.length)'
-                                      : status == 'pending'
-                                          ? 'في الانتظار — لم يبدأ التجهيز'
-                                          : 'قيد التجهيز: جاهز $preparedCount • متبقي $pendingCount',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w700),
-                                ),
-                                if (prepDone)
+                                  const SizedBox(height: 16),
                                   Text(
-                                    'اكتمل: ${dateFmt.format(DateTime.tryParse('${order['prep_completed_at']}')?.toLocal() ?? DateTime.now())}',
+                                    'الأصناف (${_items.length})',
                                     style: TextStyle(
-                                      fontSize: 12,
-                                      color: palette.muted,
+                                      fontWeight: FontWeight.w900,
+                                      color: palette.accent,
+                                      fontSize: 15,
                                     ),
                                   ),
-                              ],
-                            ),
-                          ),
-                          const Divider(height: 20),
-                          Text(
-                            'الأصناف (${_items.length})',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w900,
-                              color: palette.accent,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          for (final item in _items)
-                            _ItemRow(
-                              item: item,
-                              prepared: prepDone,
-                              pending: !prepDone,
-                            ),
-                          const Divider(height: 20),
-                          _kv(
-                            'التوصيل',
-                            AppCurrency.of(
-                              (order['delivery_fee'] as num?)?.toDouble() ?? 0,
-                            ),
-                          ),
-                          _kv(
-                            'الإجمالي',
-                            AppCurrency.of(
-                              (order['total_amount'] as num?)?.toDouble() ?? 0,
-                            ),
-                          ),
-                        ],
-                      ),
-      ),
-      actions: [
-        FilledButton.icon(
-          key: const Key('phone-order-today-back'),
-          onPressed: () => Navigator.of(context).pop(),
-          icon: const Icon(Icons.arrow_forward_rounded),
-          label: const Text('رجوع للطلب الحالي'),
+                                  const SizedBox(height: 8),
+                                  _ItemsTable(items: _items),
+                                  const SizedBox(height: 14),
+                                  _TotalsBar(
+                                    itemsTotal: itemsTotal,
+                                    deliveryFee: deliveryFee,
+                                    grandTotal: grandTotal > 0
+                                        ? grandTotal
+                                        : itemsTotal + deliveryFee,
+                                  ),
+                                ],
+                              ),
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: FilledButton.icon(
+                  key: const Key('phone-order-today-back'),
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.arrow_forward_rounded),
+                  label: const Text('رجوع للطلب الحالي'),
+                ),
+              ),
+            ],
+          ),
         ),
-      ],
+      ),
+    );
+  }
+}
+
+class _SummaryGrid extends StatelessWidget {
+  const _SummaryGrid({required this.cells});
+
+  final List<(String, String)> cells;
+
+  Widget _cell(AppPalette palette, int index) {
+    if (index >= cells.length) return const SizedBox.shrink();
+    final (label, value) = cells[index];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 6, 6, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              color: palette.muted,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            value,
+            style: const TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w800,
+              height: 1.25,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _kv(String k, String v) => Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return LayoutBuilder(builder: (context, constraints) {
+      final columns = constraints.maxWidth >= 820
+          ? 4
+          : constraints.maxWidth >= 560
+              ? 3
+              : 2;
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: palette.background,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: palette.border),
+        ),
+        child: Table(
+          columnWidths: {
+            for (var i = 0; i < columns; i++) i: const FlexColumnWidth(1),
+          },
+          defaultVerticalAlignment: TableCellVerticalAlignment.top,
           children: [
-            SizedBox(
-              width: 100,
-              child: Text(
-                k,
-                style: const TextStyle(
-                    fontWeight: FontWeight.w800, fontSize: 12.5),
+            for (var row = 0; row < (cells.length / columns).ceil(); row++)
+              TableRow(
+                children: [
+                  for (var col = 0; col < columns; col++)
+                    _cell(palette, row * columns + col),
+                ],
               ),
-            ),
-            Expanded(
-              child: Text(
-                v,
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-            ),
           ],
         ),
       );
+    });
+  }
 }
 
-class _ItemRow extends StatelessWidget {
-  const _ItemRow({
-    required this.item,
-    required this.prepared,
-    required this.pending,
-  });
+class _ItemsTable extends StatelessWidget {
+  const _ItemsTable({required this.items});
 
-  final Map<String, dynamic> item;
-  final bool prepared;
-  final bool pending;
+  final List<Map<String, dynamic>> items;
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.palette;
+    if (items.isEmpty) {
+      return Text(
+        'لا توجد أصناف',
+        style: TextStyle(color: palette.muted, fontWeight: FontWeight.w700),
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        border: Border.all(color: palette.border),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minWidth: MediaQuery.sizeOf(context).width < 600
+                ? MediaQuery.sizeOf(context).width - 64
+                : 760,
+          ),
+          child: DataTable(
+            headingRowHeight: 40,
+            dataRowMinHeight: 44,
+            dataRowMaxHeight: 64,
+            headingRowColor: WidgetStatePropertyAll(
+              palette.accent.withValues(alpha: 0.08),
+            ),
+            columns: const [
+              DataColumn(
+                  label: Text('الصنف',
+                      style: TextStyle(fontWeight: FontWeight.w900))),
+              DataColumn(
+                  label: Text('الباركود',
+                      style: TextStyle(fontWeight: FontWeight.w900))),
+              DataColumn(
+                  label: Text('الكمية / الوزن',
+                      style: TextStyle(fontWeight: FontWeight.w900))),
+              DataColumn(
+                  label: Text('سعر الوحدة',
+                      style: TextStyle(fontWeight: FontWeight.w900))),
+              DataColumn(
+                  label: Text('الإجمالي',
+                      style: TextStyle(fontWeight: FontWeight.w900))),
+            ],
+            rows: [
+              for (final item in items) _itemDataRow(context, item),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  DataRow _itemDataRow(BuildContext context, Map<String, dynamic> item) {
     final palette = context.palette;
     final product = item['products'];
     final p = product is Map
@@ -628,54 +761,129 @@ class _ItemRow extends StatelessWidget {
     final barcode = '${p['barcode'] ?? ''}'.trim();
     final grams = item['weight_in_grams'];
     final qty = item['quantity'] ?? 1;
-    final qtyLabel = (grams is num && grams > 0)
-        ? '${grams.round()} جم'
-        : '× $qty';
-    final price = (item['price_at_time'] as num?)?.toDouble() ?? 0;
+    final qtyLabel =
+        (grams is num && grams > 0) ? '${grams.round()} جم' : '× $qty';
+    final unitPrice = (item['price_at_time'] as num?)?.toDouble() ?? 0;
+    final lineTotal = (grams is num && grams > 0)
+        ? unitPrice
+        : unitPrice * ((qty as num?)?.toDouble() ?? 1);
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+    return DataRow(cells: [
+      DataCell(SizedBox(
+        width: 180,
+        child: Text(
+          name,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w800),
+        ),
+      )),
+      DataCell(
+        barcode.isEmpty
+            ? Text('—', style: TextStyle(color: palette.muted))
+            : InkWell(
+                onTap: () {
+                  Clipboard.setData(ClipboardData(text: barcode));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('تم نسخ الباركود'),
+                      behavior: SnackBarBehavior.floating,
+                      duration: Duration(seconds: 1),
+                    ),
+                  );
+                },
+                borderRadius: BorderRadius.circular(6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    BarcodeIcon(size: 14, color: palette.muted),
+                    const SizedBox(width: 4),
+                    Directionality(
+                      textDirection: TextDirection.ltr,
+                      child: Text(
+                        barcode,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontFamily: 'monospace',
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          fontWeight: FontWeight.w800,
+                          color: palette.onSurface,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(Icons.copy_rounded, size: 13, color: palette.accent),
+                  ],
+                ),
+              ),
+      ),
+      DataCell(Text(qtyLabel,
+          style: const TextStyle(fontWeight: FontWeight.w800))),
+      DataCell(Text(AppCurrency.of(unitPrice),
+          style: TextStyle(
+              fontWeight: FontWeight.w800, color: palette.accent))),
+      DataCell(Text(AppCurrency.of(lineTotal),
+          style: const TextStyle(fontWeight: FontWeight.w900))),
+    ]);
+  }
+}
+
+class _TotalsBar extends StatelessWidget {
+  const _TotalsBar({
+    required this.itemsTotal,
+    required this.deliveryFee,
+    required this.grandTotal,
+  });
+
+  final double itemsTotal;
+  final double deliveryFee;
+  final double grandTotal;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    Widget cell(String label, String value, {bool emphasize = false}) =>
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  color: palette.muted,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                value,
+                style: TextStyle(
+                  fontSize: emphasize ? 16 : 14,
+                  fontWeight: FontWeight.w900,
+                  color: emphasize ? palette.accent : palette.onSurface,
+                ),
+              ),
+            ],
+          ),
+        );
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: palette.accent.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.accent.withValues(alpha: 0.25)),
+      ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(
-            prepared
-                ? Icons.check_circle_rounded
-                : pending
-                    ? Icons.hourglass_top_rounded
-                    : Icons.circle_outlined,
-            size: 18,
-            color: prepared
-                ? Colors.green
-                : pending
-                    ? Colors.orange
-                    : palette.muted,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(name,
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                if (barcode.isNotEmpty)
-                  Text(barcode,
-                      style: TextStyle(fontSize: 11, color: palette.muted)),
-              ],
-            ),
-          ),
-          Text(
-            qtyLabel,
-            style: const TextStyle(fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            AppCurrency.of(price),
-            style: TextStyle(
-              fontWeight: FontWeight.w800,
-              color: palette.accent,
-            ),
-          ),
+          cell('إجمالي الأصناف', AppCurrency.of(itemsTotal)),
+          cell('رسوم التوصيل', AppCurrency.of(deliveryFee)),
+          cell('الإجمالي النهائي', AppCurrency.of(grandTotal),
+              emphasize: true),
         ],
       ),
     );
