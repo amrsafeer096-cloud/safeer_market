@@ -456,9 +456,11 @@ class OrderInfoCard extends ConsumerWidget {
 
     Widget staffText(String? value) => boldText(value ?? '—');
 
-    return Container(
+    return LayoutBuilder(builder: (context, outerConstraints) {
+      final compact = outerConstraints.maxWidth < 600;
+      return Container(
       key: const Key('order-info-card'),
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(compact ? 12 : 16),
       decoration: BoxDecoration(
         color: palette.surface,
         border: Border.all(color: palette.border),
@@ -466,6 +468,7 @@ class OrderInfoCard extends ConsumerWidget {
       ),
       child: LayoutBuilder(builder: (context, constraints) {
         const gap = 16.0;
+        final isMobile = constraints.maxWidth < 600;
         final columns = constraints.maxWidth >= 860
             ? 4
             : constraints.maxWidth >= 600
@@ -481,39 +484,304 @@ class OrderInfoCard extends ConsumerWidget {
               child: child,
             );
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        final header = Wrap(
+          spacing: 10,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Wrap(
-              spacing: 10,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  '#$shortId',
-                  style: const TextStyle(
-                      fontSize: 20, fontWeight: FontWeight.w900),
+            Text(
+              '#$shortId',
+              style: TextStyle(
+                  fontSize: isMobile ? 18 : 20, fontWeight: FontWeight.w900),
+            ),
+            DashboardStatusBadge(status: status),
+            if (isPhoneOrder)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.orange.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(6),
                 ),
-                DashboardStatusBadge(status: status),
-                if (isPhoneOrder)
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: Colors.orange.withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
+                child: Text(
+                  l10n.phoneOrderBadge,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.orange.shade800,
+                  ),
+                ),
+              ),
+          ],
+        );
+
+        final phoneValue = Row(
+          children: [
+            Expanded(
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    rawPhone ?? l10n.adminNoPhoneNumber,
+                    key: const Key('order-customer-phone'),
+                    textDirection: TextDirection.ltr,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800, fontSize: 15),
+                  ),
+                ),
+              ),
+            ),
+            if (rawPhone != null)
+              InkWell(
+                onTap: () => _call(context, rawPhone),
+                borderRadius: BorderRadius.circular(20),
+                child: const Padding(
+                  padding: EdgeInsets.all(4),
+                  child:
+                      Icon(Icons.call, size: 20, color: AppColors.success),
+                ),
+              ),
+          ],
+        );
+
+        final paymentValue = Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (method == null)
+              boldText(l10n.notSpecified)
+            else
+              PaymentMethodBadge(method: method),
+            if (paymentStatus != null)
+              Text(
+                orderPaymentStatusLabel(paymentStatus),
+                style: TextStyle(fontSize: 12, color: palette.muted),
+              ),
+            if (receiptUrl != null)
+              OutlinedButton.icon(
+                key: const Key('order-view-instapay-receipt'),
+                onPressed: () =>
+                    showAdminTransferReceiptDialog(context, receiptUrl),
+                icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                label: Text(l10n.adminViewTransferReceipt),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF5A2D82),
+                  visualDensity: VisualDensity.compact,
+                  side: BorderSide(
+                    color: const Color(0xFF5A2D82).withValues(alpha: 0.45),
+                  ),
+                  textStyle: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w800),
+                ),
+              ),
+          ],
+        );
+
+        final footerExtras = <Widget>[
+          if (cancelled) ...[
+            const SizedBox(height: 12),
+            Container(
+              key: const Key('order-cancellation-reason'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.red.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.red.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.cancel_outlined, color: Colors.red),
+                  const SizedBox(width: 10),
+                  Expanded(
                     child: Text(
-                      l10n.phoneOrderBadge,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.orange.shade800,
+                      l10n.cancellationReasonLine(
+                        cancellationReasonLabel(l10n, reason),
+                      ),
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.red,
+                        height: 1.5,
                       ),
                     ),
                   ),
-              ],
+                ],
+              ),
             ),
+          ],
+          if (orderHasMapPin(order)) ...[
+            const SizedBox(height: 12),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: FilledButton.icon(
+                key: const Key('order-navigate'),
+                onPressed: () => navigateToOrder(context, ref, order),
+                icon: const Icon(Icons.navigation_rounded),
+                label: Text(l10n.driverNavigateViaMap),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.secondary,
+                  minimumSize: const Size(0, 44),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                  textStyle: const TextStyle(
+                      fontSize: 15, fontWeight: FontWeight.w900),
+                ),
+              ),
+            ),
+          ],
+        ];
+
+        // Compact mobile: tight rows, no sparse multi-column gaps.
+        if (isMobile) {
+          Widget miniCell({
+            required IconData icon,
+            required String label,
+            required Widget value,
+            Color? iconColor,
+          }) =>
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(icon, size: 14, color: iconColor ?? palette.accent),
+                      const SizedBox(width: 4),
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: palette.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  value,
+                ],
+              );
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              header,
+              const SizedBox(height: 10),
+              miniCell(
+                icon: Icons.person,
+                label: l10n.adminCustomerInfo,
+                value: boldText(name, key: const Key('order-customer-name')),
+              ),
+              const SizedBox(height: 8),
+              miniCell(
+                icon: Icons.phone,
+                label: 'رقم الهاتف',
+                value: phoneValue,
+              ),
+              const SizedBox(height: 8),
+              miniCell(
+                icon: Icons.location_on,
+                iconColor: Colors.red,
+                label: 'العنوان',
+                value: SelectableText(
+                  '$address',
+                  key: const Key('order-delivery-address'),
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w700, height: 1.3),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: miniCell(
+                      icon: Icons.delivery_dining,
+                      label: 'رسوم التوصيل',
+                      value: boldText(AppCurrency.of(fee),
+                          key: const Key('order-delivery-fee')),
+                    ),
+                  ),
+                  Expanded(
+                    child: miniCell(
+                      icon: Icons.receipt_long,
+                      label: 'إجمالي الطلب',
+                      value: Text(
+                        AppCurrency.of(total),
+                        key: const Key('order-total'),
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 15,
+                          color: palette.accent,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              // Row 1: payment method + status pill
+              miniCell(
+                icon: Icons.payments_outlined,
+                iconColor: AppColors.success,
+                label: 'طريقة الدفع',
+                value: paymentValue,
+              ),
+              const SizedBox(height: 10),
+              // Row 2: preparer & driver side-by-side
+              Row(
+                children: [
+                  Expanded(
+                    child: miniCell(
+                      icon: Icons.inventory_2_outlined,
+                      label: 'المحضر',
+                      value: staffText(_text(order['preparer_name'])),
+                    ),
+                  ),
+                  Expanded(
+                    child: miniCell(
+                      icon: Icons.motorcycle_rounded,
+                      label: 'الطيار',
+                      value: staffText(_text(order['driver_name'])),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: miniCell(
+                      icon: Icons.schedule,
+                      label: 'وقت الطلب',
+                      value: boldText(
+                        created == null
+                            ? '—'
+                            : adminDateFormat.format(created),
+                        key: const Key('order-time'),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: miniCell(
+                      icon: Icons.support_agent,
+                      label: 'المتلقي',
+                      value: staffText(receiver),
+                    ),
+                  ),
+                ],
+              ),
+              ...footerExtras,
+            ],
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            header,
             const SizedBox(height: 14),
             Wrap(
               spacing: gap,
@@ -527,35 +795,7 @@ class OrderInfoCard extends ConsumerWidget {
                 sized(cell(
                   icon: Icons.phone,
                   label: 'رقم الهاتف',
-                  value: Row(
-                    children: [
-                      Expanded(
-                        child: Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              rawPhone ?? l10n.adminNoPhoneNumber,
-                              key: const Key('order-customer-phone'),
-                              textDirection: TextDirection.ltr,
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w800, fontSize: 15),
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (rawPhone != null)
-                        InkWell(
-                          onTap: () => _call(context, rawPhone),
-                          borderRadius: BorderRadius.circular(20),
-                          child: const Padding(
-                            padding: EdgeInsets.all(4),
-                            child: Icon(Icons.call,
-                                size: 20, color: AppColors.success),
-                          ),
-                        ),
-                    ],
-                  ),
+                  value: phoneValue,
                 )),
                 sized(cell(
                   icon: Icons.delivery_dining,
@@ -618,104 +858,18 @@ class OrderInfoCard extends ConsumerWidget {
                     icon: Icons.payments_outlined,
                     iconColor: AppColors.success,
                     label: 'طريقة الدفع',
-                    value: Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        if (method == null)
-                          boldText(l10n.notSpecified)
-                        else
-                          PaymentMethodBadge(method: method),
-                        if (paymentStatus != null)
-                          Text(
-                            orderPaymentStatusLabel(paymentStatus),
-                            style:
-                                TextStyle(fontSize: 12, color: palette.muted),
-                          ),
-                        if (receiptUrl != null)
-                          OutlinedButton.icon(
-                            key: const Key('order-view-instapay-receipt'),
-                            onPressed: () => showAdminTransferReceiptDialog(
-                                context, receiptUrl),
-                            icon: const Icon(Icons.receipt_long_outlined,
-                                size: 18),
-                            label: Text(l10n.adminViewTransferReceipt),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: const Color(0xFF5A2D82),
-                              visualDensity: VisualDensity.compact,
-                              side: BorderSide(
-                                color: const Color(0xFF5A2D82)
-                                    .withValues(alpha: 0.45),
-                              ),
-                              textStyle: const TextStyle(
-                                  fontSize: 13, fontWeight: FontWeight.w800),
-                            ),
-                          ),
-                      ],
-                    ),
+                    value: paymentValue,
                   ),
                   span: columns >= 2 ? 2 : 1,
                 ),
               ],
             ),
-            if (cancelled) ...[
-              const SizedBox(height: 14),
-              Container(
-                key: const Key('order-cancellation-reason'),
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: Colors.red.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.red.withValues(alpha: 0.35)),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(Icons.cancel_outlined, color: Colors.red),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        l10n.cancellationReasonLine(
-                          cancellationReasonLabel(l10n, reason),
-                        ),
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.red,
-                          height: 1.5,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-            if (orderHasMapPin(order)) ...[
-              const SizedBox(height: 14),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: FilledButton.icon(
-                  key: const Key('order-navigate'),
-                  onPressed: () => navigateToOrder(context, ref, order),
-                  icon: const Icon(Icons.navigation_rounded),
-                  label: Text(l10n.driverNavigateViaMap),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.secondary,
-                    minimumSize: const Size(0, 44),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                    textStyle: const TextStyle(
-                        fontSize: 15, fontWeight: FontWeight.w900),
-                  ),
-                ),
-              ),
-            ],
+            ...footerExtras,
           ],
         );
       }),
     );
+    });
   }
 
   static double _toDouble(Object? value) => switch (value) {

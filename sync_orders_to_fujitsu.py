@@ -1,5 +1,5 @@
 """
-Two-way delivery-order bridge: Supabase → Fujitsu POS (retail).
+Two-way delivery-order bridge: Supabase ↔ Fujitsu POS (retail).
 
 Parity target: TrustyDelivery (hd_orders / hd_order_items / hd_order_log /
 Customers / CustomerAddresses / hd_sequence) + PosPrintouts QR.
@@ -15,7 +15,9 @@ updates StatusCode=3 with the real PickerNo/PickerName.
 Also:
   - rebuilds hd_order_items after edits / substitutions (barcode merge)
   - syncs cancellations → StatusCode 200 + audit log
-  - syncs lifecycle status transitions + audit log
+  - syncs lifecycle status transitions + audit log (Supabase → Fujitsu)
+  - reverse sync: Fujitsu StatusCode / PickerNo / PilotNo → Supabase
+    orders.status / preparer_name / driver_name (anti-loop guarded)
   - 2-way staff sync: Fujitsu hd_pickers ↔ staff(preparer) and
     sal_cashier(jobtype=2) pilots ↔ staff(driver)
   - on out_for_delivery/delivered writes real PilotNo/PilotName (not «طيار»)
@@ -114,9 +116,67 @@ STATUS_MAP = {
     "canceled": 200,
 }
 
+# Fujitsu StatusCode → Supabase orders.status
+STATUS_REVERSE_MAP = {
+    1: "pending",  # جارى تلقى الطلب
+    2: "pending",  # فى إنتظار التجهيز
+    3: "preparing",  # جارى تجهيز الطلب
+    4: "ready_for_delivery",  # تم تجهيز الطلب
+    5: "out_for_delivery",  # جارى توصيل الطلب
+    6: "delivered",  # تم توصيل الطلب
+    7: "pending",  # جارى إعادة تلقى الطلب
+    101: "pending",  # تم رد الطلب للتلقى
+    102: "preparing",  # تم رد الطلب للتجهيز
+    200: "cancelled",  # تم إلغاء الطلب
+    201: "cancelled",  # تم طلب الإلغاء
+}
+
+# Anti-loop: last (StatusCode, PickerNo, PilotNo) we intentionally bridged
+# for each Fujitsu OrderId (string). Updated after App→Fujitsu pushes and
+# after Fujitsu→App pulls so the opposite direction does not echo.
+_last_bridged_state: dict[str, tuple[int, int, int]] = {}
+
 
 def log(msg: str) -> None:
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}", flush=True)
+
+
+def _bridge_tuple(
+    status_code: Any, picker_no: Any = 0, pilot_no: Any = 0
+) -> tuple[int, int, int]:
+    def _i(v: Any) -> int:
+        try:
+            return int(v or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    return (_i(status_code), _i(picker_no), _i(pilot_no))
+
+
+def _remember_bridged_state(
+    fujitsu_order_id: str,
+    status_code: Any,
+    picker_no: Any = 0,
+    pilot_no: Any = 0,
+) -> None:
+    key = str(fujitsu_order_id or "").strip()
+    if not key or key.upper() == "SKIPPED":
+        return
+    _last_bridged_state[key] = _bridge_tuple(status_code, picker_no, pilot_no)
+
+
+def _was_just_bridged(
+    fujitsu_order_id: str,
+    status_code: Any,
+    picker_no: Any = 0,
+    pilot_no: Any = 0,
+) -> bool:
+    key = str(fujitsu_order_id or "").strip()
+    if not key:
+        return False
+    return _last_bridged_state.get(key) == _bridge_tuple(
+        status_code, picker_no, pilot_no
+    )
 
 
 def connect_sql():
@@ -2274,6 +2334,9 @@ def sync_one_order(order: dict[str, Any]) -> None:
             address_id=address_id,
             address=address,
         )
+        _remember_bridged_state(
+            fujitsu_order_id_str, STATUS_WAITING_PREP, picker_id or 0, 0
+        )
 
         log(
             f"✅ synced order {order_id[:8]}… → Fujitsu {fujitsu_order_id_str} "
@@ -2525,6 +2588,8 @@ def _apply_fujitsu_status(
     prev_name = STATUS.get(prev, "")
     new_name = STATUS.get(new_status, "")
     now = datetime.now()
+    bridged_picker = 0
+    bridged_pilot = 0
 
     conn = connect_sql()
     cursor = conn.cursor()
@@ -2582,6 +2647,7 @@ def _apply_fujitsu_status(
             picker_id, picker_name = resolve_picker(
                 cursor, preparer_name, allow_default=False
             )
+            bridged_picker = int(picker_id or 0)
             started_by_name = truncate(
                 picker_name or preparer_name, 150, preparer_name or STAFF_USER_NAME
             )
@@ -2602,7 +2668,7 @@ def _apply_fujitsu_status(
                 (
                     new_status,
                     new_name,
-                    int(picker_id or 0),
+                    bridged_picker,
                     truncate(picker_name or preparer_name, 150, ""),
                     STAFF_USER_ID,
                     started_by_name,
@@ -2625,6 +2691,7 @@ def _apply_fujitsu_status(
             )
         elif new_status == 5:
             pilot_no, pilot_name = resolve_pilot(cursor, driver_name)
+            bridged_pilot = int(pilot_no or 0)
             started_by_name = truncate(
                 pilot_name or driver_name, 150, driver_name or STAFF_USER_NAME
             )
@@ -2647,7 +2714,7 @@ def _apply_fujitsu_status(
                 (
                     new_status,
                     new_name,
-                    int(pilot_no or 0),
+                    bridged_pilot,
                     truncate(pilot_name or driver_name, 150, ""),
                     STAFF_USER_ID,
                     started_by_name,
@@ -2657,6 +2724,7 @@ def _apply_fujitsu_status(
             )
         elif new_status == 6:
             pilot_no, pilot_name = resolve_pilot(cursor, driver_name)
+            bridged_pilot = int(pilot_no or 0)
             closed_by_name = truncate(
                 pilot_name or driver_name, 150, driver_name or STAFF_USER_NAME
             )
@@ -2691,8 +2759,8 @@ def _apply_fujitsu_status(
                 (
                     new_status,
                     new_name,
-                    int(pilot_no or 0),
-                    int(pilot_no or 0),
+                    bridged_pilot,
+                    bridged_pilot,
                     truncate(pilot_name or driver_name, 150, ""),
                     truncate(pilot_name or driver_name, 150, ""),
                     closed_by_name,
@@ -2738,6 +2806,25 @@ def _apply_fujitsu_status(
                 "fujitsu_sync_error": None,
             }
         ).eq("id", order_id).execute()
+        # Read back Picker/Pilot if we didn't set them in this transition.
+        if bridged_picker == 0 and bridged_pilot == 0:
+            try:
+                cursor.execute(
+                    """
+                    SELECT ISNULL(PickerNo, 0), ISNULL(PilotNo, 0)
+                    FROM hd_orders WHERE OrderId = ?
+                    """,
+                    (fujitsu_order_id,),
+                )
+                snap = cursor.fetchone()
+                if snap:
+                    bridged_picker = int(snap[0] or 0)
+                    bridged_pilot = int(snap[1] or 0)
+            except Exception:
+                pass
+        _remember_bridged_state(
+            fujitsu_order_id_str, new_status, bridged_picker, bridged_pilot
+        )
         log(
             f"📦 status {fujitsu_order_id_str}: {prev}({prev_name}) → "
             f"{new_status}({new_name})"
@@ -2751,6 +2838,271 @@ def _apply_fujitsu_status(
 
 
 _STATUS_SYNC_DISABLED = False
+_REVERSE_STATUS_SYNC_DISABLED = False
+
+
+def _staff_name_by_fujitsu_id(
+    *, role: str, fujitsu_id: int, id_column: str
+) -> Optional[str]:
+    """Resolve a dashboard staff display name from fujitsu_picker_no / pilot_no."""
+    if fujitsu_id <= 0:
+        return None
+    try:
+        res = (
+            supabase.table("staff")
+            .select("name")
+            .eq("role", role)
+            .eq(id_column, fujitsu_id)
+            .limit(1)
+            .execute()
+        )
+        rows = res.data or []
+        if not rows:
+            return None
+        name = str(rows[0].get("name") or "").strip()
+        return name or None
+    except Exception as exc:
+        log(f"⚠️ staff lookup by {id_column}={fujitsu_id} failed: {exc}")
+        return None
+
+
+def _resolve_preparer_from_fujitsu(
+    picker_no: int, picker_name: str
+) -> Optional[str]:
+    by_id = _staff_name_by_fujitsu_id(
+        role="preparer", fujitsu_id=picker_no, id_column="fujitsu_picker_no"
+    )
+    if by_id:
+        return by_id
+    name = (picker_name or "").strip()
+    if name and not _is_junk_person_name(name):
+        return truncate(name, 150)
+    return None
+
+
+def _resolve_driver_from_fujitsu(pilot_no: int, pilot_name: str) -> Optional[str]:
+    by_id = _staff_name_by_fujitsu_id(
+        role="driver", fujitsu_id=pilot_no, id_column="fujitsu_pilot_no"
+    )
+    if by_id:
+        return by_id
+    name = (pilot_name or "").strip()
+    if name and not _is_junk_person_name(name):
+        return truncate(name, 150)
+    return None
+
+
+def _fetch_fujitsu_order_snapshots(
+    cursor, order_ids: list[int]
+) -> dict[int, dict[str, Any]]:
+    """Read StatusCode / Picker / Pilot for the given Fujitsu OrderIds."""
+    if not order_ids:
+        return {}
+    out: dict[int, dict[str, Any]] = {}
+    # Chunk to stay under SQL Server parameter limits.
+    chunk_size = 80
+    for i in range(0, len(order_ids), chunk_size):
+        chunk = order_ids[i : i + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        cursor.execute(
+            f"""
+            SELECT
+                OrderId,
+                StatusCode,
+                StatusName,
+                ISNULL(PickerNo, 0) AS PickerNo,
+                LTRIM(RTRIM(ISNULL(PickerName, N''))) AS PickerName,
+                ISNULL(PilotNo, 0) AS PilotNo,
+                LTRIM(RTRIM(ISNULL(PilotName, N''))) AS PilotName,
+                DateModified,
+                ModifiedTime
+            FROM hd_orders
+            WHERE OrderId IN ({placeholders})
+            """,
+            tuple(chunk),
+        )
+        for row in cursor.fetchall():
+            out[int(row[0])] = {
+                "order_id": int(row[0]),
+                "status_code": int(row[1] or 0),
+                "status_name": str(row[2] or "").strip(),
+                "picker_no": int(row[3] or 0),
+                "picker_name": str(row[4] or "").strip(),
+                "pilot_no": int(row[5] or 0),
+                "pilot_name": str(row[6] or "").strip(),
+                "date_modified": row[7],
+                "modified_time": row[8],
+            }
+    return out
+
+
+def sync_fujitsu_status_to_supabase() -> None:
+    """Pull StatusCode / Picker / Pilot from hd_orders into Supabase orders.
+
+    Anti-loop: skips states we just pushed App→Fujitsu (in-memory bridge
+    watermark) and only writes when status / preparer / driver genuinely differ.
+    """
+    global _REVERSE_STATUS_SYNC_DISABLED
+    if _REVERSE_STATUS_SYNC_DISABLED:
+        return
+    try:
+        res = (
+            supabase.table("orders")
+            .select(
+                "id, status, preparer_name, driver_name, prep_completed_at, "
+                "fujitsu_order_id, fujitsu_status_code, created_at"
+            )
+            .not_.is_("fujitsu_order_id", "null")
+            .neq("fujitsu_order_id", "SKIPPED")
+            .order("created_at", desc=True)
+            .limit(80)
+            .execute()
+        )
+    except Exception as exc:
+        if "fujitsu_status_code" in str(exc):
+            _REVERSE_STATUS_SYNC_DISABLED = True
+            log(
+                "⚠️ reverse status sync disabled until migration "
+                "20261125230000_trusty_qr_parity.sql is applied"
+            )
+            return
+        log(f"⚠️ reverse status sync query failed: {exc}")
+        return
+
+    rows = res.data or []
+    if not rows:
+        return
+
+    by_fj: dict[str, dict[str, Any]] = {}
+    fj_ints: list[int] = []
+    for order in rows:
+        fj = str(order.get("fujitsu_order_id") or "").strip()
+        if not fj or fj.upper() == "SKIPPED":
+            continue
+        try:
+            fj_ints.append(int(fj))
+        except (TypeError, ValueError):
+            continue
+        by_fj[fj] = order
+
+    if not fj_ints:
+        return
+
+    conn = connect_sql()
+    cursor = conn.cursor()
+    try:
+        snapshots = _fetch_fujitsu_order_snapshots(cursor, fj_ints)
+    finally:
+        cursor.close()
+        conn.close()
+
+    for fj_str, order in by_fj.items():
+        try:
+            fj_id = int(fj_str)
+        except (TypeError, ValueError):
+            continue
+        snap = snapshots.get(fj_id)
+        if not snap:
+            continue
+
+        status_code = int(snap["status_code"] or 0)
+        picker_no = int(snap["picker_no"] or 0)
+        pilot_no = int(snap["pilot_no"] or 0)
+        mapped = STATUS_REVERSE_MAP.get(status_code)
+        if mapped is None:
+            continue
+
+        # Skip echo of a state we just pushed App → Fujitsu.
+        if _was_just_bridged(fj_str, status_code, picker_no, pilot_no):
+            continue
+
+        current_status = str(order.get("status") or "").strip().lower()
+        if current_status in ("canceled",):
+            current_status = "cancelled"
+
+        preparer = _resolve_preparer_from_fujitsu(
+            picker_no, str(snap.get("picker_name") or "")
+        )
+        driver = _resolve_driver_from_fujitsu(
+            pilot_no, str(snap.get("pilot_name") or "")
+        )
+
+        current_preparer = str(order.get("preparer_name") or "").strip()
+        current_driver = str(order.get("driver_name") or "").strip()
+
+        patch: dict[str, Any] = {}
+        status_changed = current_status != mapped
+        if status_changed:
+            patch["status"] = mapped
+
+        # Preparer: update when Fujitsu has a real assignment that differs.
+        if preparer and not _names_match(preparer, current_preparer):
+            # Don't wipe a real app preparer with empty Fujitsu at pending.
+            patch["preparer_name"] = preparer
+
+        if driver and not _names_match(driver, current_driver):
+            patch["driver_name"] = driver
+
+        # Ready / later stages imply prep finished.
+        if mapped in (
+            "ready_for_delivery",
+            "out_for_delivery",
+            "delivered",
+        ) and not order.get("prep_completed_at"):
+            patch["prep_completed_at"] = utc_now_iso()
+
+        # Keep the forward-sync watermark aligned so App→Fujitsu won't re-push.
+        try:
+            prev_code = (
+                int(order["fujitsu_status_code"])
+                if order.get("fujitsu_status_code") is not None
+                else None
+            )
+        except (TypeError, ValueError):
+            prev_code = None
+        if prev_code != status_code:
+            patch["fujitsu_status_code"] = status_code
+            patch["fujitsu_status_synced_at"] = utc_now_iso()
+
+        if not patch:
+            # Still remember the observed Fujitsu state to avoid thrash.
+            _remember_bridged_state(fj_str, status_code, picker_no, pilot_no)
+            continue
+
+        # Nothing meaningful besides watermark? Skip if status/staff unchanged.
+        meaningful = any(
+            k in patch
+            for k in (
+                "status",
+                "preparer_name",
+                "driver_name",
+                "prep_completed_at",
+            )
+        )
+        if not meaningful and set(patch.keys()) <= {
+            "fujitsu_status_code",
+            "fujitsu_status_synced_at",
+        }:
+            # Watermark-only: still write so forward sync stays quiet.
+            pass
+
+        try:
+            supabase.table("orders").update(patch).eq(
+                "id", str(order["id"])
+            ).execute()
+        except Exception as exc:
+            log(f"⚠️ Fujitsu→App update failed for {fj_str}: {exc}")
+            continue
+
+        _remember_bridged_state(fj_str, status_code, picker_no, pilot_no)
+
+        if meaningful:
+            bits = [mapped]
+            if "preparer_name" in patch:
+                bits.append(f"محضر: {patch['preparer_name']}")
+            if "driver_name" in patch:
+                bits.append(f"طيار: {patch['driver_name']}")
+            log(f"⬇️ [Fujitsu → App] Order #{fj_str}: {' | '.join(bits)}")
 
 
 def sync_status_and_cancellations() -> None:
@@ -2877,6 +3229,10 @@ def main() -> None:
                 traceback.print_exc()
             try:
                 sync_status_and_cancellations()
+            except Exception:
+                traceback.print_exc()
+            try:
+                sync_fujitsu_status_to_supabase()
             except Exception:
                 traceback.print_exc()
         except Exception as exc:

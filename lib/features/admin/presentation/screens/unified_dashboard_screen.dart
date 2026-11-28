@@ -274,10 +274,10 @@ class _UnifiedDashboardScreenState
   final AudioPlayer _audioPlayer = AudioPlayer();
   int _pendingCount = 0;
 
-  /// Browser autoplay lock (mobile Chrome/Safari): first user gesture unlocks.
+  /// Native mobile has no autoplay lock. Web/PWA needs a user gesture first.
   var _audioUnlocked = !kIsWeb;
 
-  /// Soft cue until the preparer/taker taps once to enable sound on web.
+  /// Web-only unlock cue. Never shown on native Android/iOS.
   var _showAudioUnlockCue = kIsWeb;
 
   /// Orders placed on this device via «تلقي الطلبات»; they must not ring
@@ -299,36 +299,52 @@ class _UnifiedDashboardScreenState
     super.dispose();
   }
 
-  /// Satisfies mobile-web autoplay policy so later alarm plays are allowed.
-  Future<void> _unlockAudio({bool playPreview = false}) async {
-    try {
-      if (!_audioUnlocked) {
-        await _audioPlayer.setReleaseMode(ReleaseMode.stop);
-        await _audioPlayer.setVolume(0.01);
-        await _audioPlayer.play(UrlSource(_alarmUrl));
-        await _audioPlayer.stop();
-        await _audioPlayer.setVolume(1);
-      }
+  /// Updates unlock/banner UI immediately — never waits on audio I/O.
+  void _markAudioUnlocked() {
+    if (!mounted) {
       _audioUnlocked = true;
-      if (mounted && _showAudioUnlockCue) {
-        setState(() => _showAudioUnlockCue = false);
-      }
-      if (playPreview && mounted) {
-        await _audioPlayer.setReleaseMode(ReleaseMode.stop);
-        await _audioPlayer.play(UrlSource(_alarmUrl));
-        await Future<void>.delayed(const Duration(milliseconds: 700));
-        if (mounted) await _audioPlayer.stop();
-      }
+      _showAudioUnlockCue = false;
+      return;
+    }
+    if (_audioUnlocked && !_showAudioUnlockCue) return;
+    setState(() {
+      _audioUnlocked = true;
+      _showAudioUnlockCue = false;
+    });
+  }
+
+  void _showAlarmSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        duration: const Duration(seconds: 2),
+        content: Text(message),
+      ));
+  }
+
+  /// Short confirmation chime. Failures never block UI.
+  Future<void> _playConfirmationChime() async {
+    try {
+      await _audioPlayer.stop();
+      await _audioPlayer.setReleaseMode(ReleaseMode.stop);
+      await _audioPlayer.setVolume(1);
+      await _audioPlayer.play(UrlSource(_alarmUrl));
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      if (mounted) await _audioPlayer.stop();
+      return;
     } catch (error) {
-      debugPrint('admin alarm unlock failed: $error');
-      if (mounted) {
-        setState(() => _showAudioUnlockCue = true);
-      }
+      debugPrint('admin alarm chime (url) failed: $error');
+    }
+    try {
+      await SystemSound.play(SystemSoundType.click);
+    } catch (error) {
+      debugPrint('admin alarm chime (system) failed: $error');
     }
   }
 
   Future<void> _startAlarmLoop() async {
-    if (!_audioUnlocked && kIsWeb) {
+    if (kIsWeb && !_audioUnlocked) {
       if (mounted && !_showAudioUnlockCue) {
         setState(() => _showAudioUnlockCue = true);
       }
@@ -336,16 +352,52 @@ class _UnifiedDashboardScreenState
     }
     try {
       await _audioPlayer.setReleaseMode(ReleaseMode.loop);
+      await _audioPlayer.setVolume(1);
       await _audioPlayer.play(UrlSource(_alarmUrl));
     } catch (error) {
       debugPrint('admin alarm play failed: $error');
-      if (kIsWeb && mounted) {
-        setState(() {
-          _audioUnlocked = false;
-          _showAudioUnlockCue = true;
-        });
+      // Never re-show the unlock banner on native — sound can still be
+      // retried on the next new order.
+      if (kIsWeb && mounted && !_audioUnlocked) {
+        setState(() => _showAudioUnlockCue = true);
       }
+      try {
+        await SystemSound.play(SystemSoundType.alert);
+      } catch (_) {}
     }
+  }
+
+  /// Bell tap: always toggles mute + updates UI; audio is best-effort.
+  void _onBellPressed() {
+    final muted = ref.read(adminOrderAlarmMutedProvider);
+    _markAudioUnlocked();
+
+    final nextMuted = !muted;
+    ref.read(adminOrderAlarmMutedProvider.notifier).state = nextMuted;
+
+    if (nextMuted) {
+      unawaited(() async {
+        try {
+          await _audioPlayer.stop();
+        } catch (_) {}
+      }());
+      _showAlarmSnack('تم كتم صوت التنبيهات');
+    } else {
+      // Kick playback inside this user gesture (needed on mobile web).
+      unawaited(_playConfirmationChime());
+      _showAlarmSnack('تم تفعيل صوت التنبيهات');
+    }
+  }
+
+  /// Yellow unlock banner (web) or muted banner — always updates UI first.
+  void _onAlarmBannerPressed() {
+    final muted = ref.read(adminOrderAlarmMutedProvider);
+    _markAudioUnlocked();
+    if (muted) {
+      ref.read(adminOrderAlarmMutedProvider.notifier).state = false;
+    }
+    unawaited(_playConfirmationChime());
+    _showAlarmSnack('تم تفعيل صوت التنبيهات');
   }
 
   /// Always consumes Esc while the admin dashboard is alive.
@@ -769,16 +821,7 @@ class _UnifiedDashboardScreenState
             }
             return KeyEventResult.ignored;
           },
-          child: Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerDown: showOrderAlarms
-                ? (_) {
-                    if (!_audioUnlocked || _showAudioUnlockCue) {
-                      unawaited(_unlockAudio());
-                    }
-                  }
-                : null,
-            child: Scaffold(
+          child: Scaffold(
         backgroundColor:
             palette.isDark ? palette.background : const Color(0xFFF4F6F8),
         drawer: (!isDesktop && showSystemSidebar)
@@ -816,8 +859,10 @@ class _UnifiedDashboardScreenState
             if (showOrderAlarms) ...[
               Builder(builder: (context) {
                 final muted = ref.watch(adminOrderAlarmMutedProvider);
+                // Unlock cue is web-only; native never shows the amber badge
+                // for "tap to unlock".
                 final needsUnlockCue =
-                    !muted && (_showAudioUnlockCue || !_audioUnlocked);
+                    kIsWeb && !muted && (_showAudioUnlockCue || !_audioUnlocked);
                 return IconButton(
                   key: const Key('admin-alarm-mute'),
                   tooltip: muted
@@ -838,27 +883,7 @@ class _UnifiedDashboardScreenState
                               : Icons.notifications_active_rounded,
                     ),
                   ),
-                  onPressed: () async {
-                    // First tap on web: unlock audio (and unmute) without
-                    // immediately flipping into mute.
-                    if (!_audioUnlocked || _showAudioUnlockCue) {
-                      await _unlockAudio(playPreview: true);
-                      if (muted) {
-                        ref
-                            .read(adminOrderAlarmMutedProvider.notifier)
-                            .state = false;
-                      }
-                      return;
-                    }
-                    final next = !muted;
-                    ref.read(adminOrderAlarmMutedProvider.notifier).state =
-                        next;
-                    if (next) {
-                      await _audioPlayer.stop();
-                    } else {
-                      await _unlockAudio(playPreview: true);
-                    }
-                  },
+                  onPressed: _onBellPressed,
                 );
               }),
               if (showSystemSidebar)
@@ -919,57 +944,61 @@ class _UnifiedDashboardScreenState
         body: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (showOrderAlarms &&
-                (_showAudioUnlockCue ||
-                    ref.watch(adminOrderAlarmMutedProvider)))
-              Material(
-                color: ref.watch(adminOrderAlarmMutedProvider)
-                    ? Colors.orange.shade50
-                    : Colors.amber.shade50,
-                child: InkWell(
-                  key: const Key('admin-alarm-unlock-banner'),
-                  onTap: () async {
-                    final muted = ref.read(adminOrderAlarmMutedProvider);
-                    await _unlockAudio(playPreview: true);
-                    if (muted) {
-                      ref.read(adminOrderAlarmMutedProvider.notifier).state =
-                          false;
-                    }
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 8),
-                    child: Row(
-                      children: [
-                        Icon(
-                          ref.watch(adminOrderAlarmMutedProvider)
-                              ? Icons.notifications_off_rounded
-                              : Icons.touch_app_rounded,
-                          color: ref.watch(adminOrderAlarmMutedProvider)
-                              ? Colors.orange.shade800
-                              : Colors.amber.shade900,
-                          size: 18,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            ref.watch(adminOrderAlarmMutedProvider)
-                                ? 'منبّه الطلبات مكتوم — اضغط هنا أو على الجرس لتفعيله'
-                                : 'اضغط هنا مرة واحدة لتفعيل صوت تنبيه الطلبات الجديدة',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 12.5,
-                              color: ref.watch(adminOrderAlarmMutedProvider)
-                                  ? Colors.orange.shade900
-                                  : Colors.amber.shade900,
+            if (showOrderAlarms) ...[
+              Builder(builder: (context) {
+                final muted = ref.watch(adminOrderAlarmMutedProvider);
+                // Native APK/iOS: never show the web autoplay unlock banner.
+                final showUnlock = kIsWeb &&
+                    !_audioUnlocked &&
+                    (_showAudioUnlockCue || !_audioUnlocked);
+                final showMuted = muted && !showUnlock;
+                if (!showUnlock && !showMuted) {
+                  return const SizedBox.shrink();
+                }
+                final isMutedBanner = showMuted;
+                return Material(
+                  color: isMutedBanner
+                      ? Colors.orange.shade50
+                      : Colors.amber.shade50,
+                  child: InkWell(
+                    key: const Key('admin-alarm-unlock-banner'),
+                    onTap: _onAlarmBannerPressed,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      child: Row(
+                        children: [
+                          Icon(
+                            isMutedBanner
+                                ? Icons.notifications_off_rounded
+                                : Icons.touch_app_rounded,
+                            color: isMutedBanner
+                                ? Colors.orange.shade800
+                                : Colors.amber.shade900,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              isMutedBanner
+                                  ? 'منبّه الطلبات مكتوم — اضغط هنا أو على الجرس لتفعيله'
+                                  : 'اضغط هنا مرة واحدة لتفعيل صوت تنبيه الطلبات الجديدة',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 12.5,
+                                color: isMutedBanner
+                                    ? Colors.orange.shade900
+                                    : Colors.amber.shade900,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ),
+                );
+              }),
+            ],
             Expanded(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -996,7 +1025,6 @@ class _UnifiedDashboardScreenState
           ],
         ),
       ),
-          ),
         ),
       );
     });
@@ -2526,9 +2554,306 @@ class _PrepItemCard extends StatelessWidget {
   final bool canSendAlternatives;
   final AppPalette palette;
 
+  void _copyBarcode(BuildContext context, String barcode) {
+    Clipboard.setData(ClipboardData(text: barcode));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('تم نسخ الباركود'),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 1),
+      ),
+    );
+  }
+
+  Widget _qtyBadge() => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: Colors.orange.shade100,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          item.quantityLabel,
+          style: TextStyle(
+            fontWeight: FontWeight.w900,
+            fontSize: 13,
+            color: Colors.orange.shade900,
+          ),
+        ),
+      );
+
+  Widget _stockBadge() {
+    final stock = item.stockLabel;
+    if (stock == null) return const SizedBox.shrink();
+    return Container(
+      key: Key('prep-item-stock-${item.id}'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: item.isStockShort
+            ? Colors.red.shade50
+            : palette.accent.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: item.isStockShort
+              ? Colors.red.shade400
+              : palette.accent.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Text(
+        'المخزون: $stock',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w900,
+          color: item.isStockShort ? Colors.red.shade800 : palette.accent,
+        ),
+      ),
+    );
+  }
+
+  /// Full-width single-line barcode — never wraps/splits digits.
+  Widget _barcodeRow(BuildContext context, String barcode) {
+    return Material(
+      color: palette.background.withValues(alpha: 0.55),
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        key: Key('prep-item-barcode-${item.id}'),
+        onTap: () => _copyBarcode(context, barcode),
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            children: [
+              BarcodeIcon(size: 16, color: palette.muted),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      barcode,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.visible,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontFamily: 'monospace',
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.4,
+                        color: palette.onSurface,
+                        height: 1.1,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(Icons.copy_rounded, size: 15, color: palette.accent),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _notesStrip(String note) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: Colors.amber.shade100,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Colors.amber.shade700),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.comment_rounded, size: 15, color: Colors.amber.shade900),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                note,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.amber.shade900,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+
+  Widget _alternativesButton() {
+    if (!canSendAlternatives) return const SizedBox.shrink();
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: TextButton.icon(
+        onPressed: hasPendingAlternatives ? null : onSendAlternatives,
+        icon: Icon(
+          hasPendingAlternatives
+              ? Icons.hourglass_top_rounded
+              : Icons.swap_horiz_rounded,
+          size: 18,
+        ),
+        label: Text(
+          hasPendingAlternatives ? 'بدائل بانتظار الرد' : 'إرسال بدائل',
+          style: const TextStyle(fontWeight: FontWeight.w800),
+        ),
+        style: TextButton.styleFrom(
+          foregroundColor: Colors.deepOrange,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          visualDensity: VisualDensity.compact,
+        ),
+      ),
+    );
+  }
+
+  Widget _mobileBody(BuildContext context, String? barcode) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Top: checkbox + thumb + name + qty
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Transform.scale(
+              scale: 1.25,
+              child: Checkbox(
+                value: isChecked,
+                activeColor: AppColors.success,
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(4)),
+                onChanged: (val) => onToggle(val == true),
+              ),
+            ),
+            const SizedBox(width: 4),
+            ProductThumb(imageUrl: item.imageUrl, size: 52, iconSize: 22),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                item.productName,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w900,
+                  height: 1.25,
+                  decoration: isChecked ? TextDecoration.lineThrough : null,
+                  color: isChecked ? palette.muted : palette.onSurface,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            _qtyBadge(),
+          ],
+        ),
+        if (barcode != null && barcode.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          _barcodeRow(context, barcode),
+        ],
+        const SizedBox(height: 8),
+        // Bottom: stock (start in RTL) + price (end)
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            _stockBadge(),
+            Text(
+              AppCurrency.of(item.price),
+              style: TextStyle(
+                color: palette.accent,
+                fontSize: 14,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ],
+        ),
+        if (item.trimmedNotes case final note?) ...[
+          const SizedBox(height: 8),
+          _notesStrip(note),
+        ],
+        if (canSendAlternatives) ...[
+          const SizedBox(height: 4),
+          _alternativesButton(),
+        ],
+      ],
+    );
+  }
+
+  Widget _wideBody(BuildContext context, String? barcode) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Transform.scale(
+              scale: 1.3,
+              child: Checkbox(
+                value: isChecked,
+                activeColor: AppColors.success,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(4)),
+                onChanged: (val) => onToggle(val == true),
+              ),
+            ),
+            const SizedBox(width: 8),
+            ProductThumb(imageUrl: item.imageUrl, size: 52, iconSize: 20),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                item.productName,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  decoration: isChecked ? TextDecoration.lineThrough : null,
+                  color: isChecked ? palette.muted : palette.onSurface,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _qtyBadge(),
+          ],
+        ),
+        if (barcode != null && barcode.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          _barcodeRow(context, barcode),
+        ],
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            _stockBadge(),
+            Text(
+              AppCurrency.of(item.price),
+              style: TextStyle(
+                color: palette.accent,
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+        if (item.trimmedNotes case final note?) ...[
+          const SizedBox(height: 8),
+          _notesStrip(note),
+        ],
+        if (canSendAlternatives) ...[
+          const SizedBox(height: 4),
+          _alternativesButton(),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final barcode = item.barcode?.trim();
+    final hasBarcode = barcode != null && barcode.isNotEmpty;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
       margin: const EdgeInsets.only(bottom: 12),
@@ -2549,209 +2874,13 @@ class _PrepItemCard extends StatelessWidget {
         ),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Transform.scale(
-                scale: 1.3,
-                child: Checkbox(
-                  value: isChecked,
-                  activeColor: AppColors.success,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(4)),
-                  onChanged: (val) => onToggle(val == true),
-                ),
-              ),
-              const SizedBox(width: 8),
-              ProductThumb(imageUrl: item.imageUrl, size: 50, iconSize: 20),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.productName,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                        decoration:
-                            isChecked ? TextDecoration.lineThrough : null,
-                        color: isChecked ? palette.muted : palette.onSurface,
-                      ),
-                    ),
-                    if (item.stockLabel case final stock?)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Container(
-                          key: Key('prep-item-stock-${item.id}'),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: item.isStockShort
-                                ? Colors.red.shade50
-                                : palette.accent.withValues(alpha: 0.08),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: item.isStockShort
-                                  ? Colors.red.shade400
-                                  : palette.accent.withValues(alpha: 0.35),
-                            ),
-                          ),
-                          child: Text(
-                            'المخزون: $stock',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w900,
-                              color: item.isStockShort
-                                  ? Colors.red.shade800
-                                  : palette.accent,
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (item.isWeighted)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          item.quantityLabel,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            color: palette.accent,
-                          ),
-                        ),
-                      ),
-                    if (item.trimmedNotes case final note?)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 5),
-                          decoration: BoxDecoration(
-                            color: Colors.amber.shade100,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.amber.shade700),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Icon(Icons.comment_rounded,
-                                  size: 15, color: Colors.amber.shade900),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  note,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w800,
-                                    color: Colors.amber.shade900,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    if (barcode != null && barcode.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: InkWell(
-                          onTap: () {
-                            Clipboard.setData(ClipboardData(text: barcode));
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('تم نسخ الباركود'),
-                                behavior: SnackBarBehavior.floating,
-                                duration: Duration(seconds: 1),
-                              ),
-                            );
-                          },
-                          borderRadius: BorderRadius.circular(6),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              BarcodeIcon(size: 15, color: palette.muted),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  barcode,
-                                  textDirection: TextDirection.ltr,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontFamily: 'monospace',
-                                    fontWeight: FontWeight.w800,
-                                    color: palette.onSurface,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              Icon(Icons.copy_rounded,
-                                  size: 13, color: palette.muted),
-                            ],
-                          ),
-                        ),
-                      ),
-                    const SizedBox(height: 4),
-                    Text(
-                      AppCurrency.of(item.price),
-                      style: TextStyle(
-                        color: palette.accent,
-                        fontSize: 13,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: Colors.orange.shade100,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  item.quantityLabel,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w900,
-                    fontSize: 14,
-                    color: Colors.orange.shade900,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (canSendAlternatives) ...[
-            const SizedBox(height: 8),
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton.icon(
-                onPressed: hasPendingAlternatives ? null : onSendAlternatives,
-                icon: Icon(
-                  hasPendingAlternatives
-                      ? Icons.hourglass_top_rounded
-                      : Icons.swap_horiz_rounded,
-                  size: 18,
-                ),
-                label: Text(
-                  hasPendingAlternatives
-                      ? 'بدائل بانتظار الرد'
-                      : 'إرسال بدائل',
-                  style: const TextStyle(fontWeight: FontWeight.w800),
-                ),
-                style: TextButton.styleFrom(
-                  foregroundColor: Colors.deepOrange,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  visualDensity: VisualDensity.compact,
-                ),
-              ),
-            ),
-          ],
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final mobile = constraints.maxWidth < 600;
+          return mobile
+              ? _mobileBody(context, hasBarcode ? barcode : null)
+              : _wideBody(context, hasBarcode ? barcode : null);
+        },
       ),
     );
   }
