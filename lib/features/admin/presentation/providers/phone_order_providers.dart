@@ -338,7 +338,39 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
       sourceOrderCreatedAt: detail.summary.createdAt,
       sourceOrderStatus: detail.summary.status,
       sourceAdminNote: detail.adminNote,
+      sourcePrepCompletedAt: detail.summary.prepCompletedAt,
       id: id,
+    );
+  }
+
+  /// Replaces a read-only tab's snapshot after a live edit save.
+  void refreshReadOnlyFromDetail(CustomerPastOrderDetail detail) {
+    final orderId = detail.summary.orderId;
+    PhoneOrderState apply(PhoneOrderState order) {
+      if (!order.isReadOnly || order.sourceOrderId != orderId) return order;
+      final customer = order.customer ??
+          PhoneOrderCustomer(
+            source: PhoneOrderCustomerSource.pos,
+            fullName: detail.summary.customerName,
+            phone: detail.summary.customerPhone,
+            address: detail.addressDetails,
+          );
+      return _readOnlyFromDetail(
+        customer: customer,
+        detail: detail,
+        id: order.id,
+      );
+    }
+
+    if (state.isReadOnly && state.sourceOrderId == orderId) {
+      state = apply(state).copyWith(
+        parked: [for (final o in state.parked) apply(o)],
+        nextId: state.nextId,
+      );
+      return;
+    }
+    state = state.copyWith(
+      parked: [for (final o in state.parked) apply(o)],
     );
   }
 

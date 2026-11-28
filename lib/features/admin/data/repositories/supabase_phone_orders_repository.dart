@@ -546,6 +546,7 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
       'payment_method': map['payment_method'],
       'customer_name': map['customer_name'],
       'customer_phone': map['customer_phone'],
+      'prep_completed_at': map['prep_completed_at'],
     });
     if (summary == null) return null;
     final admin = map['admin_note']?.toString().trim();
@@ -568,6 +569,7 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
     final created =
         DateTime.tryParse('${row['created_at'] ?? ''}')?.toLocal() ??
             DateTime.now();
+    final prepRaw = row['prep_completed_at']?.toString().trim();
     return CustomerPastOrderSummary(
       orderId: id,
       createdAt: created,
@@ -582,6 +584,8 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
       paymentMethod: row['payment_method']?.toString(),
       customerName: row['customer_name']?.toString(),
       customerPhone: row['customer_phone']?.toString(),
+      prepCompletedAt:
+          (prepRaw == null || prepRaw.isEmpty) ? null : prepRaw,
     );
   }
 

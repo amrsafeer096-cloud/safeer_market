@@ -50,6 +50,7 @@ begin
       o.customer_phone,
       o.address_details,
       o.admin_note,
+      o.prep_completed_at,
       (
         select coalesce(
           jsonb_agg(
@@ -173,6 +174,7 @@ begin
     'customer_phone', r_order.customer_phone,
     'address_details', r_order.address_details,
     'admin_note', r_order.admin_note,
+    'prep_completed_at', r_order.prep_completed_at,
     'items', r_items
   );
 end;

@@ -4,12 +4,20 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
 import '../../../../core/constants/app_currency.dart';
+import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../cart/domain/weight_options.dart';
+import '../../../orders/domain/order_editability.dart';
+import '../../../orders/presentation/widgets/edit_order_sheet.dart';
+import '../../domain/admin_permissions.dart';
 import '../../domain/phone_order.dart';
+import '../providers/admin_providers.dart';
 import '../providers/phone_order_providers.dart';
+import '../providers/staff_session_providers.dart';
+import '../providers/system_admin_providers.dart';
 import 'draggable_product_image.dart';
 import 'fujitsu_customer_code_badge.dart';
+import 'phone_order_today_panel.dart';
 
 /// Full read-only snapshot of a same-day order inside «تلقي الطلبات».
 class PhoneOrderReadOnlyView extends ConsumerWidget {
@@ -26,12 +34,76 @@ class PhoneOrderReadOnlyView extends ConsumerWidget {
     return switch (s) {
       'pending' || 'new' => 'جديد',
       'preparing' || 'prep' => 'قيد التحضير',
-      'ready' => 'جاهز',
+      'ready' || 'ready_for_delivery' => 'جاهز',
       'out_for_delivery' || 'delivering' => 'خرج للتوصيل',
       'delivered' || 'completed' => 'تم التسليم',
       'cancelled' || 'canceled' => 'ملغي',
       _ => (raw?.trim().isNotEmpty ?? false) ? raw!.trim() : '—',
     };
+  }
+
+  bool _canShowEditButton(WidgetRef ref, PhoneOrderState state) {
+    final orderId = state.sourceOrderId?.trim();
+    if (orderId == null || orderId.isEmpty) return false;
+    final staff = ref.watch(staffSessionProvider);
+    final blockedStaffRole =
+        staff?.isPreparer == true || staff?.isDriver == true;
+    if (blockedStaffRole) return false;
+    final hasEditPermission = ref.watch(isRealAdminProvider) ||
+        staff?.isAdmin == true ||
+        staff?.isTaker == true ||
+        ref.watch(adminCanProvider(AdminPermission.editOrders));
+    if (!hasEditPermission) return false;
+    return orderAllowsLiveEdit(
+      status: state.sourceOrderStatus ?? '',
+      prepCompletedAt: state.sourcePrepCompletedAt,
+    );
+  }
+
+  Future<void> _openEditOrder(
+    BuildContext context,
+    WidgetRef ref,
+    PhoneOrderState state,
+  ) async {
+    final orderId = state.sourceOrderId?.trim();
+    if (orderId == null || orderId.isEmpty) return;
+    final staff = ref.read(staffSessionProvider);
+    final startedBy = staff?.isAdmin == true || ref.read(isRealAdminProvider)
+        ? 'admin'
+        : 'taker';
+    final saved = await showEditOrderSheet(
+      context,
+      orderId: orderId,
+      startedBy: startedBy,
+      deliveryFee: state.deliveryFee,
+    );
+    ref.invalidate(adminOrderItemsProvider(orderId));
+    ref.invalidate(takerTodayOrdersProvider);
+    if (!saved || !context.mounted) return;
+
+    try {
+      final detail = await ref
+          .read(phoneOrdersRepositoryProvider)
+          .fetchCustomerPastOrderDetail(orderId);
+      if (!context.mounted) return;
+      ref
+          .read(phoneOrderControllerProvider.notifier)
+          .refreshReadOnlyFromDetail(detail);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(
+          backgroundColor: AppColors.success,
+          content: Text('تم حفظ تعديلات الطلب'),
+        ));
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          backgroundColor: AppColors.secondary,
+          content: Text('تم الحفظ، لكن تعذر تحديث العرض: $error'),
+        ));
+    }
   }
 
   @override
@@ -46,6 +118,7 @@ class PhoneOrderReadOnlyView extends ConsumerWidget {
     final orderNo = state.sourceOrderNumber?.trim();
     final address = customer?.address?.trim();
     final note = state.sourceAdminNote?.trim();
+    final showEdit = _canShowEditButton(ref, state);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -53,7 +126,7 @@ class PhoneOrderReadOnlyView extends ConsumerWidget {
         Material(
           color: palette.accent.withValues(alpha: 0.1),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             child: Row(
               children: [
                 Icon(Icons.visibility_rounded,
@@ -72,6 +145,23 @@ class PhoneOrderReadOnlyView extends ConsumerWidget {
                     ),
                   ),
                 ),
+                if (showEdit) ...[
+                  const SizedBox(width: 4),
+                  FilledButton.icon(
+                    key: const Key('phone-order-readonly-edit'),
+                    onPressed: () => _openEditOrder(context, ref, state),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF00897B),
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    label: const Text(
+                      'تعديل الطلب',
+                      style: TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                ],
                 TextButton(
                   key: const Key('phone-order-readonly-close'),
                   onPressed: () {

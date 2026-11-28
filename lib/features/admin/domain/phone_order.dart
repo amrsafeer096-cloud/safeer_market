@@ -383,6 +383,7 @@ class CustomerPastOrderSummary {
     this.deliveryFee = 0,
     this.customerName,
     this.customerPhone,
+    this.prepCompletedAt,
   });
 
   final String orderId;
@@ -398,6 +399,9 @@ class CustomerPastOrderSummary {
   final double deliveryFee;
   final String? customerName;
   final String? customerPhone;
+
+  /// When set, prep is finished and live edit is locked.
+  final String? prepCompletedAt;
 
   /// Prefer Fujitsu / POS receipt number, else a short internal id.
   String get displayNumber {
@@ -442,6 +446,7 @@ class PhoneOrderState {
     this.sourceOrderCreatedAt,
     this.sourceOrderStatus,
     this.sourceAdminNote,
+    this.sourcePrepCompletedAt,
     this.id = 1,
     this.nextId = 2,
     this.parked = const [],
@@ -474,6 +479,9 @@ class PhoneOrderState {
   final DateTime? sourceOrderCreatedAt;
   final String? sourceOrderStatus;
   final String? sourceAdminNote;
+
+  /// Raw `orders.prep_completed_at` — locks live edit when present.
+  final String? sourcePrepCompletedAt;
 
   /// Identifies this draft among the open orders.
   final int id;
@@ -540,6 +548,7 @@ class PhoneOrderState {
     DateTime? sourceOrderCreatedAt,
     String? sourceOrderStatus,
     String? sourceAdminNote,
+    String? sourcePrepCompletedAt,
     bool clearSource = false,
     int? id,
     int? nextId,
@@ -565,6 +574,9 @@ class PhoneOrderState {
             clearSource ? null : sourceOrderStatus ?? this.sourceOrderStatus,
         sourceAdminNote:
             clearSource ? null : sourceAdminNote ?? this.sourceAdminNote,
+        sourcePrepCompletedAt: clearSource
+            ? null
+            : sourcePrepCompletedAt ?? this.sourcePrepCompletedAt,
         id: id ?? this.id,
         nextId: nextId ?? this.nextId,
         parked: parked ?? this.parked,
