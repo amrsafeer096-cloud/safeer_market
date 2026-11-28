@@ -27,6 +27,7 @@ import 'fujitsu_customer_code_badge.dart';
 import 'new_customer_dialogs.dart';
 import 'payment_confirm_dialog.dart';
 import 'phone_order_customer_history_panel.dart';
+import 'phone_order_readonly_view.dart';
 import 'phone_order_staged_review.dart';
 import 'phone_order_today_panel.dart';
 import 'product_details_dialog.dart';
@@ -66,12 +67,17 @@ class PhoneOrderColumn extends ConsumerWidget {
     final hasLines = ref.watch(
       phoneOrderControllerProvider.select((state) => state.lines.isNotEmpty),
     );
-    final canPark = ref.watch(
-      phoneOrderControllerProvider
-          .select((state) => !state.isBlank && !state.submitting),
+    final isReadOnly = ref.watch(
+      phoneOrderControllerProvider.select((state) => state.isReadOnly),
     );
-    final hasParked = ref.watch(
-      phoneOrderControllerProvider.select((state) => state.parked.isNotEmpty),
+    final canPark = ref.watch(
+      phoneOrderControllerProvider.select(
+        (state) => !state.isBlank && !state.submitting,
+      ),
+    );
+    final showOpenOrders = ref.watch(
+      phoneOrderControllerProvider
+          .select((state) => state.openOrders.length > 1),
     );
 
     Widget? customerChrome() {
@@ -82,41 +88,34 @@ class PhoneOrderColumn extends ConsumerWidget {
         return _LockedCustomer(
           customer: customer,
           isSupplemental: state.isSupplemental,
+          readOnly: state.isReadOnly,
           compact: true,
-          onChange: controller.detachCustomer,
-          onRemove: controller.detachCustomer,
-          onSelectAddress: (updated) async {
-            // Keep supplemental fee at 0; otherwise refresh zone fee.
-            if (state.isSupplemental) {
-              controller.selectCustomer(updated);
-              return;
-            }
-            await controller.selectCustomerWithZoneFee(updated);
-          },
-          onEdit: () async {
-            final confirmed =
-                await showCustomerDetailsSheet(context, customer: customer);
-            if (confirmed == null || !context.mounted) return;
-            final hasToday = await ref
-                .read(phoneOrdersRepositoryProvider)
-                .hasOrderToday(confirmed);
-            if (!context.mounted) return;
-            if (hasToday) {
-              final kind = await showSameDayOrderDialog(context);
-              if (kind == null || !context.mounted) return;
-              await controller.selectCustomerWithZoneFee(confirmed);
-              if (kind == SameDayOrderKind.supplemental) {
-                controller
-                  ..setDeliveryFee(0)
-                  ..setSupplemental(true);
-              } else {
-                controller.setSupplemental(false);
-              }
-            } else {
-              await controller.selectCustomerWithZoneFee(confirmed);
-              controller.setSupplemental(false);
-            }
-          },
+          onChange: state.isReadOnly ? () {} : controller.detachCustomer,
+          onRemove: state.isReadOnly ? () {} : controller.detachCustomer,
+          onSelectAddress: state.isReadOnly
+              ? (_) async {}
+              : (updated) async {
+                  // Keep supplemental fee at 0; otherwise refresh zone fee.
+                  if (state.isSupplemental) {
+                    controller.selectCustomer(updated);
+                    return;
+                  }
+                  await controller.selectCustomerWithZoneFee(updated);
+                },
+          onEdit: state.isReadOnly
+              ? null
+              : () async {
+                  final confirmed = await showCustomerDetailsSheet(
+                    context,
+                    customer: customer,
+                  );
+                  if (confirmed == null || !context.mounted) return;
+                  await _handleSameDayCustomerSelection(
+                    context,
+                    ref,
+                    confirmed,
+                  );
+                },
           onShowHistory: () =>
               showCustomerPurchaseHistoryDialog(context, customer),
         );
@@ -166,16 +165,21 @@ class PhoneOrderColumn extends ConsumerWidget {
             const SizedBox(width: 6),
             FilledButton.icon(
               key: const Key('phone-order-cancel'),
-              onPressed: () => _cancelOrder(context, ref),
+              onPressed: () => isReadOnly
+                  ? _closeReadOnlyView(context, ref)
+                  : _cancelOrder(context, ref),
               style: FilledButton.styleFrom(
                 visualDensity: VisualDensity.compact,
                 backgroundColor: AppColors.secondary,
                 padding: const EdgeInsets.symmetric(horizontal: 10),
               ),
-              icon: const Icon(Icons.cancel_rounded, size: 18),
-              label: const Text(
-                'إلغاء الطلب',
-                style: TextStyle(fontWeight: FontWeight.w800),
+              icon: Icon(
+                isReadOnly ? Icons.close_rounded : Icons.cancel_rounded,
+                size: 18,
+              ),
+              label: Text(
+                isReadOnly ? 'إغلاق العرض' : 'إلغاء الطلب',
+                style: const TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
             if (chrome != null) ...[
@@ -189,6 +193,9 @@ class PhoneOrderColumn extends ConsumerWidget {
     }
 
     Widget orderWorkspace() {
+      if (isReadOnly) {
+        return const PhoneOrderReadOnlyView();
+      }
       // Keep product search + cart when the caller was detached mid-basket.
       if (hasCustomer || hasLines) {
         return Column(
@@ -257,7 +264,7 @@ class PhoneOrderColumn extends ConsumerWidget {
             header(),
             const Divider(height: 1),
             pendingBanner(),
-            if (hasParked) const _OpenOrdersStrip(),
+            if (showOpenOrders) const _OpenOrdersStrip(),
             Expanded(child: orderWorkspace()),
           ],
         ),
@@ -271,7 +278,7 @@ class PhoneOrderColumn extends ConsumerWidget {
       children: [
         const PhoneOrderTodayPanel(),
         const VerticalDivider(width: 1),
-        if (hasParked) ...[
+        if (showOpenOrders) ...[
           const _OpenOrdersSidebar(),
           const VerticalDivider(width: 1),
         ],
@@ -291,8 +298,9 @@ class PhoneOrderColumn extends ConsumerWidget {
             child: hasCustomer
                 ? PhoneOrderCustomerHistoryPanel(
                     customer: ref.watch(phoneOrderControllerProvider).customer!,
-                    onAddProduct: (product) =>
-                        _addProduct(context, ref, product),
+                    onAddProduct: isReadOnly
+                        ? null
+                        : (product) => _addProduct(context, ref, product),
                   )
                 : Center(
                     child: Padding(
@@ -329,11 +337,23 @@ class PhoneOrderColumn extends ConsumerWidget {
 
 /// «طلب جديد» for an order with no caller yet.
 String _openOrderTitle(PhoneOrderState order) {
+  if (order.isReadOnly) {
+    final no = order.sourceOrderNumber?.trim();
+    if (no != null && no.isNotEmpty) return '#$no';
+  }
   final name = order.customer?.fullName?.trim();
   if (name != null && name.isNotEmpty) return name;
   final phone = order.customer?.phone?.trim();
   if (phone != null && phone.isNotEmpty) return phone;
   return order.customer == null ? 'طلب جديد' : 'عميل بدون اسم';
+}
+
+String _openOrderTimeLabel(PhoneOrderState order) {
+  final at = order.sourceOrderCreatedAt;
+  if (at == null) return '';
+  final h = at.hour.toString().padLeft(2, '0');
+  final m = at.minute.toString().padLeft(2, '0');
+  return '$h:$m';
 }
 
 /// One open (active or parked) order: caller, item count and total.
@@ -342,15 +362,19 @@ class _OpenOrderCard extends StatelessWidget {
     required this.order,
     required this.selected,
     required this.onTap,
+    this.onDismiss,
   });
 
   final PhoneOrderState order;
   final bool selected;
   final VoidCallback onTap;
+  final VoidCallback? onDismiss;
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    final readOnly = order.isReadOnly;
+    final time = _openOrderTimeLabel(order);
     return Material(
       color: selected
           ? palette.accent.withValues(alpha: 0.12)
@@ -373,16 +397,52 @@ class _OpenOrderCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                _openOrderTitle(order),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontWeight: FontWeight.w900,
-                  fontSize: 13,
-                  color: selected ? palette.accent : null,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _openOrderTitle(order),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13,
+                        color: selected ? palette.accent : null,
+                      ),
+                    ),
+                  ),
+                  if (readOnly && onDismiss != null)
+                    InkWell(
+                      key: Key('phone-order-open-dismiss-${order.id}'),
+                      onTap: onDismiss,
+                      borderRadius: BorderRadius.circular(999),
+                      child: Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: Icon(Icons.close,
+                            size: 14, color: palette.muted),
+                      ),
+                    ),
+                ],
               ),
+              if (readOnly) ...[
+                const SizedBox(height: 3),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: palette.accent.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    time.isEmpty ? 'للقراءة فقط' : 'للقراءة فقط • $time',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                      color: palette.accent,
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 2),
               Text(
                 '${order.itemCount} منتج',
@@ -437,6 +497,11 @@ class _OpenOrdersSidebar extends ConsumerWidget {
                   onTap: () => ref
                       .read(phoneOrderControllerProvider.notifier)
                       .switchTo(order.id),
+                  onDismiss: order.isReadOnly
+                      ? () => ref
+                          .read(phoneOrderControllerProvider.notifier)
+                          .dismissReadOnlyTab(order.id)
+                      : null,
                 ),
               ),
           ],
@@ -458,7 +523,7 @@ class _OpenOrdersStrip extends ConsumerWidget {
       children: [
         SizedBox(
           key: const Key('phone-order-open-orders'),
-          height: 86,
+          height: 100,
           child: ListView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.all(8),
@@ -467,13 +532,18 @@ class _OpenOrdersStrip extends ConsumerWidget {
                 Padding(
                   padding: const EdgeInsetsDirectional.only(end: 6),
                   child: SizedBox(
-                    width: 132,
+                    width: 148,
                     child: _OpenOrderCard(
                       order: order,
                       selected: order.id == state.id,
                       onTap: () => ref
                           .read(phoneOrderControllerProvider.notifier)
                           .switchTo(order.id),
+                      onDismiss: order.isReadOnly
+                          ? () => ref
+                              .read(phoneOrderControllerProvider.notifier)
+                              .dismissReadOnlyTab(order.id)
+                          : null,
                     ),
                   ),
                 ),
@@ -575,6 +645,95 @@ Future<void> _cancelOrder(BuildContext context, WidgetRef ref) async {
   }
   controller.cancelCurrent();
   if (context.mounted) _showMessage(context, 'تم إلغاء الطلب', ok: true);
+}
+
+/// Closes the active read-only tab locally only — never deletes the real order.
+void _closeReadOnlyView(BuildContext context, WidgetRef ref) {
+  final state = ref.read(phoneOrderControllerProvider);
+  if (!state.isReadOnly) return;
+  ref.read(phoneOrderControllerProvider.notifier).dismissReadOnlyTab(state.id);
+  _showMessage(context, 'تم إغلاق العرض', ok: true);
+}
+
+Future<List<CustomerPastOrderDetail>> _loadTodayOrderDetails(
+  PhoneOrdersRepository repo,
+  PhoneOrderCustomer customer,
+) async {
+  try {
+    return await repo.fetchCustomerOrdersToday(customer);
+  } catch (_) {
+    // Fallback when the dedicated RPC isn't deployed yet.
+    try {
+      final now = DateTime.now();
+      final start = DateTime(now.year, now.month, now.day);
+      final end = start.add(const Duration(days: 1));
+      final summaries = await repo.fetchCustomerPastOrders(customer);
+      final today = [
+        for (final s in summaries)
+          if (!s.createdAt.isBefore(start) && s.createdAt.isBefore(end)) s,
+      ];
+      final details = <CustomerPastOrderDetail>[];
+      for (final summary in today) {
+        try {
+          details.add(await repo.fetchCustomerPastOrderDetail(summary.orderId));
+        } catch (_) {}
+      }
+      return details;
+    } catch (_) {
+      return const [];
+    }
+  }
+}
+
+/// Same-day prompt after locking a customer: fresh / supplemental / view today.
+Future<void> _handleSameDayCustomerSelection(
+  BuildContext context,
+  WidgetRef ref,
+  PhoneOrderCustomer confirmed,
+) async {
+  final controller = ref.read(phoneOrderControllerProvider.notifier);
+  final repo = ref.read(phoneOrdersRepositoryProvider);
+  final hasToday = await repo.hasOrderToday(confirmed);
+  if (!context.mounted) return;
+  if (!hasToday) {
+    await controller.selectCustomerWithZoneFee(confirmed);
+    controller.setSupplemental(false);
+    return;
+  }
+
+  var todayOrders = await _loadTodayOrderDetails(repo, confirmed);
+  if (!context.mounted) return;
+
+  final kind = await showSameDayOrderDialog(
+    context,
+    todayCount: todayOrders.isEmpty ? null : todayOrders.length,
+  );
+  if (kind == null || !context.mounted) return;
+
+  if (kind == SameDayOrderKind.viewToday) {
+    if (todayOrders.isEmpty) {
+      todayOrders = await _loadTodayOrderDetails(repo, confirmed);
+    }
+    if (!context.mounted) return;
+    if (todayOrders.isEmpty) {
+      _showMessage(context, 'لا توجد طلبات لهذا العميل اليوم');
+      return;
+    }
+    controller.openReadOnlyTodayOrders(
+      customer: confirmed,
+      details: todayOrders,
+    );
+    return;
+  }
+
+  await controller.selectCustomerWithZoneFee(confirmed);
+  if (kind == SameDayOrderKind.supplemental) {
+    controller
+      ..setDeliveryFee(0)
+      ..setSupplemental(true);
+  } else {
+    controller.setSupplemental(false);
+  }
 }
 
 /// Picks the InstaPay transfer screenshot for the active order.
@@ -682,26 +841,7 @@ class _CustomerLookupState extends ConsumerState<_CustomerLookup> {
   Future<void> _confirmCustomer(PhoneOrderCustomer draft) async {
     final confirmed = await showCustomerDetailsSheet(context, customer: draft);
     if (confirmed == null || !mounted) return;
-    final controller = ref.read(phoneOrderControllerProvider.notifier);
-    final hasToday = await ref
-        .read(phoneOrdersRepositoryProvider)
-        .hasOrderToday(confirmed);
-    if (!mounted) return;
-    if (hasToday) {
-      final kind = await showSameDayOrderDialog(context);
-      if (kind == null || !mounted) return;
-      await controller.selectCustomerWithZoneFee(confirmed);
-      if (kind == SameDayOrderKind.supplemental) {
-        controller
-          ..setDeliveryFee(0)
-          ..setSupplemental(true);
-      } else {
-        controller.setSupplemental(false);
-      }
-    } else {
-      await controller.selectCustomerWithZoneFee(confirmed);
-      controller.setSupplemental(false);
-    }
+    await _handleSameDayCustomerSelection(context, ref, confirmed);
   }
 
   Future<void> _addCustomer() async {
@@ -1726,16 +1866,18 @@ class _LockedCustomer extends ConsumerStatefulWidget {
     required this.onShowHistory,
     required this.onSelectAddress,
     this.isSupplemental = false,
+    this.readOnly = false,
     this.compact = false,
   });
 
   final PhoneOrderCustomer customer;
   final VoidCallback onChange;
   final VoidCallback onRemove;
-  final VoidCallback onEdit;
+  final VoidCallback? onEdit;
   final VoidCallback onShowHistory;
   final Future<void> Function(PhoneOrderCustomer updated) onSelectAddress;
   final bool isSupplemental;
+  final bool readOnly;
   final bool compact;
 
   @override
@@ -1749,6 +1891,7 @@ class _LockedCustomerState extends ConsumerState<_LockedCustomer> {
   PhoneOrderCustomer get customer => widget.customer;
   bool get compact => widget.compact;
   bool get isSupplemental => widget.isSupplemental;
+  bool get readOnly => widget.readOnly;
 
   @override
   void initState() {
@@ -1925,7 +2068,7 @@ class _LockedCustomerState extends ConsumerState<_LockedCustomer> {
                         ],
                       ],
                     ),
-                    if (multi)
+                    if (multi && !readOnly)
                       Padding(
                         padding: const EdgeInsets.only(top: 2),
                         child: GestureDetector(
@@ -1969,57 +2112,59 @@ class _LockedCustomerState extends ConsumerState<_LockedCustomer> {
                     padding: EdgeInsets.zero,
                   ),
                 ),
-              IconButton(
-                key: const Key('phone-order-customer-history'),
-                tooltip: 'مشتريات العميل المعتادة والسابقة',
-                visualDensity: VisualDensity.compact,
-                constraints: compact
-                    ? const BoxConstraints.tightFor(width: 34, height: 34)
-                    : null,
-                onPressed: widget.onShowHistory,
-                icon: Icon(Icons.history_rounded,
-                    color: palette.accent, size: iconSize),
-              ),
-              IconButton(
-                key: const Key('phone-order-edit-customer'),
-                tooltip: 'بيانات العميل',
-                visualDensity: VisualDensity.compact,
-                constraints: compact
-                    ? const BoxConstraints.tightFor(width: 34, height: 34)
-                    : null,
-                onPressed: widget.onEdit,
-                icon: Icon(Icons.edit_rounded,
-                    color: palette.accent, size: iconSize),
-              ),
-              IconButton(
-                key: const Key('phone-order-change-customer'),
-                tooltip: l10n.phoneOrderChangeCustomer,
-                visualDensity: VisualDensity.compact,
-                constraints: compact
-                    ? const BoxConstraints.tightFor(width: 34, height: 34)
-                    : null,
-                onPressed: widget.onChange,
-                icon: Icon(Icons.swap_horiz_rounded,
-                    color: palette.accent, size: iconSize),
-              ),
-              IconButton(
-                key: const Key('phone-order-remove-customer'),
-                tooltip: 'إزالة العميل',
-                visualDensity: VisualDensity.compact,
-                constraints: compact
-                    ? const BoxConstraints.tightFor(width: 34, height: 34)
-                    : null,
-                style: IconButton.styleFrom(
-                  foregroundColor: Colors.red.shade700,
-                  hoverColor: Colors.red.shade100,
+              if (!readOnly) ...[
+                IconButton(
+                  key: const Key('phone-order-customer-history'),
+                  tooltip: 'مشتريات العميل المعتادة والسابقة',
+                  visualDensity: VisualDensity.compact,
+                  constraints: compact
+                      ? const BoxConstraints.tightFor(width: 34, height: 34)
+                      : null,
+                  onPressed: widget.onShowHistory,
+                  icon: Icon(Icons.history_rounded,
+                      color: palette.accent, size: iconSize),
                 ),
-                onPressed: widget.onRemove,
-                icon: Icon(
-                  Icons.person_remove_rounded,
-                  color: Colors.red.shade700,
-                  size: 20,
+                IconButton(
+                  key: const Key('phone-order-edit-customer'),
+                  tooltip: 'بيانات العميل',
+                  visualDensity: VisualDensity.compact,
+                  constraints: compact
+                      ? const BoxConstraints.tightFor(width: 34, height: 34)
+                      : null,
+                  onPressed: widget.onEdit,
+                  icon: Icon(Icons.edit_rounded,
+                      color: palette.accent, size: iconSize),
                 ),
-              ),
+                IconButton(
+                  key: const Key('phone-order-change-customer'),
+                  tooltip: l10n.phoneOrderChangeCustomer,
+                  visualDensity: VisualDensity.compact,
+                  constraints: compact
+                      ? const BoxConstraints.tightFor(width: 34, height: 34)
+                      : null,
+                  onPressed: widget.onChange,
+                  icon: Icon(Icons.swap_horiz_rounded,
+                      color: palette.accent, size: iconSize),
+                ),
+                IconButton(
+                  key: const Key('phone-order-remove-customer'),
+                  tooltip: 'إزالة العميل',
+                  visualDensity: VisualDensity.compact,
+                  constraints: compact
+                      ? const BoxConstraints.tightFor(width: 34, height: 34)
+                      : null,
+                  style: IconButton.styleFrom(
+                    foregroundColor: Colors.red.shade700,
+                    hoverColor: Colors.red.shade100,
+                  ),
+                  onPressed: widget.onRemove,
+                  icon: Icon(
+                    Icons.person_remove_rounded,
+                    color: Colors.red.shade700,
+                    size: 20,
+                  ),
+                ),
+              ],
             ],
           ),
         ),

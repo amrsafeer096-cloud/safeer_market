@@ -153,13 +153,14 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
   /// Attach [customer] to the active draft. Cart lines stay intact so the
   /// taker can swap / re-attach callers without re-building the basket.
   void selectCustomer(PhoneOrderCustomer customer) {
+    if (state.isReadOnly) return;
     state = state.copyWith(customer: customer);
   }
 
   /// Detach the caller only («إزالة العميل» / «تغيير العميل»). Cart, fees,
   /// payment and receipt stay as they are.
   void detachCustomer() {
-    if (state.customer == null) return;
+    if (state.isReadOnly || state.customer == null) return;
     state = state.copyWith(
       clearCustomer: true,
       isSupplemental: false,
@@ -228,8 +229,68 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
     );
   }
 
+  /// Opens each of [details] as a local read-only tab and focuses the first.
+  /// Parks the current editable draft when it isn't blank. Never touches
+  /// Supabase / Fujitsu — tabs are UI-only snapshots.
+  void openReadOnlyTodayOrders({
+    required PhoneOrderCustomer customer,
+    required List<CustomerPastOrderDetail> details,
+  }) {
+    if (details.isEmpty || state.submitting) return;
+    var nextId = state.nextId;
+    var parked = [
+      for (final order in state.parked)
+        if (!(order.isReadOnly &&
+            details.any((d) => d.summary.orderId == order.sourceOrderId)))
+          order,
+    ];
+    if (!state.isBlank) {
+      final leaving = state.copyWith(parked: const []);
+      final replacingSame = leaving.isReadOnly &&
+          details.any((d) => d.summary.orderId == leaving.sourceOrderId);
+      if (!replacingSame) {
+        parked = [...parked, leaving];
+      }
+    }
+    final tabs = <PhoneOrderState>[
+      for (final detail in details)
+        _readOnlyFromDetail(
+          customer: customer,
+          detail: detail,
+          id: nextId++,
+        ),
+    ];
+    final first = tabs.first;
+    state = first.copyWith(
+      parked: [...parked, ...tabs.skip(1)],
+      nextId: nextId,
+    );
+  }
+
+  /// Removes a read-only tab from the switcher only (never deletes the remote
+  /// order). Editable drafts are unchanged.
+  void dismissReadOnlyTab(int id) {
+    if (state.submitting) return;
+    if (state.id == id) {
+      if (!state.isReadOnly) return;
+      _closeActive();
+      return;
+    }
+    final target = state.parked.where((o) => o.id == id).firstOrNull;
+    if (target == null || !target.isReadOnly) return;
+    state = state.copyWith(
+      parked: [
+        for (final order in state.parked)
+          if (order.id != id) order,
+      ],
+    );
+  }
+
   /// Throws the active order away (cart, caller, fee and payment). The most
   /// recently parked order, if any, becomes the active one.
+  ///
+  /// For read-only tabs this only closes the local view — it never deletes
+  /// the real order in Supabase / Fujitsu.
   void cancelCurrent() {
     if (state.submitting) return;
     _closeActive();
@@ -247,20 +308,61 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
     );
   }
 
+  static PhoneOrderPayment _paymentFromStored(String? raw) {
+    return switch ((raw ?? '').toLowerCase().trim()) {
+      'visa_on_delivery' || 'card' || 'visa' =>
+        PhoneOrderPayment.visaOnDelivery,
+      'instapay' => PhoneOrderPayment.instaPay,
+      _ => PhoneOrderPayment.cash,
+    };
+  }
+
+  static PhoneOrderState _readOnlyFromDetail({
+    required PhoneOrderCustomer customer,
+    required CustomerPastOrderDetail detail,
+    required int id,
+  }) {
+    final address = detail.addressDetails?.trim();
+    return PhoneOrderState(
+      customer: customer.copyWith(
+        address: (address != null && address.isNotEmpty)
+            ? address
+            : customer.address,
+      ),
+      lines: List.of(detail.lines),
+      deliveryFee: detail.summary.deliveryFee,
+      paymentMethod: _paymentFromStored(detail.summary.paymentMethod),
+      isReadOnly: true,
+      sourceOrderId: detail.summary.orderId,
+      sourceOrderNumber: detail.summary.displayNumber,
+      sourceOrderCreatedAt: detail.summary.createdAt,
+      sourceOrderStatus: detail.summary.status,
+      sourceAdminNote: detail.adminNote,
+      id: id,
+    );
+  }
+
   // ------------------------------------------------------------ payment
 
   /// Switching away from InstaPay drops the receipt image.
-  void setPayment(PhoneOrderPayment method) => state = state.copyWith(
-        paymentMethod: method,
-        clearReceipt: !method.needsReceipt,
-      );
+  void setPayment(PhoneOrderPayment method) {
+    if (state.isReadOnly) return;
+    state = state.copyWith(
+      paymentMethod: method,
+      clearReceipt: !method.needsReceipt,
+    );
+  }
 
-  void setReceipt(PaymentReceiptImage? receipt) => state = receipt == null
-      ? state.copyWith(clearReceipt: true)
-      : state.copyWith(receipt: receipt);
+  void setReceipt(PaymentReceiptImage? receipt) {
+    if (state.isReadOnly) return;
+    state = receipt == null
+        ? state.copyWith(clearReceipt: true)
+        : state.copyWith(receipt: receipt);
+  }
 
   /// Unit products only. Weight-based products go through [setWeight].
   void add(Product product) {
+    if (state.isReadOnly) return;
     if (product.isWeightBased) {
       final grams = state.weightOf(product.id) ?? WeightOptions.defaultGrams;
       setWeight(
@@ -274,6 +376,7 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
 
   /// Adds exactly [quantity] more of a unit product (bulk add).
   void addQuantity(Product product, int quantity, {String? notes}) {
+    if (state.isReadOnly) return;
     if (quantity < 1) return;
     setQuantity(
       product,
@@ -283,6 +386,7 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
   }
 
   void remove(Product product) {
+    if (state.isReadOnly) return;
     if (product.isWeightBased) {
       final grams = state.weightOf(product.id);
       if (grams == null) return;
@@ -293,6 +397,7 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
   }
 
   void setQuantity(Product product, int quantity, {String? notes}) {
+    if (state.isReadOnly) return;
     final clamped = quantity.clamp(0, PhoneOrderState.maxQuantity);
     final lines = [...state.lines];
     final index = lines.indexWhere((line) => line.product.id == product.id);
@@ -317,6 +422,7 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
 
   /// Sets or clears a weight-based line. [grams] ≤ 0 removes it.
   void setWeight(Product product, int grams, {String? notes}) {
+    if (state.isReadOnly) return;
     final lines = [...state.lines];
     final index = lines.indexWhere((line) => line.product.id == product.id);
     final existingNotes = index >= 0 ? lines[index].notes : null;
@@ -341,6 +447,7 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
   }
 
   void setLineNotes(Product product, String? notes) {
+    if (state.isReadOnly) return;
     final lines = [...state.lines];
     final index = lines.indexWhere((line) => line.product.id == product.id);
     if (index < 0) return;
@@ -351,16 +458,22 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
     state = state.copyWith(lines: lines);
   }
 
-  void setDeliveryFee(double fee) =>
-      state = state.copyWith(deliveryFee: fee < 0 ? 0 : fee);
+  void setDeliveryFee(double fee) {
+    if (state.isReadOnly) return;
+    state = state.copyWith(deliveryFee: fee < 0 ? 0 : fee);
+  }
 
   /// Marks / clears a same-day «طلب ملحق» (does not change the fee by itself).
-  void setSupplemental(bool value) =>
-      state = state.copyWith(isSupplemental: value);
+  void setSupplemental(bool value) {
+    if (state.isReadOnly) return;
+    state = state.copyWith(isSupplemental: value);
+  }
 
   /// Replaces the cart (e.g. «إعادة آخر طلب بالكامل»).
-  void replaceLines(List<PhoneOrderLine> lines) =>
-      state = state.copyWith(lines: List.of(lines));
+  void replaceLines(List<PhoneOrderLine> lines) {
+    if (state.isReadOnly) return;
+    state = state.copyWith(lines: List.of(lines));
+  }
 
   /// Sets the cart line to the caller's last amount for [product].
   void addFromHistory(
@@ -368,6 +481,7 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
     int? lastQuantity,
     int? lastWeightInGrams,
   }) {
+    if (state.isReadOnly) return;
     if (product.isWeightBased ||
         (lastWeightInGrams != null && lastWeightInGrams > 0)) {
       final grams = (lastWeightInGrams != null && lastWeightInGrams > 0)
@@ -385,7 +499,7 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
   /// Places the order and starts over; returns the new order's id.
   Future<String> submit() async {
     final customer = state.customer;
-    if (customer == null || !state.canSubmit) {
+    if (state.isReadOnly || customer == null || !state.canSubmit) {
       throw StateError('Nothing to submit');
     }
     state = state.copyWith(submitting: true);

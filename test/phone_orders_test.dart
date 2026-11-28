@@ -262,6 +262,12 @@ class _FakePhoneOrders implements PhoneOrdersRepository {
   Future<bool> hasOrderToday(PhoneOrderCustomer customer) async => false;
 
   @override
+  Future<List<CustomerPastOrderDetail>> fetchCustomerOrdersToday(
+    PhoneOrderCustomer customer,
+  ) async =>
+      const [];
+
+  @override
   Future<List<PhoneOrderArea>> fetchAreas({String? city}) async => city == null
       ? [for (final zones in areas.values) ...zones]
       : areas[city] ?? const [];

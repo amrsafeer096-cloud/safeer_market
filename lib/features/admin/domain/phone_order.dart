@@ -416,11 +416,15 @@ class CustomerPastOrderDetail {
     required this.summary,
     this.lines = const [],
     this.addressDetails,
+    this.adminNote,
   });
 
   final CustomerPastOrderSummary summary;
   final List<PhoneOrderLine> lines;
   final String? addressDetails;
+
+  /// Staff / system note on the order (`orders.admin_note`).
+  final String? adminNote;
 }
 
 class PhoneOrderState {
@@ -432,6 +436,12 @@ class PhoneOrderState {
     this.paymentMethod = PhoneOrderPayment.cash,
     this.receipt,
     this.isSupplemental = false,
+    this.isReadOnly = false,
+    this.sourceOrderId,
+    this.sourceOrderNumber,
+    this.sourceOrderCreatedAt,
+    this.sourceOrderStatus,
+    this.sourceAdminNote,
     this.id = 1,
     this.nextId = 2,
     this.parked = const [],
@@ -455,6 +465,16 @@ class PhoneOrderState {
   /// «طلب ملحق»: free delivery follow-up on a same-day order.
   final bool isSupplemental;
 
+  /// Local read-only view of a placed same-day order (never submitted/edited).
+  final bool isReadOnly;
+
+  /// Remote Supabase order id — for display / dedupe only; never used to delete.
+  final String? sourceOrderId;
+  final String? sourceOrderNumber;
+  final DateTime? sourceOrderCreatedAt;
+  final String? sourceOrderStatus;
+  final String? sourceAdminNote;
+
   /// Identifies this draft among the open orders.
   final int id;
 
@@ -473,13 +493,17 @@ class PhoneOrderState {
       );
 
   /// Whether this draft has neither a caller nor a cart.
-  bool get isBlank => customer == null && lines.isEmpty;
+  bool get isBlank =>
+      !isReadOnly && customer == null && lines.isEmpty;
 
   bool get hasReceipt => receipt != null;
 
   /// Receipt for InstaPay is attached in the confirm dialog, not the cart body.
   bool get canSubmit =>
-      customer != null && lines.isNotEmpty && !submitting;
+      !isReadOnly &&
+      customer != null &&
+      lines.isNotEmpty &&
+      !submitting;
 
   /// Every open order — the parked ones and this one — by creation.
   List<PhoneOrderState> get openOrders =>
@@ -510,6 +534,13 @@ class PhoneOrderState {
     PaymentReceiptImage? receipt,
     bool clearReceipt = false,
     bool? isSupplemental,
+    bool? isReadOnly,
+    String? sourceOrderId,
+    String? sourceOrderNumber,
+    DateTime? sourceOrderCreatedAt,
+    String? sourceOrderStatus,
+    String? sourceAdminNote,
+    bool clearSource = false,
     int? id,
     int? nextId,
     List<PhoneOrderState>? parked,
@@ -522,6 +553,18 @@ class PhoneOrderState {
         paymentMethod: paymentMethod ?? this.paymentMethod,
         receipt: clearReceipt ? null : receipt ?? this.receipt,
         isSupplemental: isSupplemental ?? this.isSupplemental,
+        isReadOnly: isReadOnly ?? this.isReadOnly,
+        sourceOrderId:
+            clearSource ? null : sourceOrderId ?? this.sourceOrderId,
+        sourceOrderNumber:
+            clearSource ? null : sourceOrderNumber ?? this.sourceOrderNumber,
+        sourceOrderCreatedAt: clearSource
+            ? null
+            : sourceOrderCreatedAt ?? this.sourceOrderCreatedAt,
+        sourceOrderStatus:
+            clearSource ? null : sourceOrderStatus ?? this.sourceOrderStatus,
+        sourceAdminNote:
+            clearSource ? null : sourceAdminNote ?? this.sourceAdminNote,
         id: id ?? this.id,
         nextId: nextId ?? this.nextId,
         parked: parked ?? this.parked,

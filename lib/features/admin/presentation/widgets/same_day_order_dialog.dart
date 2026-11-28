@@ -3,15 +3,21 @@ import 'package:flutter/material.dart';
 import '../../../../core/theme/app_palette.dart';
 
 /// Result of the same-day repeat-order prompt.
-enum SameDayOrderKind { fresh, supplemental }
+enum SameDayOrderKind { fresh, supplemental, viewToday }
 
 /// «هذا العميل لديه طلب سابق اليوم… طلب جديد أم ملحق؟»
-Future<SameDayOrderKind?> showSameDayOrderDialog(BuildContext context) {
+Future<SameDayOrderKind?> showSameDayOrderDialog(
+  BuildContext context, {
+  int? todayCount,
+}) {
   return showDialog<SameDayOrderKind>(
     context: context,
     barrierDismissible: false,
     builder: (ctx) {
       final palette = ctx.palette;
+      final todayLabel = (todayCount != null && todayCount > 0)
+          ? 'طلبات اليوم ($todayCount)'
+          : 'طلبات اليوم';
       return AlertDialog(
         key: const Key('same-day-order-dialog'),
         backgroundColor: palette.card,
@@ -30,7 +36,17 @@ Future<SameDayOrderKind?> showSameDayOrderDialog(BuildContext context) {
             onPressed: () => Navigator.pop(ctx),
             child: const Text('إلغاء'),
           ),
-          const SizedBox(width: 8),
+          TextButton(
+            key: const Key('same-day-order-view-today'),
+            onPressed: () => Navigator.pop(ctx, SameDayOrderKind.viewToday),
+            child: Text(
+              todayLabel,
+              style: TextStyle(
+                fontWeight: FontWeight.w900,
+                color: palette.accent,
+              ),
+            ),
+          ),
           OutlinedButton(
             key: const Key('same-day-order-fresh'),
             onPressed: () => Navigator.pop(ctx, SameDayOrderKind.fresh),

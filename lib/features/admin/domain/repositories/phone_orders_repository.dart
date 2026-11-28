@@ -113,6 +113,12 @@ abstract class PhoneOrdersRepository {
   /// (Africa/Cairo calendar day).
   Future<bool> hasOrderToday(PhoneOrderCustomer customer);
 
+  /// All of this customer's non-cancelled orders created today (Cairo day),
+  /// with full line items — for «طلبات اليوم» read-only tabs.
+  Future<List<CustomerPastOrderDetail>> fetchCustomerOrdersToday(
+    PhoneOrderCustomer customer,
+  );
+
   /// Past purchases for [customer], matched by user / POS id / phone.
   Future<CustomerPurchaseHistory> fetchCustomerHistory(
     PhoneOrderCustomer customer,

@@ -404,6 +404,36 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
     }
   }
 
+  @override
+  Future<List<CustomerPastOrderDetail>> fetchCustomerOrdersToday(
+    PhoneOrderCustomer customer,
+  ) async {
+    final raw = await _rpc('customer_orders_today', {
+      if (customer.posCustomerId != null)
+        'p_pos_customer_id': customer.posCustomerId,
+      if (customer.userId != null) 'p_user_id': customer.userId,
+      if (customer.phone != null) 'p_phone': customer.phone,
+    });
+    final rows = switch (raw) {
+      final List list => _rows(list),
+      final String s => _rows(_tryDecodeList(s)),
+      final Map m when m['orders'] != null => _rows(m['orders']),
+      _ => _rows(raw),
+    };
+    return [
+      for (final row in rows)
+        if (_toPastOrderDetail(row) case final detail?) detail,
+    ];
+  }
+
+  static Object? _tryDecodeList(String value) {
+    try {
+      return jsonDecode(value);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// The InstaPay screenshot goes to the public `payment_receipts` bucket,
   /// under the signed-in staff member's folder (what its policy allows).
   Future<String> _uploadReceipt(PaymentReceiptImage receipt) async {
@@ -492,6 +522,16 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
       'p_order_id': orderId,
     });
     final map = _asHistoryMap(raw);
+    final detail = _toPastOrderDetail(map);
+    if (detail == null) {
+      throw const PhoneOrderFailure('تعذر تحميل تفاصيل الطلب');
+    }
+    return detail;
+  }
+
+  static CustomerPastOrderDetail? _toPastOrderDetail(
+    Map<String, dynamic> map,
+  ) {
     final summary = _toPastOrderSummary({
       'order_id': map['order_id'],
       'fujitsu_order_id': map['fujitsu_order_id'],
@@ -507,12 +547,12 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
       'customer_name': map['customer_name'],
       'customer_phone': map['customer_phone'],
     });
-    if (summary == null) {
-      throw const PhoneOrderFailure('تعذر تحميل تفاصيل الطلب');
-    }
+    if (summary == null) return null;
+    final admin = map['admin_note']?.toString().trim();
     return CustomerPastOrderDetail(
       summary: summary,
       addressDetails: map['address_details']?.toString(),
+      adminNote: (admin == null || admin.isEmpty) ? null : admin,
       lines: [
         for (final row in _rows(map['items']))
           if (_toHistoryLine(row) case final line?) line,
@@ -583,14 +623,22 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
     if (product == null) return null;
     final weight = _asInt(row['weight_in_grams']);
     final quantity = _asInt(row['quantity']) ?? 1;
+    final notesRaw = row['notes']?.toString().trim();
+    final notes =
+        (notesRaw == null || notesRaw.isEmpty) ? null : notesRaw;
     if (weight != null && weight > 0) {
       return PhoneOrderLine(
         product: product,
         quantity: 1,
         weightInGrams: weight,
+        notes: notes,
       );
     }
-    return PhoneOrderLine(product: product, quantity: quantity.clamp(1, 999));
+    return PhoneOrderLine(
+      product: product,
+      quantity: quantity.clamp(1, 999),
+      notes: notes,
+    );
   }
 
   static Product? _productFromHistoryRow(Map<String, dynamic> row) {
