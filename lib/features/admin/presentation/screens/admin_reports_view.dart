@@ -17,6 +17,7 @@ const _reportIcons = {
   ReportKind.deliveryItems: Icons.shopping_basket_rounded,
   ReportKind.receivers: Icons.support_agent_rounded,
   ReportKind.preparers: Icons.inventory_2_rounded,
+  ReportKind.preparerScores: Icons.percent_rounded,
   ReportKind.drivers: Icons.motorcycle_rounded,
   ReportKind.followUp: Icons.track_changes_rounded,
   ReportKind.customers: Icons.people_alt_rounded,

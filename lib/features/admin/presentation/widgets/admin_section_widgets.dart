@@ -430,19 +430,90 @@ class ReportResultView extends StatelessWidget {
                               itemCount: table.rows.length,
                               separatorBuilder: (_, __) =>
                                   Divider(height: 1, color: palette.border),
-                              itemBuilder: (context, index) => Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 12),
-                                child: Row(
-                                  children: [
-                                    for (var c = 0;
-                                        c < table.columns.length;
-                                        c++)
-                                      _Cell(table.rows[index][c],
-                                          table.columns[c].width),
-                                  ],
-                                ),
-                              ),
+                              itemBuilder: (context, index) {
+                                final row = table.rows[index];
+                                final key =
+                                    row.isNotEmpty ? row.first : '$index';
+                                final details =
+                                    table.detailRowsByKey?[key];
+                                final detailCols = table.detailColumns;
+                                final summaryRow = Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12),
+                                  child: Row(
+                                    children: [
+                                      for (var c = 0;
+                                          c < table.columns.length;
+                                          c++)
+                                        _Cell(
+                                          c < row.length ? row[c] : '',
+                                          table.columns[c].width,
+                                        ),
+                                    ],
+                                  ),
+                                );
+                                if (details == null ||
+                                    detailCols == null ||
+                                    details.isEmpty) {
+                                  return summaryRow;
+                                }
+                                return Theme(
+                                  data: Theme.of(context).copyWith(
+                                    dividerColor: Colors.transparent,
+                                  ),
+                                  child: ExpansionTile(
+                                    key: Key('report-expand-$key'),
+                                    tilePadding: EdgeInsets.zero,
+                                    childrenPadding: const EdgeInsets.only(
+                                        bottom: 8, left: 8, right: 8),
+                                    title: summaryRow,
+                                    children: [
+                                      Container(
+                                        width: double.infinity,
+                                        padding: const EdgeInsets.all(8),
+                                        decoration: BoxDecoration(
+                                          color: palette.background,
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          border: Border.all(
+                                              color: palette.border),
+                                        ),
+                                        child: SingleChildScrollView(
+                                          scrollDirection: Axis.horizontal,
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Row(
+                                                children: [
+                                                  for (final col
+                                                      in detailCols)
+                                                    _Cell(col.label, col.width,
+                                                        header: true),
+                                                ],
+                                              ),
+                                              for (final detail in details)
+                                                Row(
+                                                  children: [
+                                                    for (var c = 0;
+                                                        c < detailCols.length;
+                                                        c++)
+                                                      _Cell(
+                                                        c < detail.length
+                                                            ? detail[c]
+                                                            : '',
+                                                        detailCols[c].width,
+                                                      ),
+                                                  ],
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
                             ),
                           ),
                         ],

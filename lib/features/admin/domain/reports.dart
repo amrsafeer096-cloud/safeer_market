@@ -8,6 +8,7 @@ enum ReportKind {
   deliveryItems('أصناف طلبات التوصيل'),
   receivers('إنتاجية المتلقين'),
   preparers('إنتاجية المحضرين'),
+  preparerScores('تقييم المحضرين'),
   drivers('إنتاجية الطيارين'),
   followUp('متابعة الطلبات'),
   customers('طلبات العملاء'),
@@ -33,6 +34,10 @@ enum ReportKind {
             ReportFilter.date,
             ReportFilter.preparer,
             ReportFilter.status,
+          },
+        preparerScores => {
+            ReportFilter.date,
+            ReportFilter.preparer,
           },
         drivers => {
           ReportFilter.date,
@@ -142,12 +147,18 @@ class ReportTable {
     required this.summary,
     required this.columns,
     required this.rows,
+    this.detailColumns,
+    this.detailRowsByKey,
   });
 
   final String title;
   final List<ReportStat> summary;
   final List<ReportColumn> columns;
   final List<List<String>> rows;
+
+  /// Optional expandable per-row details (keyed by the first cell of [rows]).
+  final List<ReportColumn>? detailColumns;
+  final Map<String, List<List<String>>>? detailRowsByKey;
 }
 
 typedef Money = String Function(num value);
@@ -234,6 +245,7 @@ ReportTable buildReport(
     ReportKind.deliveryItems => _deliveryItems(orders, items, fmt),
     ReportKind.receivers => _receivers(orders, fmt),
     ReportKind.preparers => _preparers(orders, fmt, clock),
+    ReportKind.preparerScores => _preparerScores(orders),
     ReportKind.drivers => _drivers(orders, fmt),
     ReportKind.followUp => _followUp(orders, clock),
     ReportKind.customers => _customers(orders, fmt),
@@ -528,6 +540,119 @@ ReportTable _preparers(
         ],
     ],
   );
+}
+
+ReportTable _preparerScores(List<Map<String, dynamic>> orders) {
+  final scored = [
+    for (final o in orders)
+      if (!_cancelled(o) &&
+          o['prep_score_pct'] != null &&
+          (_text(o['preparer_name']) != null))
+        o,
+  ];
+  final groups = _groupBy(scored, (o) => _text(o['preparer_name']));
+  final entries = groups.entries.toList()
+    ..sort((a, b) {
+      final aAvg = _avgScore(a.value) ?? -1;
+      final bAvg = _avgScore(b.value) ?? -1;
+      return bAvg.compareTo(aAvg);
+    });
+
+  Duration? durationOf(Map<String, dynamic> o) {
+    final secs = _num(o['prep_duration_seconds']);
+    if (secs > 0) return Duration(seconds: secs.round());
+    final started = _time(o['prep_started_at']) ?? _time(o['created_at']);
+    final done = _time(o['prep_completed_at']);
+    if (started == null || done == null) return null;
+    final d = done.difference(started);
+    return d.isNegative ? Duration.zero : d;
+  }
+
+  final allScores = [
+    for (final o in scored)
+      if (o['prep_score_pct'] case final num n) n.toDouble(),
+  ];
+  final overall = allScores.isEmpty
+      ? null
+      : allScores.reduce((a, b) => a + b) / allScores.length;
+
+  final detailColumns = const [
+    ReportColumn('رقم الطلب', width: 100),
+    ReportColumn('عدد الأصناف', width: 90),
+    ReportColumn('بدء التجهيز', width: 140),
+    ReportColumn('انتهاء التجهيز', width: 140),
+    ReportColumn('المدة', width: 90),
+    ReportColumn('تقييم الطلب', width: 100),
+  ];
+
+  final details = <String, List<List<String>>>{};
+  for (final e in entries) {
+    final lines = [...e.value]
+      ..sort((a, b) {
+        final aDone = _time(a['prep_completed_at']) ?? DateTime(1970);
+        final bDone = _time(b['prep_completed_at']) ?? DateTime(1970);
+        return bDone.compareTo(aDone);
+      });
+    details[e.key] = [
+      for (final o in lines)
+        [
+          _shortId(o['fujitsu_order_id'] ?? o['id']),
+          '${_num(o['prep_item_count']).round() > 0 ? _num(o['prep_item_count']).round() : '—'}',
+          _dateTime(_time(o['prep_started_at']) ?? _time(o['created_at'])),
+          _dateTime(_time(o['prep_completed_at'])),
+          _minutes(durationOf(o)),
+          _scoreLabel(o['prep_score_pct']),
+        ],
+    ];
+  }
+
+  return ReportTable(
+    title: ReportKind.preparerScores.label,
+    summary: [
+      ReportStat('عدد المحضرين', '${groups.length}'),
+      ReportStat('طلبات مقيّمة', '${scored.length}'),
+      ReportStat(
+        'متوسط التقييم',
+        overall == null ? '—' : '${overall.toStringAsFixed(1)}%',
+      ),
+    ],
+    columns: const [
+      ReportColumn('المحضر', width: 180),
+      ReportColumn('طلبات مكتملة', width: 120),
+      ReportColumn('متوسط زمن التجهيز', width: 140),
+      ReportColumn('التقييم الإجمالي', width: 130),
+    ],
+    rows: [
+      for (final e in entries)
+        [
+          e.key,
+          '${e.value.length}',
+          _minutes(_average([for (final o in e.value) durationOf(o)])),
+          _scoreLabel(_avgScore(e.value)),
+        ],
+    ],
+    detailColumns: detailColumns,
+    detailRowsByKey: details,
+  );
+}
+
+double? _avgScore(List<Map<String, dynamic>> orders) {
+  final scores = [
+    for (final o in orders)
+      if (o['prep_score_pct'] case final num n) n.toDouble(),
+  ];
+  if (scores.isEmpty) return null;
+  return scores.reduce((a, b) => a + b) / scores.length;
+}
+
+String _scoreLabel(Object? value) {
+  final score = switch (value) {
+    final num n => n.toDouble(),
+    final String t => double.tryParse(t),
+    _ => null,
+  };
+  if (score == null) return '—';
+  return '${score.toStringAsFixed(1)}%';
 }
 
 ReportTable _drivers(List<Map<String, dynamic>> orders, Money fmt) {

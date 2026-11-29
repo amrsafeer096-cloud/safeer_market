@@ -18,9 +18,17 @@ Also:
   - syncs lifecycle status transitions + audit log (Supabase → Fujitsu)
   - reverse sync: Fujitsu StatusCode / PickerNo / PilotNo → Supabase
     orders.status / preparer_name / driver_name (anti-loop guarded)
+  - cashier auto-complete: when hd_orders.StatusCode reaches 4+
+    («تم تجهيز الطلب» / invoice rung on POS), stamp prep_completed_at
+    + prep_score_pct KPI and free the preparer
   - 2-way staff sync: Fujitsu hd_pickers ↔ staff(preparer) and
     sal_cashier(jobtype=2) pilots ↔ staff(driver)
   - on out_for_delivery/delivered writes real PilotNo/PilotName (not «طيار»)
+
+Cashier completion signal (read-only inspect of TrustyDelivery.dbo.hd_orders
+on 40.40.40.2/retail): StatusCode transitions to 4 («تم تجهيز الطلب») —
+PickingEndTime is usually set then. InvoiceNo / CashierNo / PosId are
+unused (always null) in this store, so StatusCode >= 4 is authoritative.
 
 Reuse the same SQL Server + Supabase config as sync_direct.py.
 Run next to sync_direct.py:  python sync_orders_to_fujitsu.py
@@ -102,7 +110,13 @@ STATUS = {
     201: "تم طلب الإلغاء",
 }
 STATUS_WAITING_PREP = 2
+STATUS_PREPARING = 3
+STATUS_PREP_DONE = 4  # تم تجهيز الطلب — cashier / POS completion
 STATUS_CANCELLED = 200
+
+# Preparer KPI: 5 base minutes + 1 minute per order line.
+PREP_SCORE_BASE_SECONDS = 300
+PREP_SCORE_SECONDS_PER_ITEM = 60
 
 # Supabase orders.status → Fujitsu StatusCode
 STATUS_MAP = {
@@ -2895,7 +2909,7 @@ def _resolve_driver_from_fujitsu(pilot_no: int, pilot_name: str) -> Optional[str
 def _fetch_fujitsu_order_snapshots(
     cursor, order_ids: list[int]
 ) -> dict[int, dict[str, Any]]:
-    """Read StatusCode / Picker / Pilot for the given Fujitsu OrderIds."""
+    """Read StatusCode / Picker / Pilot / cashier fields for Fujitsu OrderIds."""
     if not order_ids:
         return {}
     out: dict[int, dict[str, Any]] = {}
@@ -2915,7 +2929,12 @@ def _fetch_fujitsu_order_snapshots(
                 ISNULL(PilotNo, 0) AS PilotNo,
                 LTRIM(RTRIM(ISNULL(PilotName, N''))) AS PilotName,
                 DateModified,
-                ModifiedTime
+                ModifiedTime,
+                PickingEndTime,
+                InvoiceNo,
+                InvoiceDate,
+                ISNULL(CashierNo, 0) AS CashierNo,
+                ISNULL(OrderLineCount, 0) AS OrderLineCount
             FROM hd_orders
             WHERE OrderId IN ({placeholders})
             """,
@@ -2932,8 +2951,230 @@ def _fetch_fujitsu_order_snapshots(
                 "pilot_name": str(row[6] or "").strip(),
                 "date_modified": row[7],
                 "modified_time": row[8],
+                "picking_end_time": row[9],
+                "invoice_no": row[10],
+                "invoice_date": row[11],
+                "cashier_no": int(row[12] or 0),
+                "order_line_count": int(row[13] or 0),
             }
     return out
+
+
+def _fujitsu_cashier_completed(snap: dict[str, Any]) -> bool:
+    """True when Fujitsu shows prep finished on the cashier / POS.
+
+    Authoritative signal on this retail DB: StatusCode >= 4
+    («تم تجهيز الطلب»). InvoiceNo / CashierNo are unused here but still
+    accepted if a future store starts filling them.
+    """
+    status_code = int(snap.get("status_code") or 0)
+    if status_code >= STATUS_PREP_DONE and status_code not in (
+        STATUS_CANCELLED,
+        201,
+    ):
+        return True
+    try:
+        inv = int(snap.get("invoice_no") or 0)
+    except (TypeError, ValueError):
+        inv = 0
+    if inv > 0:
+        return True
+    if snap.get("invoice_date") is not None:
+        return True
+    try:
+        if int(snap.get("cashier_no") or 0) > 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    return False
+
+
+def compute_prep_score_pct(
+    duration_seconds: int, item_count: int
+) -> float:
+    """Fair target-time KPI: 100% if within target, else ratio * 100."""
+    items = max(int(item_count or 0), 0)
+    target = PREP_SCORE_BASE_SECONDS + (items * PREP_SCORE_SECONDS_PER_ITEM)
+    duration = max(int(duration_seconds or 0), 0)
+    if duration <= target:
+        return 100.0
+    if duration <= 0:
+        return 100.0
+    return max(0.0, round((target / duration) * 100, 1))
+
+
+def _count_supabase_order_items(order_id: str) -> int:
+    try:
+        res = (
+            supabase.table("order_items")
+            .select("id", count="exact")
+            .eq("order_id", order_id)
+            .execute()
+        )
+        if res.count is not None:
+            return int(res.count)
+        return len(res.data or [])
+    except Exception as exc:
+        log(f"⚠️ item count failed for {order_id}: {exc}")
+        return 0
+
+
+def _parse_iso_dt(raw: Any) -> Optional[datetime]:
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        dt = raw
+    else:
+        text = str(raw).strip()
+        if not text:
+            return None
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _build_prep_kpi_patch(
+    order: dict[str, Any],
+    *,
+    completed_at: Optional[datetime] = None,
+    item_count_hint: int = 0,
+) -> dict[str, Any]:
+    """prep_completed_at + duration + score fields for a finishing order."""
+    done = completed_at or datetime.now(timezone.utc)
+    if done.tzinfo is None:
+        done = done.replace(tzinfo=timezone.utc)
+    started = _parse_iso_dt(order.get("prep_started_at")) or _parse_iso_dt(
+        order.get("created_at")
+    )
+    if started is None:
+        started = done
+    duration = max(0, int((done - started).total_seconds()))
+    order_id = str(order.get("id") or "")
+    items = int(item_count_hint or 0)
+    if items <= 0 and order_id:
+        items = _count_supabase_order_items(order_id)
+    score = compute_prep_score_pct(duration, items)
+    patch: dict[str, Any] = {
+        "prep_completed_at": done.isoformat(),
+        "prep_duration_seconds": duration,
+        "prep_score_pct": score,
+        "prep_item_count": items,
+    }
+    if not order.get("prep_started_at"):
+        patch["prep_started_at"] = started.isoformat()
+    return patch
+
+
+def _format_prep_minutes(duration_seconds: int) -> str:
+    minutes = duration_seconds / 60.0
+    if minutes < 10:
+        return f"{minutes:.1f} د"
+    return f"{int(round(minutes))} د"
+
+
+def apply_cashier_auto_complete(
+    order: dict[str, Any],
+    snap: dict[str, Any],
+    *,
+    mapped_status: str,
+) -> bool:
+    """Stamp prep KPI + ready status for a cashier-finished Fujitsu order.
+
+    Returns True when Supabase was updated.
+    """
+    if order.get("prep_completed_at"):
+        return False
+    if not _fujitsu_cashier_completed(snap):
+        return False
+
+    completed_at = _parse_iso_dt(snap.get("picking_end_time")) or _parse_iso_dt(
+        snap.get("invoice_date")
+    )
+    kpi = _build_prep_kpi_patch(
+        order,
+        completed_at=completed_at,
+        item_count_hint=int(snap.get("order_line_count") or 0),
+    )
+    patch: dict[str, Any] = {
+        **kpi,
+        "status": mapped_status
+        if mapped_status
+        in ("ready_for_delivery", "out_for_delivery", "delivered")
+        else "ready_for_delivery",
+    }
+
+    status_code = int(snap.get("status_code") or 0)
+    try:
+        prev_code = (
+            int(order["fujitsu_status_code"])
+            if order.get("fujitsu_status_code") is not None
+            else None
+        )
+    except (TypeError, ValueError):
+        prev_code = None
+    if prev_code != status_code:
+        patch["fujitsu_status_code"] = status_code
+        patch["fujitsu_status_synced_at"] = utc_now_iso()
+
+    try:
+        supabase.table("orders").update(patch).eq(
+            "id", str(order["id"])
+        ).execute()
+    except Exception as exc:
+        # Migration may not be applied yet — still try prep_completed_at alone.
+        msg = str(exc).lower()
+        if "prep_score" in msg or "prep_duration" in msg or "prep_item" in msg:
+            slim = {
+                k: v
+                for k, v in patch.items()
+                if k
+                in (
+                    "status",
+                    "prep_completed_at",
+                    "prep_started_at",
+                    "fujitsu_status_code",
+                    "fujitsu_status_synced_at",
+                )
+            }
+            try:
+                supabase.table("orders").update(slim).eq(
+                    "id", str(order["id"])
+                ).execute()
+            except Exception as exc2:
+                log(
+                    f"⚠️ cashier auto-complete failed for "
+                    f"{order.get('fujitsu_order_id')}: {exc2}"
+                )
+                return False
+        else:
+            log(
+                f"⚠️ cashier auto-complete failed for "
+                f"{order.get('fujitsu_order_id')}: {exc}"
+            )
+            return False
+
+    fj = str(order.get("fujitsu_order_id") or "").strip()
+    preparer = str(
+        order.get("preparer_name")
+        or snap.get("picker_name")
+        or "—"
+    ).strip() or "—"
+    duration = int(kpi.get("prep_duration_seconds") or 0)
+    score = kpi.get("prep_score_pct")
+    score_txt = (
+        f"{float(score):g}%"
+        if isinstance(score, (int, float))
+        else f"{score}%"
+    )
+    log(
+        f"✅ [Cashier Auto-Complete] Order #{fj} | محضر: {preparer} | "
+        f"المدة: {_format_prep_minutes(duration)} | التقييم: {score_txt}"
+    )
+    return True
 
 
 def sync_fujitsu_status_to_supabase() -> None:
@@ -2941,6 +3182,7 @@ def sync_fujitsu_status_to_supabase() -> None:
 
     Anti-loop: skips states we just pushed App→Fujitsu (in-memory bridge
     watermark) and only writes when status / preparer / driver genuinely differ.
+    Cashier StatusCode>=4 also stamps prep KPI via apply_cashier_auto_complete.
     """
     global _REVERSE_STATUS_SYNC_DISABLED
     if _REVERSE_STATUS_SYNC_DISABLED:
@@ -2950,7 +3192,8 @@ def sync_fujitsu_status_to_supabase() -> None:
             supabase.table("orders")
             .select(
                 "id, status, preparer_name, driver_name, prep_completed_at, "
-                "fujitsu_order_id, fujitsu_status_code, created_at"
+                "prep_started_at, prep_score_pct, created_at, "
+                "fujitsu_order_id, fujitsu_status_code"
             )
             .not_.is_("fujitsu_order_id", "null")
             .neq("fujitsu_order_id", "SKIPPED")
@@ -2959,15 +3202,36 @@ def sync_fujitsu_status_to_supabase() -> None:
             .execute()
         )
     except Exception as exc:
-        if "fujitsu_status_code" in str(exc):
+        msg = str(exc)
+        if "fujitsu_status_code" in msg:
             _REVERSE_STATUS_SYNC_DISABLED = True
             log(
                 "⚠️ reverse status sync disabled until migration "
                 "20261125230000_trusty_qr_parity.sql is applied"
             )
             return
-        log(f"⚠️ reverse status sync query failed: {exc}")
-        return
+        if "prep_started_at" in msg or "prep_score" in msg:
+            # Older schema — retry without KPI columns.
+            try:
+                res = (
+                    supabase.table("orders")
+                    .select(
+                        "id, status, preparer_name, driver_name, "
+                        "prep_completed_at, created_at, "
+                        "fujitsu_order_id, fujitsu_status_code"
+                    )
+                    .not_.is_("fujitsu_order_id", "null")
+                    .neq("fujitsu_order_id", "SKIPPED")
+                    .order("created_at", desc=True)
+                    .limit(80)
+                    .execute()
+                )
+            except Exception as exc2:
+                log(f"⚠️ reverse status sync query failed: {exc2}")
+                return
+        else:
+            log(f"⚠️ reverse status sync query failed: {exc}")
+            return
 
     rows = res.data or []
     if not rows:
@@ -3020,6 +3284,20 @@ def sync_fujitsu_status_to_supabase() -> None:
         if current_status in ("canceled",):
             current_status = "cancelled"
 
+        # Cashier rung up / prep finished on Fujitsu → auto-complete + KPI.
+        if (
+            current_status in ("pending", "preparing", "processing")
+            and not order.get("prep_completed_at")
+            and _fujitsu_cashier_completed(snap)
+        ):
+            if apply_cashier_auto_complete(
+                order, snap, mapped_status=mapped or "ready_for_delivery"
+            ):
+                _remember_bridged_state(
+                    fj_str, status_code, picker_no, pilot_no
+                )
+                continue
+
         preparer = _resolve_preparer_from_fujitsu(
             picker_no, str(snap.get("picker_name") or "")
         )
@@ -3043,13 +3321,19 @@ def sync_fujitsu_status_to_supabase() -> None:
         if driver and not _names_match(driver, current_driver):
             patch["driver_name"] = driver
 
-        # Ready / later stages imply prep finished.
+        # Ready / later stages imply prep finished (+ KPI when missing).
         if mapped in (
             "ready_for_delivery",
             "out_for_delivery",
             "delivered",
         ) and not order.get("prep_completed_at"):
-            patch["prep_completed_at"] = utc_now_iso()
+            patch.update(
+                _build_prep_kpi_patch(
+                    order,
+                    completed_at=_parse_iso_dt(snap.get("picking_end_time")),
+                    item_count_hint=int(snap.get("order_line_count") or 0),
+                )
+            )
 
         # Keep the forward-sync watermark aligned so App→Fujitsu won't re-push.
         try:
@@ -3077,6 +3361,7 @@ def sync_fujitsu_status_to_supabase() -> None:
                 "preparer_name",
                 "driver_name",
                 "prep_completed_at",
+                "prep_score_pct",
             )
         )
         if not meaningful and set(patch.keys()) <= {
@@ -3097,12 +3382,116 @@ def sync_fujitsu_status_to_supabase() -> None:
         _remember_bridged_state(fj_str, status_code, picker_no, pilot_no)
 
         if meaningful:
-            bits = [mapped]
-            if "preparer_name" in patch:
-                bits.append(f"محضر: {patch['preparer_name']}")
-            if "driver_name" in patch:
-                bits.append(f"طيار: {patch['driver_name']}")
-            log(f"⬇️ [Fujitsu → App] Order #{fj_str}: {' | '.join(bits)}")
+            if "prep_score_pct" in patch:
+                preparer_name = str(
+                    patch.get("preparer_name")
+                    or order.get("preparer_name")
+                    or "—"
+                )
+                duration = int(patch.get("prep_duration_seconds") or 0)
+                score = patch.get("prep_score_pct")
+                log(
+                    f"✅ [Cashier Auto-Complete] Order #{fj_str} | "
+                    f"محضر: {preparer_name} | "
+                    f"المدة: {_format_prep_minutes(duration)} | "
+                    f"التقييم: {score}%"
+                )
+            else:
+                bits = [mapped]
+                if "preparer_name" in patch:
+                    bits.append(f"محضر: {patch['preparer_name']}")
+                if "driver_name" in patch:
+                    bits.append(f"طيار: {patch['driver_name']}")
+                log(f"⬇️ [Fujitsu → App] Order #{fj_str}: {' | '.join(bits)}")
+
+
+def sync_cashier_auto_complete_preparing() -> None:
+    """Focused poll: preparing Supabase orders waiting on cashier StatusCode≥4."""
+    try:
+        res = (
+            supabase.table("orders")
+            .select(
+                "id, status, preparer_name, driver_name, prep_completed_at, "
+                "prep_started_at, created_at, fujitsu_order_id, "
+                "fujitsu_status_code"
+            )
+            .eq("status", "preparing")
+            .is_("prep_completed_at", "null")
+            .not_.is_("fujitsu_order_id", "null")
+            .neq("fujitsu_order_id", "SKIPPED")
+            .order("created_at", desc=True)
+            .limit(60)
+            .execute()
+        )
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "prep_started_at" in msg:
+            try:
+                res = (
+                    supabase.table("orders")
+                    .select(
+                        "id, status, preparer_name, driver_name, "
+                        "prep_completed_at, created_at, fujitsu_order_id, "
+                        "fujitsu_status_code"
+                    )
+                    .eq("status", "preparing")
+                    .is_("prep_completed_at", "null")
+                    .not_.is_("fujitsu_order_id", "null")
+                    .neq("fujitsu_order_id", "SKIPPED")
+                    .order("created_at", desc=True)
+                    .limit(60)
+                    .execute()
+                )
+            except Exception as exc2:
+                log(f"⚠️ cashier auto-complete poll failed: {exc2}")
+                return
+        else:
+            log(f"⚠️ cashier auto-complete poll failed: {exc}")
+            return
+
+    rows = res.data or []
+    if not rows:
+        return
+
+    by_fj: dict[str, dict[str, Any]] = {}
+    fj_ints: list[int] = []
+    for order in rows:
+        fj = str(order.get("fujitsu_order_id") or "").strip()
+        if not fj or fj.upper() == "SKIPPED":
+            continue
+        try:
+            fj_ints.append(int(fj))
+        except (TypeError, ValueError):
+            continue
+        by_fj[fj] = order
+    if not fj_ints:
+        return
+
+    conn = connect_sql()
+    cursor = conn.cursor()
+    try:
+        snapshots = _fetch_fujitsu_order_snapshots(cursor, fj_ints)
+    finally:
+        cursor.close()
+        conn.close()
+
+    for fj_str, order in by_fj.items():
+        try:
+            fj_id = int(fj_str)
+        except (TypeError, ValueError):
+            continue
+        snap = snapshots.get(fj_id)
+        if not snap or not _fujitsu_cashier_completed(snap):
+            continue
+        status_code = int(snap.get("status_code") or 0)
+        mapped = STATUS_REVERSE_MAP.get(status_code, "ready_for_delivery")
+        if apply_cashier_auto_complete(order, snap, mapped_status=mapped):
+            _remember_bridged_state(
+                fj_str,
+                status_code,
+                int(snap.get("picker_no") or 0),
+                int(snap.get("pilot_no") or 0),
+            )
 
 
 def sync_status_and_cancellations() -> None:
@@ -3233,6 +3622,10 @@ def main() -> None:
                 traceback.print_exc()
             try:
                 sync_fujitsu_status_to_supabase()
+            except Exception:
+                traceback.print_exc()
+            try:
+                sync_cashier_auto_complete_preparing()
             except Exception:
                 traceback.print_exc()
         except Exception as exc:

@@ -826,6 +826,11 @@ class _UnifiedDashboardScreenState
               ? null
               : Row(mainAxisSize: MainAxisSize.min, children: leading),
           actions: [
+            if (staffSession.isPreparer)
+              const Padding(
+                padding: EdgeInsetsDirectional.only(end: 4),
+                child: _PreparerScoreBadge(),
+              ),
             if (showOrderAlarms) ...[
               Builder(builder: (context) {
                 final muted = ref.watch(adminOrderAlarmMutedProvider);
@@ -1908,6 +1913,7 @@ class _OrderDetailsView extends ConsumerWidget {
       final patch = <String, dynamic>{
         'status': OrderStatus.preparing.value,
         'preparer_name': staff.name,
+        'prep_started_at': DateTime.now().toUtc().toIso8601String(),
       };
       Map<String, dynamic>? existing;
       for (final o in orders) {
@@ -1919,6 +1925,10 @@ class _OrderDetailsView extends ConsumerWidget {
       final taker = existing?['taker_name']?.toString().trim();
       if (taker == null || taker.isEmpty) {
         patch['taker_name'] = staff.name;
+      }
+      // Don't overwrite an earlier start if the row was already preparing.
+      if (existing?['prep_started_at'] != null) {
+        patch.remove('prep_started_at');
       }
       await Supabase.instance.client
           .from('orders')
@@ -2057,6 +2067,8 @@ class _OrderDetailsView extends ConsumerWidget {
                             final patch = <String, dynamic>{
                               'status': OrderStatus.preparing.value,
                               'preparer_name': p['name'],
+                              'prep_started_at':
+                                  DateTime.now().toUtc().toIso8601String(),
                             };
                             // Keep taker on the receipt when missing.
                             Map<String, dynamic>? existing;
@@ -2071,6 +2083,9 @@ class _OrderDetailsView extends ConsumerWidget {
                             if ((taker == null || taker.isEmpty) &&
                                 staff != null) {
                               patch['taker_name'] = staff.name;
+                            }
+                            if (existing?['prep_started_at'] != null) {
+                              patch.remove('prep_started_at');
                             }
                             await Supabase.instance.client
                                 .from('orders')
@@ -2097,6 +2112,59 @@ class _OrderDetailsView extends ConsumerWidget {
 // ==========================================
 // 6. مكونات فرعية (زرار الإنهاء، الكروت، التشيك بوكس)
 // ==========================================
+
+/// Live overall preparer KPI badge for the AppBar.
+class _PreparerScoreBadge extends ConsumerWidget {
+  const _PreparerScoreBadge();
+
+  Color _colorFor(double score) {
+    if (score >= 90) return const Color(0xFF2E7D32);
+    if (score >= 75) return const Color(0xFFF9A825);
+    return const Color(0xFFC62828);
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final name = ref.watch(staffSessionProvider)?.name.trim() ?? '';
+    if (name.isEmpty) return const SizedBox.shrink();
+    final scoreAsync = ref.watch(preparerOverallScoreProvider(name));
+    final score = scoreAsync.valueOrNull;
+    if (score == null) {
+      return Container(
+        key: const Key('preparer-score-badge-empty'),
+        margin: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: const Text(
+          'تقييمك: —',
+          style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5),
+        ),
+      );
+    }
+    final color = _colorFor(score);
+    return Container(
+      key: const Key('preparer-score-badge'),
+      margin: const EdgeInsets.symmetric(vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.95),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+      ),
+      child: Text(
+        'تقييمك: ${score.toStringAsFixed(1)}%',
+        style: const TextStyle(
+          fontWeight: FontWeight.w900,
+          fontSize: 12.5,
+          color: Colors.white,
+        ),
+      ),
+    );
+  }
+}
 
 /// A coloured one-line status note in the actions panel.
 class _StatusBanner extends StatelessWidget {
@@ -2133,12 +2201,53 @@ class _StatusBanner extends StatelessWidget {
   }
 }
 
-/// «إتمام تجهيز الطلب»: stamps `prep_completed_at`, which stops the prep
-/// clock. The order stays «تحضير» until a driver is assigned and delivery
-/// starts.
+/// Prep completion: preparers wait for cashier auto-complete; admins may
+/// force-complete via `complete_order_prep` RPC.
 class _FinishPrepButton extends ConsumerWidget {
   final Map<String, dynamic> order;
   const _FinishPrepButton({required this.order});
+
+  Future<void> _forceComplete(
+    BuildContext context,
+    WidgetRef ref, {
+    required bool allChecked,
+  }) async {
+    final l10n = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
+    if (!allChecked) {
+      messenger.showSnackBar(SnackBar(
+          content: Text(l10n.adminCheckAllItemsFirst),
+          backgroundColor: AppColors.secondary));
+      return;
+    }
+    try {
+      await Supabase.instance.client.rpc(
+        'complete_order_prep',
+        params: {
+          'p_order_id': order['id'],
+          'p_set_ready': true,
+        },
+      );
+      messenger.showSnackBar(SnackBar(
+          content: Text(l10n.adminPreparationFinished),
+          backgroundColor: AppColors.success));
+    } on PostgrestException catch (error) {
+      // Fallback before migration is applied.
+      try {
+        await Supabase.instance.client.from('orders').update({
+          'prep_completed_at': DateTime.now().toUtc().toIso8601String(),
+          'status': OrderStatus.readyForDelivery.value,
+        }).eq('id', order['id']);
+        messenger.showSnackBar(SnackBar(
+            content: Text(l10n.adminPreparationFinished),
+            backgroundColor: AppColors.success));
+      } on PostgrestException {
+        messenger.showSnackBar(SnackBar(
+            content: Text(error.message),
+            backgroundColor: AppColors.secondary));
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -2146,6 +2255,11 @@ class _FinishPrepButton extends ConsumerWidget {
     final checkedIds = ref.watch(orderPrepChecklistProvider);
     final itemsAsync = ref.watch(adminOrderItemsProvider(order['id']));
     final beingEdited = order['is_being_edited'] == true;
+    final staff = ref.watch(staffSessionProvider);
+    final isAdminActor = staff?.isAdmin == true ||
+        ref.watch(isRealAdminProvider);
+    final isPreparerOnly =
+        staff?.isPreparer == true && !isAdminActor;
 
     // When the edit lock clears, refresh items so the preparer sees finals.
     ref.listen(liveOrdersProvider, (previous, next) {
@@ -2181,6 +2295,46 @@ class _FinishPrepButton extends ConsumerWidget {
     final allChecked = totalItems > 0 && preparedCount == totalItems;
     final locked = beingEdited;
 
+    if (isPreparerOnly) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            key: const Key('prep-awaiting-cashier'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+            decoration: BoxDecoration(
+              color: Colors.blueGrey.shade50,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.blueGrey.shade200),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.point_of_sale_rounded,
+                    color: Colors.blueGrey.shade800),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    locked
+                        ? (order['editing_started_by']?.toString() == 'customer'
+                            ? 'بانتظار تعديل العميل للطلب'
+                            : 'بانتظار تعديل الطلب')
+                        : 'في انتظار ضرب الفاتورة على الكاشير للإتمام التلقائي...',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                      color: Colors.blueGrey.shade900,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
     return SizedBox(
       width: double.infinity,
       height: 56,
@@ -2203,28 +2357,7 @@ class _FinishPrepButton extends ConsumerWidget {
         ),
         onPressed: locked
             ? null
-            : () async {
-                final messenger = ScaffoldMessenger.of(context);
-                if (!allChecked) {
-                  messenger.showSnackBar(SnackBar(
-                      content: Text(l10n.adminCheckAllItemsFirst),
-                      backgroundColor: AppColors.secondary));
-                  return;
-                }
-                try {
-                  await Supabase.instance.client.from('orders').update({
-                    'prep_completed_at':
-                        DateTime.now().toUtc().toIso8601String(),
-                  }).eq('id', order['id']);
-                  messenger.showSnackBar(SnackBar(
-                      content: Text(l10n.adminPreparationFinished),
-                      backgroundColor: AppColors.success));
-                } on PostgrestException catch (error) {
-                  messenger.showSnackBar(SnackBar(
-                      content: Text(error.message),
-                      backgroundColor: AppColors.secondary));
-                }
-              },
+            : () => _forceComplete(context, ref, allChecked: allChecked),
       ),
     );
   }

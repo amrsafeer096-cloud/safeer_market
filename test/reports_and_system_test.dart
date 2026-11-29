@@ -292,12 +292,13 @@ void main() {
       expect(limited.preparer, isNull);
     });
 
-    test('each report kind exposes date and status filters', () {
+    test('each report kind exposes date filter', () {
       for (final kind in ReportKind.values) {
         expect(kind.filters, contains(ReportFilter.date));
-        expect(kind.filters, contains(ReportFilter.status));
       }
-      expect(ReportKind.values.length, 8);
+      expect(ReportKind.values.length, 9);
+      expect(ReportKind.preparerScores.filters, contains(ReportFilter.preparer));
+      expect(ReportKind.preparerScores.filters, isNot(contains(ReportFilter.status)));
     });
   });
 
@@ -378,6 +379,43 @@ void main() {
       expect(ahmed[1], '3');
       expect(ahmed.join(' '), contains('10'));
       expect(_stat(t, 'عدد المحضرين'), '2');
+    });
+
+    test('preparerScores: summary + expandable order details', () {
+      final scored = [
+        {
+          ..._order('s1', preparer: 'أحمد', prep: const Duration(minutes: 6)),
+          'prep_started_at':
+              _now.subtract(const Duration(hours: 2)).toIso8601String(),
+          'prep_duration_seconds': 360,
+          'prep_score_pct': 100.0,
+          'prep_item_count': 2,
+          'fujitsu_order_id': '261128000001',
+        },
+        {
+          ..._order('s2', preparer: 'أحمد', prep: const Duration(minutes: 12)),
+          'prep_started_at':
+              _now.subtract(const Duration(hours: 1)).toIso8601String(),
+          'prep_duration_seconds': 720,
+          'prep_score_pct': 70.0,
+          'prep_item_count': 3,
+          'fujitsu_order_id': '261128000002',
+        },
+        {
+          ..._order('s3', preparer: 'ليلى', prep: const Duration(minutes: 5)),
+          'prep_started_at':
+              _now.subtract(const Duration(minutes: 50)).toIso8601String(),
+          'prep_duration_seconds': 300,
+          'prep_score_pct': 100.0,
+          'prep_item_count': 1,
+          'fujitsu_order_id': '261128000003',
+        },
+      ];
+      final t = buildReport(ReportKind.preparerScores, scored, now: _now);
+      expect(t.rows.length, 2);
+      expect(_stat(t, 'طلبات مقيّمة'), '3');
+      expect(t.detailRowsByKey?['أحمد']?.length, 2);
+      expect(t.detailRowsByKey?['أحمد']?.first.last, contains('%'));
     });
 
     test('drivers: delivered counts and orders without a driver are skipped',

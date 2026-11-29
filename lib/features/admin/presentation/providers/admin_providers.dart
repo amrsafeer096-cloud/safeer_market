@@ -16,6 +16,65 @@ final adminOrdersRepositoryProvider = Provider<AdminOrdersRepository>((ref) {
   return SupabaseAdminOrdersRepository(ref.watch(supabaseClientProvider));
 });
 
+/// Live average `prep_score_pct` for the logged-in preparer (last 200 scored
+/// orders). Null when no scores yet / not a preparer.
+final preparerOverallScoreProvider =
+    StreamProvider.autoDispose.family<double?, String>((ref, preparerName) {
+  final name = preparerName.trim();
+  if (name.isEmpty) return Stream.value(null);
+
+  final client = ref.watch(supabaseClientProvider);
+  final controller = StreamController<double?>.broadcast();
+  var closed = false;
+
+  Future<void> push() async {
+    try {
+      final rows = await client
+          .from('orders')
+          .select('prep_score_pct')
+          .eq('preparer_name', name)
+          .not('prep_score_pct', 'is', null)
+          .order('prep_completed_at', ascending: false)
+          .limit(200);
+      final scores = <double>[
+        for (final row in List<Map<String, dynamic>>.from(rows as List))
+          if (row['prep_score_pct'] case final num n) n.toDouble(),
+      ];
+      if (closed || controller.isClosed) return;
+      if (scores.isEmpty) {
+        controller.add(null);
+      } else {
+        final avg = scores.reduce((a, b) => a + b) / scores.length;
+        controller.add(double.parse(avg.toStringAsFixed(1)));
+      }
+    } catch (error) {
+      debugPrint('preparerOverallScoreProvider failed: $error');
+      if (!closed && !controller.isClosed) controller.add(null);
+    }
+  }
+
+  unawaited(push());
+  final poll = Timer.periodic(const Duration(seconds: 20), (_) => push());
+  final channel = client.channel('preparer-score-$name');
+  channel
+      .onPostgresChanges(
+        event: PostgresChangeEvent.update,
+        schema: 'public',
+        table: 'orders',
+        callback: (_) => push(),
+      )
+      .subscribe();
+
+  ref.onDispose(() {
+    closed = true;
+    poll.cancel();
+    unawaited(client.removeChannel(channel));
+    unawaited(controller.close());
+  });
+
+  return controller.stream;
+});
+
 final adminOrdersProvider = FutureProvider.autoDispose<List<AdminOrder>>((ref) {
   return ref.watch(adminOrdersRepositoryProvider).fetchAllOrders();
 });
