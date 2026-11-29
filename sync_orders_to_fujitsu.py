@@ -3321,12 +3321,18 @@ def sync_fujitsu_status_to_supabase() -> None:
         if driver and not _names_match(driver, current_driver):
             patch["driver_name"] = driver
 
-        # Ready / later stages imply prep finished (+ KPI when missing).
-        if mapped in (
-            "ready_for_delivery",
-            "out_for_delivery",
-            "delivered",
-        ) and not order.get("prep_completed_at"):
+        # Prep KPI only when Fujitsu confirms cashier completion
+        # (StatusCode ≥ 4 / invoice fields) — never on app-only status.
+        if (
+            mapped
+            in (
+                "ready_for_delivery",
+                "out_for_delivery",
+                "delivered",
+            )
+            and not order.get("prep_completed_at")
+            and _fujitsu_cashier_completed(snap)
+        ):
             patch.update(
                 _build_prep_kpi_patch(
                     order,

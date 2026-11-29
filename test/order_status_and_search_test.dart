@@ -7,6 +7,7 @@ import 'package:safeer_market/core/theme/app_theme.dart';
 import 'package:safeer_market/features/admin/data/order_search_service.dart';
 import 'package:safeer_market/features/admin/domain/entities/admin_order.dart';
 import 'package:safeer_market/features/admin/domain/order_prep_timer.dart';
+import 'package:safeer_market/features/admin/domain/staff_session.dart';
 import 'package:safeer_market/features/admin/presentation/providers/admin_providers.dart';
 import 'package:safeer_market/features/admin/presentation/providers/order_search_providers.dart';
 import 'package:safeer_market/features/admin/presentation/screens/unified_dashboard_screen.dart';
@@ -297,11 +298,44 @@ void main() {
       await tester.tap(find.text('#aaaaaa'));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('action-finish-prep')), findsOneWidget);
+      // Staff admin: cashier banner + admin-only force finish (not the old
+      // preparer «إتمام تجهيز الطلب» button).
+      expect(find.byKey(const Key('prep-awaiting-cashier')), findsOneWidget);
+      expect(find.byKey(const Key('action-finish-prep-admin')), findsOneWidget);
+      expect(find.byKey(const Key('action-finish-prep')), findsNothing);
       expect(find.byKey(const Key('driver-assigner-locked')), findsOneWidget);
       FilledButton start() => tester.widget<FilledButton>(
           find.byKey(const Key('action-start-delivery')));
       expect(start().onPressed, isNull);
+    });
+
+    testWidgets('preparer never sees manual finish — cashier wait only', (
+      tester,
+    ) async {
+      await _pump(
+        tester,
+        orders: [
+          _order('aaaaaa', 'preparing', extra: {'preparer_name': 'عبدالملك'}),
+        ],
+        overrides: [
+          overrideStaffSession(const StaffSession(
+            id: 'prep-1',
+            name: 'عبدالملك',
+            role: 'preparer',
+            username: 'abdelmalek',
+          )),
+        ],
+      );
+      await _openTab(tester, 1);
+      await tester.tap(find.text('#aaaaaa'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('prep-awaiting-cashier')), findsOneWidget);
+      expect(find.textContaining('في انتظار ضرب الفاتورة على الكاشير'),
+          findsOneWidget);
+      expect(find.byKey(const Key('action-finish-prep')), findsNothing);
+      expect(find.byKey(const Key('action-finish-prep-admin')), findsNothing);
+      expect(find.text('إتمام تجهيز الطلب'), findsNothing);
     });
 
     testWidgets('after the prep, picking a driver enables «بدء التوصيل»', (
@@ -319,6 +353,7 @@ void main() {
 
       expect(find.byKey(const Key('prep-done-banner')), findsOneWidget);
       expect(find.byKey(const Key('action-finish-prep')), findsNothing);
+      expect(find.byKey(const Key('action-finish-prep-admin')), findsNothing);
       expect(find.byKey(const Key('driver-assigner-locked')), findsNothing);
       // The prep clock stopped with the prep.
       expect(find.byKey(const Key('prep-countdown')), findsNothing);

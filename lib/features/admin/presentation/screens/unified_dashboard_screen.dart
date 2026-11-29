@@ -1625,9 +1625,9 @@ class _OrderDetailsView extends ConsumerWidget {
     final canStartPrep = isStaffPreparer ||
         isStaffAdmin ||
         ref.watch(adminCanProvider(AdminPermission.startPrep));
-    final canFinishPrep = isStaffPreparer ||
-        isStaffAdmin ||
-        ref.watch(adminCanProvider(AdminPermission.finishPrep));
+    // Cashier-only auto-complete: only staff admins may force-finish.
+    // Preparers / takers / anyone else never get a finish button.
+    final canForceFinishPrep = isStaffAdmin;
     final canAssignDriver = isStaffAdmin ||
         ref.watch(adminCanProvider(AdminPermission.assignDriver));
     final beingEdited = order['is_being_edited'] == true;
@@ -1751,8 +1751,14 @@ class _OrderDetailsView extends ConsumerWidget {
               icon: Icons.check_circle,
               text: 'تم إتمام تجهيز الطلب',
             )
-          else if (!isDriver && !isStaffDriver && canFinishPrep)
-            _FinishPrepButton(order: order),
+          else if (!isDriver && !isStaffDriver) ...[
+            // Non-admins: waiting banner only (no finish action).
+            // Staff admins: optional force-complete override.
+            if (canForceFinishPrep)
+              _AdminForceFinishPrepButton(order: order)
+            else
+              const _AwaitingCashierBanner(),
+          ],
           if (showAdminFeatures && canAssignDriver) ...[
             gap(),
             _AdminDriverAssigner(
@@ -2201,17 +2207,58 @@ class _StatusBanner extends StatelessWidget {
   }
 }
 
-/// Prep completion: preparers wait for cashier auto-complete; admins may
-/// force-complete via `complete_order_prep` RPC.
-class _FinishPrepButton extends ConsumerWidget {
+/// Non-interactive banner: prep finishes only when the cashier rings Fujitsu.
+class _AwaitingCashierBanner extends StatelessWidget {
+  const _AwaitingCashierBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('prep-awaiting-cashier'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+      decoration: BoxDecoration(
+        color: Colors.blueGrey.shade50,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.blueGrey.shade200),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.point_of_sale_rounded, color: Colors.blueGrey.shade800),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'في انتظار ضرب الفاتورة على الكاشير — سيتم إتمام الطلب وحساب التقييم تلقائياً فور خروج الفاتورة',
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w900,
+                color: Colors.blueGrey.shade900,
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Admin-only override: force-complete via `complete_order_prep` RPC.
+/// Never mounted for preparer / taker / non-admin staff.
+class _AdminForceFinishPrepButton extends ConsumerWidget {
   final Map<String, dynamic> order;
-  const _FinishPrepButton({required this.order});
+  const _AdminForceFinishPrepButton({required this.order});
 
   Future<void> _forceComplete(
     BuildContext context,
     WidgetRef ref, {
     required bool allChecked,
   }) async {
+    // Hard gate: staff role must be admin (ignore profile isRealAdmin).
+    final staff = ref.read(staffSessionProvider);
+    if (staff?.isAdmin != true) return;
+
     final l10n = AppLocalizations.of(context)!;
     final messenger = ScaffoldMessenger.of(context);
     if (!allChecked) {
@@ -2232,7 +2279,6 @@ class _FinishPrepButton extends ConsumerWidget {
           content: Text(l10n.adminPreparationFinished),
           backgroundColor: AppColors.success));
     } on PostgrestException catch (error) {
-      // Fallback before migration is applied.
       try {
         await Supabase.instance.client.from('orders').update({
           'prep_completed_at': DateTime.now().toUtc().toIso8601String(),
@@ -2251,17 +2297,16 @@ class _FinishPrepButton extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = AppLocalizations.of(context)!;
+    final staff = ref.watch(staffSessionProvider);
+    // Never render a finish control unless the staff session is admin.
+    if (staff?.isAdmin != true) {
+      return const _AwaitingCashierBanner();
+    }
+
     final checkedIds = ref.watch(orderPrepChecklistProvider);
     final itemsAsync = ref.watch(adminOrderItemsProvider(order['id']));
     final beingEdited = order['is_being_edited'] == true;
-    final staff = ref.watch(staffSessionProvider);
-    final isAdminActor = staff?.isAdmin == true ||
-        ref.watch(isRealAdminProvider);
-    final isPreparerOnly =
-        staff?.isPreparer == true && !isAdminActor;
 
-    // When the edit lock clears, refresh items so the preparer sees finals.
     ref.listen(liveOrdersProvider, (previous, next) {
       final prevList = previous?.valueOrNull;
       final nextList = next.valueOrNull;
@@ -2295,70 +2340,43 @@ class _FinishPrepButton extends ConsumerWidget {
     final allChecked = totalItems > 0 && preparedCount == totalItems;
     final locked = beingEdited;
 
-    if (isPreparerOnly) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            key: const Key('prep-awaiting-cashier'),
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
-            decoration: BoxDecoration(
-              color: Colors.blueGrey.shade50,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.blueGrey.shade200),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _AwaitingCashierBanner(),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          height: 52,
+          child: OutlinedButton.icon(
+            key: const Key('action-finish-prep-admin'),
+            icon: Icon(
+              locked ? Icons.lock_clock_rounded : Icons.admin_panel_settings,
             ),
-            child: Row(
-              children: [
-                Icon(Icons.point_of_sale_rounded,
-                    color: Colors.blueGrey.shade800),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    locked
-                        ? (order['editing_started_by']?.toString() == 'customer'
-                            ? 'بانتظار تعديل العميل للطلب'
-                            : 'بانتظار تعديل الطلب')
-                        : 'في انتظار ضرب الفاتورة على الكاشير للإتمام التلقائي...',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w900,
-                      color: Colors.blueGrey.shade900,
-                      height: 1.35,
-                    ),
-                  ),
-                ),
-              ],
+            label: Text(
+              locked
+                  ? (order['editing_started_by']?.toString() == 'customer'
+                      ? 'بانتظار تعديل العميل للطلب'
+                      : 'بانتظار تعديل الطلب')
+                  : 'إتمام يدوي (أدمن فقط)',
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
             ),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: locked
+                  ? Colors.black87
+                  : (allChecked ? AppColors.success : Colors.blueGrey),
+              side: BorderSide(
+                color: locked
+                    ? const Color(0xFFFFA000)
+                    : (allChecked ? AppColors.success : Colors.blueGrey),
+              ),
+            ),
+            onPressed: locked
+                ? null
+                : () => _forceComplete(context, ref, allChecked: allChecked),
           ),
-        ],
-      );
-    }
-
-    return SizedBox(
-      width: double.infinity,
-      height: 56,
-      child: FilledButton.icon(
-        key: const Key('action-finish-prep'),
-        icon: Icon(locked ? Icons.lock_clock_rounded : Icons.inventory_rounded),
-        label: Text(
-          locked
-              ? (order['editing_started_by']?.toString() == 'customer'
-                  ? 'بانتظار تعديل العميل للطلب'
-                  : 'بانتظار تعديل الطلب')
-              : l10n.adminFinishOrderPreparation,
-          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
         ),
-        style: FilledButton.styleFrom(
-          backgroundColor: locked
-              ? const Color(0xFFFFA000)
-              : (allChecked ? AppColors.success : Colors.grey),
-          foregroundColor: locked ? Colors.black87 : null,
-        ),
-        onPressed: locked
-            ? null
-            : () => _forceComplete(context, ref, allChecked: allChecked),
-      ),
+      ],
     );
   }
 }
