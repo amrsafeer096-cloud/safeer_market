@@ -606,7 +606,7 @@ class OrderInfoCard extends ConsumerWidget {
             Container(
               key: const Key('order-cancellation-reason'),
               width: double.infinity,
-              padding: const EdgeInsets.all(compact ? 8 : 12),
+              padding: EdgeInsets.all(compact ? 8 : 12),
               decoration: BoxDecoration(
                 color: Colors.red.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(compact ? 8 : 12),

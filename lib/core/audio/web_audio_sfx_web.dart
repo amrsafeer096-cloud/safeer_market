@@ -1,24 +1,24 @@
-// ignore_for_file: avoid_web_libraries_in_flutter, deprecated_member_use
-
 import 'dart:async';
-import 'dart:html' as html;
-import 'dart:js_util' as js_util;
+import 'dart:js_interop';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:web/web.dart' as web;
 
-/// Browser Web Audio API player: decode once, fire a fresh
-/// [html.AudioBufferSourceNode] per play so rapid overlapping SFX never stall.
+/// Browser Web Audio API player via `package:web` (dart:html AudioContext was
+/// removed in recent Flutter/Dart SDKs). Decode once, fire a fresh
+/// [web.AudioBufferSourceNode] per play so rapid overlapping SFX never stall.
 class WebAudioSfx {
   WebAudioSfx._();
   static final WebAudioSfx instance = WebAudioSfx._();
 
-  html.AudioContext? _ctx;
-  final _buffers = <String, html.AudioBuffer>{};
-  html.AudioBufferSourceNode? _loopSource;
+  web.AudioContext? _ctx;
+  final _buffers = <String, web.AudioBuffer>{};
+  web.AudioBufferSourceNode? _loopSource;
   var _unlocked = false;
   Future<void>? _initFuture;
+  JSFunction? _unlockListener;
 
   bool get isReady => _buffers.isNotEmpty && _ctx != null;
 
@@ -27,7 +27,7 @@ class WebAudioSfx {
 
   Future<void> _doInit(Map<String, String> assetPaths) async {
     try {
-      _ctx ??= html.AudioContext();
+      _ctx ??= web.AudioContext();
     } catch (error) {
       debugPrint('WebAudioSfx: AudioContext failed: $error');
       return;
@@ -42,7 +42,7 @@ class WebAudioSfx {
         );
         // Copy so decodeAudioData always gets a clean 0-offset buffer.
         final copy = Uint8List.fromList(bytes);
-        final buffer = await _decode(copy.buffer);
+        final buffer = await _decode(copy);
         if (buffer != null) {
           _buffers[entry.key] = buffer;
         }
@@ -53,38 +53,39 @@ class WebAudioSfx {
     _installUnlockListeners();
   }
 
-  Future<html.AudioBuffer?> _decode(ByteBuffer buffer) async {
+  Future<web.AudioBuffer?> _decode(Uint8List bytes) async {
     final ctx = _ctx;
     if (ctx == null) return null;
     try {
-      // Prefer the JS Promise form — reliable across dart:html versions.
-      final promise = js_util.callMethod(ctx, 'decodeAudioData', [buffer]);
-      return await js_util.promiseToFuture<html.AudioBuffer>(promise);
+      final promise = ctx.decodeAudioData(bytes.buffer.toJS);
+      return await promise.toDart;
     } catch (error) {
-      try {
-        return await ctx.decodeAudioData(buffer);
-      } catch (error2) {
-        debugPrint('WebAudioSfx: decodeAudioData failed: $error / $error2');
-        return null;
-      }
+      debugPrint('WebAudioSfx: decodeAudioData failed: $error');
+      return null;
     }
   }
 
   void _installUnlockListeners() {
-    void onGesture(html.Event _) {
+    if (_unlockListener != null) return;
+    void onGesture(web.Event _) {
       unlock();
       if (_unlocked) {
-        html.document.removeEventListener('pointerdown', onGesture, true);
-        html.document.removeEventListener('touchstart', onGesture, true);
-        html.document.removeEventListener('click', onGesture, true);
-        html.document.removeEventListener('keydown', onGesture, true);
+        final listener = _unlockListener;
+        if (listener == null) return;
+        web.document.removeEventListener('pointerdown', listener);
+        web.document.removeEventListener('touchstart', listener);
+        web.document.removeEventListener('click', listener);
+        web.document.removeEventListener('keydown', listener);
+        _unlockListener = null;
       }
     }
 
-    html.document.addEventListener('pointerdown', onGesture, true);
-    html.document.addEventListener('touchstart', onGesture, true);
-    html.document.addEventListener('click', onGesture, true);
-    html.document.addEventListener('keydown', onGesture, true);
+    _unlockListener = onGesture.toJS;
+    final listener = _unlockListener!;
+    web.document.addEventListener('pointerdown', listener);
+    web.document.addEventListener('touchstart', listener);
+    web.document.addEventListener('click', listener);
+    web.document.addEventListener('keydown', listener);
   }
 
   void unlock() {
@@ -92,7 +93,7 @@ class WebAudioSfx {
     if (ctx == null) return;
     try {
       if (ctx.state == 'suspended') {
-        unawaited(ctx.resume());
+        unawaited(ctx.resume().toDart);
       }
       _unlocked = true;
     } catch (error) {
@@ -105,7 +106,7 @@ class WebAudioSfx {
     if (ctx == null) return;
     try {
       if (ctx.state == 'suspended') {
-        await ctx.resume();
+        await ctx.resume().toDart;
       }
     } catch (_) {}
   }
@@ -122,9 +123,10 @@ class WebAudioSfx {
       await _ensureRunning();
       final source = ctx.createBufferSource();
       source.buffer = buffer;
-      final gain = ctx.createGain()..gain.value = volume.clamp(0.0, 1.0);
-      source.connectNode(gain);
-      gain.connectNode(ctx.destination!);
+      final gain = ctx.createGain();
+      gain.gain.value = volume.clamp(0.0, 1.0);
+      source.connect(gain);
+      gain.connect(ctx.destination);
       source.start(0);
     } catch (error) {
       debugPrint('WebAudioSfx: play $key failed: $error');
@@ -145,9 +147,10 @@ class WebAudioSfx {
       final source = ctx.createBufferSource();
       source.buffer = buffer;
       source.loop = true;
-      final gain = ctx.createGain()..gain.value = volume.clamp(0.0, 1.0);
-      source.connectNode(gain);
-      gain.connectNode(ctx.destination!);
+      final gain = ctx.createGain();
+      gain.gain.value = volume.clamp(0.0, 1.0);
+      source.connect(gain);
+      gain.connect(ctx.destination);
       source.start(0);
       _loopSource = source;
     } catch (error) {
@@ -171,7 +174,7 @@ class WebAudioSfx {
     stopLoop();
     _buffers.clear();
     try {
-      _ctx?.close();
+      unawaited(_ctx?.close().toDart);
     } catch (_) {}
     _ctx = null;
     _initFuture = null;

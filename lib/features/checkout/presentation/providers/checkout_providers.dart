@@ -9,6 +9,7 @@ import '../../../../core/notifications/order_push_dispatcher.dart';
 import '../../../addresses/domain/entities/address.dart';
 import '../../../addresses/presentation/providers/addresses_providers.dart';
 import '../../../auth/domain/customer_phone.dart';
+import '../../../auth/domain/egyptian_phone.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../cart/presentation/providers/cart_providers.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
