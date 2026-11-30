@@ -60,7 +60,16 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
   /// Bumped when the sub-menu changes so the dropdowns start fresh.
   int _generation = 0;
 
+  /// Collapse the top filter strip to give the table more room.
+  bool _filtersExpanded = true;
+
   ReportKind get _kind => ReportKind.values[_selected];
+
+  String get _periodLabel {
+    final from = formatReportDate(_filters.from);
+    final to = formatReportDate(_filters.to);
+    return from == to ? from : '$from → $to';
+  }
 
   @override
   void dispose() {
@@ -74,6 +83,7 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
         _error = null;
         _lowRatingsOnly = false;
         _generation++;
+        _filtersExpanded = true;
       });
 
   Future<void> _run() async {
@@ -93,7 +103,7 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
       );
       if (!mounted || kind != _kind) return;
       setState(() {
-        _table = table;
+        _table = table.copyWith(periodLabel: _periodLabel);
         _loading = false;
       });
     } catch (error) {
@@ -139,19 +149,16 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
         selected: _selected,
         onSelected: _select,
         body: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const ReportInvoiceSearch(),
-              const SizedBox(height: 14),
-              AdminSectionHeader(title: kind.label),
-              _buildFilters(
+              _buildToolbar(
                 visible: visible,
                 preparers: names('preparer'),
                 drivers: names('driver'),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 8),
               Expanded(child: _buildResult()),
             ],
           ),
@@ -160,16 +167,96 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
     );
   }
 
-  Widget _buildFilters({
+  Widget _buildToolbar({
     required Set<ReportFilter> visible,
     required List<String> preparers,
     required List<String> drivers,
   }) {
     final palette = context.palette;
+    final kind = _kind;
 
+    return Container(
+      key: const Key('report-filters'),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border.all(color: palette.border),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Title + collapse toggle — always visible.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    kind.label,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 14,
+                      color: palette.accent,
+                    ),
+                  ),
+                ),
+                if (!_filtersExpanded)
+                  Text(
+                    _periodLabel,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: palette.muted,
+                    ),
+                  ),
+                IconButton(
+                  key: const Key('report-filters-toggle'),
+                  tooltip: _filtersExpanded
+                      ? 'طي الفلاتر لتوسيع الجدول'
+                      : 'إظهار الفلاتر',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () =>
+                      setState(() => _filtersExpanded = !_filtersExpanded),
+                  icon: Icon(
+                    _filtersExpanded
+                        ? Icons.unfold_less_rounded
+                        : Icons.unfold_more_rounded,
+                    size: 20,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          AnimatedCrossFade(
+            duration: const Duration(milliseconds: 200),
+            crossFadeState: _filtersExpanded
+                ? CrossFadeState.showFirst
+                : CrossFadeState.showSecond,
+            firstChild: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+              child: _buildFiltersBody(
+                visible: visible,
+                preparers: preparers,
+                drivers: drivers,
+              ),
+            ),
+            secondChild: const SizedBox(width: double.infinity),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFiltersBody({
+    required Set<ReportFilter> visible,
+    required List<String> preparers,
+    required List<String> drivers,
+  }) {
     InputDecoration decoration(String label) => InputDecoration(
           labelText: label,
           isDense: true,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
           border: const OutlineInputBorder(),
         );
 
@@ -182,7 +269,7 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
     }) =>
         SizedBox(
           key: key,
-          width: 190,
+          width: 150,
           child: DropdownButtonFormField<String?>(
             key: ValueKey('$key-$_generation'),
             initialValue: value,
@@ -197,98 +284,117 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
           ),
         );
 
-    return Container(
-      key: const Key('report-filters'),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: palette.surface,
-        border: Border.all(color: palette.border),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Wrap(
-        spacing: 10,
-        runSpacing: 10,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          if (visible.contains(ReportFilter.date))
-            ReportDateRangeBar(
-              from: _filters.from,
-              to: _filters.to,
-              onChanged: (from, to) =>
-                  setState(() => _filters = _filters.copyWith(from: from, to: to)),
-            ),
-          if (visible.contains(ReportFilter.preparer))
-            dropdown(
-              key: const Key('report-preparer'),
-              label: 'المحضر',
-              value: _filters.preparer,
-              options: {for (final n in preparers) n: n},
-              onChanged: (v) => setState(() => _filters = v == null
-                  ? _filters.copyWith(clearPreparer: true)
-                  : _filters.copyWith(preparer: v)),
-            ),
-          if (visible.contains(ReportFilter.receiver))
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Row 1: search (~40%) + date range + run.
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.start,
+          children: [
+            const ReportInvoiceSearch(compact: true, widthFactor: 0.42),
+            if (visible.contains(ReportFilter.date))
+              ReportDateRangeBar(
+                from: _filters.from,
+                to: _filters.to,
+                compact: true,
+                onChanged: (from, to) => setState(
+                  () => _filters = _filters.copyWith(from: from, to: to),
+                ),
+              ),
             SizedBox(
-              width: 190,
-              child: TextField(
-                key: const Key('report-receiver'),
-                controller: _receiver,
-                decoration: decoration('المتلقي'),
+              height: 36,
+              child: FilledButton.icon(
+                key: const Key('report-run'),
+                onPressed: _loading ? null : _run,
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                icon: const Icon(Icons.bar_chart_rounded, size: 18),
+                label: const Text(
+                  'عرض التقرير',
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+                ),
               ),
             ),
-          if (visible.contains(ReportFilter.driver))
-            dropdown(
-              key: const Key('report-driver'),
-              label: 'الطيار',
-              value: _filters.driver,
-              options: {for (final n in drivers) n: n},
-              onChanged: (v) => setState(() => _filters = v == null
-                  ? _filters.copyWith(clearDriver: true)
-                  : _filters.copyWith(driver: v)),
-            ),
-          if (visible.contains(ReportFilter.status))
-            dropdown(
-              key: const Key('report-status'),
-              label: 'حالة الطلب',
-              value: _filters.status,
-              options: _statusChoices,
-              onChanged: (v) => setState(() => _filters = v == null
-                  ? _filters.copyWith(clearStatus: true)
-                  : _filters.copyWith(status: v)),
-            ),
-          if (_kind == ReportKind.customerRatings)
-            FilterChip(
-              key: const Key('report-low-ratings'),
-              avatar: Icon(
-                Icons.warning_amber_rounded,
-                size: 18,
-                color: _lowRatingsOnly ? Colors.white : Colors.orange.shade800,
+          ],
+        ),
+        const SizedBox(height: 8),
+        // Row 2: staff / status filters (when needed).
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (visible.contains(ReportFilter.preparer))
+              dropdown(
+                key: const Key('report-preparer'),
+                label: 'المحضر',
+                value: _filters.preparer,
+                options: {for (final n in preparers) n: n},
+                onChanged: (v) => setState(() => _filters = v == null
+                    ? _filters.copyWith(clearPreparer: true)
+                    : _filters.copyWith(preparer: v)),
               ),
-              label: const Text('تقييمات منخفضة (≤ 3)'),
-              selected: _lowRatingsOnly,
-              selectedColor: Colors.orange.shade700,
-              checkmarkColor: Colors.white,
-              labelStyle: TextStyle(
-                fontWeight: FontWeight.w800,
-                color: _lowRatingsOnly ? Colors.white : null,
+            if (visible.contains(ReportFilter.receiver))
+              SizedBox(
+                width: 150,
+                child: TextField(
+                  key: const Key('report-receiver'),
+                  controller: _receiver,
+                  style: const TextStyle(fontSize: 13),
+                  decoration: decoration('المتلقي'),
+                ),
               ),
-              onSelected: (selected) {
-                setState(() => _lowRatingsOnly = selected);
-                if (_table != null) _run();
-              },
-            ),
-          SizedBox(
-            height: 44,
-            child: FilledButton.icon(
-              key: const Key('report-run'),
-              onPressed: _loading ? null : _run,
-              icon: const Icon(Icons.bar_chart_rounded),
-              label: const Text('عرض التقرير',
-                  style: TextStyle(fontWeight: FontWeight.w900)),
-            ),
-          ),
-        ],
-      ),
+            if (visible.contains(ReportFilter.driver))
+              dropdown(
+                key: const Key('report-driver'),
+                label: 'الطيار',
+                value: _filters.driver,
+                options: {for (final n in drivers) n: n},
+                onChanged: (v) => setState(() => _filters = v == null
+                    ? _filters.copyWith(clearDriver: true)
+                    : _filters.copyWith(driver: v)),
+              ),
+            if (visible.contains(ReportFilter.status))
+              dropdown(
+                key: const Key('report-status'),
+                label: 'حالة الطلب',
+                value: _filters.status,
+                options: _statusChoices,
+                onChanged: (v) => setState(() => _filters = v == null
+                    ? _filters.copyWith(clearStatus: true)
+                    : _filters.copyWith(status: v)),
+              ),
+            if (_kind == ReportKind.customerRatings)
+              FilterChip(
+                key: const Key('report-low-ratings'),
+                visualDensity: VisualDensity.compact,
+                avatar: Icon(
+                  Icons.warning_amber_rounded,
+                  size: 16,
+                  color:
+                      _lowRatingsOnly ? Colors.white : Colors.orange.shade800,
+                ),
+                label: const Text('تقييمات منخفضة (≤ 3)',
+                    style: TextStyle(fontSize: 12)),
+                selected: _lowRatingsOnly,
+                selectedColor: Colors.orange.shade700,
+                checkmarkColor: Colors.white,
+                labelStyle: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  color: _lowRatingsOnly ? Colors.white : null,
+                ),
+                onSelected: (selected) {
+                  setState(() => _lowRatingsOnly = selected);
+                  if (_table != null) _run();
+                },
+              ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -303,8 +409,7 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
       return const AdminMessage('اختر الفلاتر ثم اضغط «عرض التقرير»',
           icon: Icons.insights_rounded);
     }
-    final staffAdmin =
-        ref.watch(staffSessionProvider)?.isAdmin ?? false;
+    final staffAdmin = ref.watch(staffSessionProvider)?.isAdmin ?? false;
     final canExport = staffAdmin ||
         ref.watch(isRealAdminProvider) ||
         ref.watch(adminCanProvider(AdminPermission.exportReports));
@@ -320,11 +425,13 @@ class ReportDateRangeBar extends StatelessWidget {
     required this.from,
     required this.to,
     required this.onChanged,
+    this.compact = false,
   });
 
   final DateTime from;
   final DateTime to;
   final void Function(DateTime from, DateTime to) onChanged;
+  final bool compact;
 
   Future<DateTime?> _pick(BuildContext context, DateTime initial) {
     final now = DateTime.now();
@@ -341,27 +448,43 @@ class ReportDateRangeBar extends StatelessWidget {
     DateTime day(DateTime d) => DateTime(d.year, d.month, d.day);
     final today = day(DateTime.now());
 
+    final btnStyle = OutlinedButton.styleFrom(
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 12),
+      minimumSize: Size(0, compact ? 34 : 40),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+
     Widget dateButton(Key key, String label, DateTime value,
             ValueChanged<DateTime> onPicked) =>
         OutlinedButton.icon(
           key: key,
+          style: btnStyle,
           onPressed: () async {
             final picked = await _pick(context, value);
             if (picked != null) onPicked(day(picked));
           },
-          icon: const Icon(Icons.event, size: 18),
-          label: Text('$label: ${formatReportDate(value)}'),
+          icon: Icon(Icons.event, size: compact ? 16 : 18),
+          label: Text(
+            '$label: ${formatReportDate(value)}',
+            style: TextStyle(
+              fontSize: compact ? 12 : 13,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
         );
 
     Widget quick(Key key, String label, DateTime a, DateTime b) => ActionChip(
           key: key,
-          label: Text(label),
+          visualDensity: VisualDensity.compact,
+          labelPadding: EdgeInsets.symmetric(horizontal: compact ? 4 : 8),
+          label: Text(label, style: TextStyle(fontSize: compact ? 11.5 : 13)),
           onPressed: () => onChanged(a, b),
         );
 
     return Wrap(
-      spacing: 8,
-      runSpacing: 8,
+      spacing: compact ? 6 : 8,
+      runSpacing: compact ? 6 : 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         dateButton(

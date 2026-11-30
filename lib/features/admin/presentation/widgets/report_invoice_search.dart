@@ -11,8 +11,20 @@ import '../../domain/entities/order_status.dart';
 import 'invoice_preview_sheet.dart';
 
 /// Search bar + results for invoice preview inside «التقارير واليومية».
+///
+/// When [compact] is true, renders a dense field meant for the top filter strip
+/// (results appear in a dropdown panel under the field).
 class ReportInvoiceSearch extends StatefulWidget {
-  const ReportInvoiceSearch({super.key});
+  const ReportInvoiceSearch({
+    super.key,
+    this.compact = false,
+    this.widthFactor = 0.4,
+  });
+
+  final bool compact;
+
+  /// Preferred width fraction of the parent when [compact] (0.35–0.45).
+  final double widthFactor;
 
   @override
   State<ReportInvoiceSearch> createState() => _ReportInvoiceSearchState();
@@ -20,6 +32,7 @@ class ReportInvoiceSearch extends StatefulWidget {
 
 class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
   final _controller = TextEditingController();
+  final _focus = FocusNode();
   Timer? _debounce;
   var _loading = false;
   Object? _error;
@@ -29,6 +42,7 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
   void dispose() {
     _debounce?.cancel();
     _controller.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
@@ -91,10 +105,178 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
     return id.length >= 8 ? id.substring(0, 8) : id;
   }
 
+  Widget _field({required bool dense}) {
+    final query = _controller.text.trim();
+    return TextField(
+      key: const Key('report-invoice-search-field'),
+      controller: _controller,
+      focusNode: _focus,
+      onChanged: _onChanged,
+      textInputAction: TextInputAction.search,
+      onSubmitted: (value) {
+        _debounce?.cancel();
+        if (value.trim().length >= 2) _run(value.trim());
+      },
+      style: TextStyle(fontSize: dense ? 13 : 14, fontWeight: FontWeight.w600),
+      decoration: InputDecoration(
+        hintText: 'بحث عن فاتورة (اسم / تليفون / رقم الطلب)',
+        isDense: true,
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: dense ? 10 : 12,
+        ),
+        prefixIcon: const Icon(Icons.receipt_long_rounded, size: 20),
+        suffixIcon: query.isEmpty
+            ? (_loading
+                ? const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+                : null)
+            : IconButton(
+                tooltip: 'مسح',
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  _debounce?.cancel();
+                  _controller.clear();
+                  setState(() {
+                    _hits = const [];
+                    _error = null;
+                    _loading = false;
+                  });
+                },
+                icon: const Icon(Icons.clear_rounded, size: 18),
+              ),
+        border: const OutlineInputBorder(),
+      ),
+    );
+  }
+
+  Widget _resultsList(AppPalette palette, {required double maxHeight}) {
+    final query = _controller.text.trim();
+    if (_error != null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Text(
+          'تعذّر البحث: $_error',
+          style: TextStyle(color: Colors.red.shade700, fontSize: 12),
+        ),
+      );
+    }
+    if (!_loading && query.length >= 2 && _hits.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Text(
+          'لا توجد نتائج',
+          style: TextStyle(color: palette.muted, fontSize: 12.5),
+        ),
+      );
+    }
+    if (_hits.isEmpty) return const SizedBox.shrink();
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: Material(
+        color: palette.surface,
+        elevation: widget.compact ? 3 : 0,
+        borderRadius: BorderRadius.circular(10),
+        child: ListView.separated(
+          key: const Key('report-invoice-results'),
+          shrinkWrap: true,
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          itemCount: _hits.length,
+          separatorBuilder: (_, __) =>
+              Divider(height: 1, color: palette.border),
+          itemBuilder: (context, index) {
+            final order = _hits[index];
+            final name =
+                (order['customer_name']?.toString().trim().isNotEmpty ?? false)
+                    ? order['customer_name'].toString()
+                    : 'عميل';
+            final phone = (order['customer_phone'] ?? '').toString().trim();
+            final when = DateTime.tryParse('${order['created_at']}');
+            final whenLabel = when == null
+                ? ''
+                : DateFormat('dd/MM/yyyy HH:mm').format(when.toLocal());
+            final total = switch (order['total_amount']) {
+              final num n => n.toDouble(),
+              final String t => double.tryParse(t) ?? 0,
+              _ => 0.0,
+            };
+
+            return ListTile(
+              key: Key('report-invoice-hit-${order['id']}'),
+              dense: true,
+              visualDensity: VisualDensity.compact,
+              title: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+              ),
+              subtitle: Text(
+                [
+                  if (phone.isNotEmpty) phone,
+                  '#${_shortId(order)}',
+                  _statusLabel(order['status']),
+                  if (whenLabel.isNotEmpty) whenLabel,
+                ].join(' • '),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, color: palette.muted),
+              ),
+              trailing: Text(
+                AppCurrency.of(total),
+                style: TextStyle(
+                  fontWeight: FontWeight.w900,
+                  color: palette.accent,
+                  fontSize: 13,
+                ),
+              ),
+              onTap: () {
+                showInvoicePreviewSheet(
+                  context,
+                  orderId: '${order['id']}',
+                );
+              },
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    final query = _controller.text.trim();
+
+    if (widget.compact) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final width = (constraints.maxWidth * widget.widthFactor)
+              .clamp(220.0, 480.0);
+          return SizedBox(
+            key: const Key('report-invoice-search'),
+            width: width,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _field(dense: true),
+                if (_hits.isNotEmpty || _error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: _resultsList(palette, maxHeight: 180),
+                  ),
+              ],
+            ),
+          );
+        },
+      );
+    }
 
     return Container(
       key: const Key('report-invoice-search'),
@@ -120,121 +302,12 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
             style: TextStyle(fontSize: 12, color: palette.muted),
           ),
           const SizedBox(height: 8),
-          TextField(
-            key: const Key('report-invoice-search-field'),
-            controller: _controller,
-            onChanged: _onChanged,
-            textInputAction: TextInputAction.search,
-            onSubmitted: (value) {
-              _debounce?.cancel();
-              if (value.trim().length >= 2) _run(value.trim());
-            },
-            decoration: InputDecoration(
-              hintText: 'اسم / تليفون / رقم الطلب',
-              isDense: true,
-              prefixIcon: const Icon(Icons.receipt_long_rounded),
-              suffixIcon: query.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: 'مسح',
-                      onPressed: () {
-                        _debounce?.cancel();
-                        _controller.clear();
-                        setState(() {
-                          _hits = const [];
-                          _error = null;
-                          _loading = false;
-                        });
-                      },
-                      icon: const Icon(Icons.clear_rounded),
-                    ),
-              border: const OutlineInputBorder(),
-            ),
-          ),
+          _field(dense: false),
           if (_loading) ...[
             const SizedBox(height: 10),
             const LinearProgressIndicator(minHeight: 2),
           ],
-          if (_error != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              'تعذّر البحث: $_error',
-              style: TextStyle(color: Colors.red.shade700, fontSize: 12),
-            ),
-          ],
-          if (!_loading && query.length >= 2 && _hits.isEmpty && _error == null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                'لا توجد نتائج',
-                style: TextStyle(color: palette.muted, fontSize: 13),
-              ),
-            ),
-          if (_hits.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 220),
-              child: ListView.separated(
-                key: const Key('report-invoice-results'),
-                shrinkWrap: true,
-                itemCount: _hits.length,
-                separatorBuilder: (_, __) => Divider(height: 1, color: palette.border),
-                itemBuilder: (context, index) {
-                  final order = _hits[index];
-                  final name =
-                      (order['customer_name']?.toString().trim().isNotEmpty ??
-                              false)
-                          ? order['customer_name'].toString()
-                          : 'عميل';
-                  final phone =
-                      (order['customer_phone'] ?? '').toString().trim();
-                  final when = DateTime.tryParse('${order['created_at']}');
-                  final whenLabel = when == null
-                      ? ''
-                      : DateFormat('dd/MM/yyyy HH:mm').format(when.toLocal());
-                  final total = switch (order['total_amount']) {
-                    final num n => n.toDouble(),
-                    final String t => double.tryParse(t) ?? 0,
-                    _ => 0.0,
-                  };
-
-                  return ListTile(
-                    key: Key('report-invoice-hit-${order['id']}'),
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w800),
-                    ),
-                    subtitle: Text(
-                      [
-                        if (phone.isNotEmpty) phone,
-                        '#${_shortId(order)}',
-                        _statusLabel(order['status']),
-                        if (whenLabel.isNotEmpty) whenLabel,
-                      ].join(' • '),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: palette.muted),
-                    ),
-                    trailing: Text(
-                      AppCurrency.of(total),
-                      style: TextStyle(
-                        fontWeight: FontWeight.w900,
-                        color: palette.accent,
-                      ),
-                    ),
-                    onTap: () => showInvoicePreviewSheet(
-                      context,
-                      orderId: '${order['id']}',
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
+          _resultsList(palette, maxHeight: 220),
         ],
       ),
     );

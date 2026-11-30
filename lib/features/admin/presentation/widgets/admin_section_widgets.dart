@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../data/report_pdf_exporter.dart';
 import '../../domain/reports.dart';
+import 'invoice_preview_sheet.dart';
 
 class AdminSubMenuItem {
   const AdminSubMenuItem(this.label, this.icon);
@@ -260,7 +261,7 @@ Future<bool> confirmAdminAction(
 
 // ----------------------------------------------------------- report table
 
-/// A report: summary cards over a scrollable table.
+/// A report: compact summary + PDF actions over a flexible scrollable table.
 class ReportResultView extends StatelessWidget {
   const ReportResultView({
     super.key,
@@ -294,6 +295,14 @@ class ReportResultView extends StatelessWidget {
     }
   }
 
+  String? _orderIdAt(int index) {
+    final ids = table.rowOrderIds;
+    if (ids == null || index < 0 || index >= ids.length) return null;
+    final id = ids[index]?.trim();
+    if (id == null || id.isEmpty) return null;
+    return id;
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
@@ -306,96 +315,137 @@ class ReportResultView extends StatelessWidget {
         Row(
           children: [
             Expanded(
-              child: Text(table.title,
-                  key: const Key('report-title'),
-                  style: TextStyle(
-                      fontSize: 18,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    table.title,
+                    key: const Key('report-title'),
+                    style: TextStyle(
+                      fontSize: 16,
                       fontWeight: FontWeight.w900,
-                      color: palette.accent)),
+                      color: palette.accent,
+                    ),
+                  ),
+                  if (table.periodLabel != null &&
+                      table.periodLabel!.trim().isNotEmpty)
+                    Text(
+                      table.periodLabel!,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: palette.muted,
+                      ),
+                    ),
+                ],
+              ),
             ),
-            Text('عدد الصفوف: ${table.rows.length}',
-                key: const Key('report-row-count'),
-                style: TextStyle(
-                    fontWeight: FontWeight.bold, color: palette.muted)),
+            Text(
+              'صفوف: ${table.rows.length}',
+              key: const Key('report-row-count'),
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: palette.muted,
+                fontSize: 12.5,
+              ),
+            ),
           ],
         ),
-        if (canExportPdf) ...[
-          const SizedBox(height: 10),
-          Wrap(
-            key: const Key('report-pdf-actions'),
-            spacing: 8,
-            runSpacing: 8,
-            children: [
+        const SizedBox(height: 8),
+        // Compact summary chips + PDF actions on one strip.
+        Wrap(
+          key: const Key('report-summary'),
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final stat in table.summary)
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: palette.accent.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: palette.accent.withValues(alpha: 0.22),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '${stat.label}: ',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: palette.muted,
+                      ),
+                    ),
+                    Text(
+                      stat.value,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w900,
+                        color: palette.accent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (canExportPdf) ...[
+              const SizedBox(width: 4),
               FilledButton.tonalIcon(
                 key: const Key('report-pdf-export'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: const Size(0, 34),
+                ),
                 onPressed: () => _runPdf(
                   context,
                   ReportPdfExporter.export,
                   'تم تجهيز ملف PDF للتصدير',
                 ),
-                icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
-                label: const Text('تصدير PDF'),
+                icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
+                label: const Text('تصدير PDF',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
               ),
               OutlinedButton.icon(
                 key: const Key('report-pdf-share'),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: const Size(0, 34),
+                ),
                 onPressed: () => _runPdf(
                   context,
                   ReportPdfExporter.share,
                   'جاهز للمشاركة',
                 ),
-                icon: const Icon(Icons.share_rounded, size: 18),
-                label: const Text('مشاركة PDF'),
+                icon: const Icon(Icons.share_rounded, size: 16),
+                label: const Text('مشاركة PDF',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
               ),
               OutlinedButton.icon(
                 key: const Key('report-pdf-print'),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: const Size(0, 34),
+                ),
                 onPressed: () => _runPdf(
                   context,
                   ReportPdfExporter.print,
                   'تم فتح نافذة الطباعة',
                 ),
-                icon: const Icon(Icons.print_rounded, size: 18),
-                label: const Text('طباعة'),
+                icon: const Icon(Icons.print_rounded, size: 16),
+                label: const Text('طباعة',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
               ),
             ],
-          ),
-        ],
-        const SizedBox(height: 10),
-        Wrap(
-          key: const Key('report-summary'),
-          spacing: 10,
-          runSpacing: 10,
-          children: [
-            for (final stat in table.summary)
-              Container(
-                constraints: const BoxConstraints(minWidth: 130),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: palette.accent.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(12),
-                  border:
-                      Border.all(color: palette.accent.withValues(alpha: 0.25)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(stat.label,
-                        style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: palette.muted)),
-                    const SizedBox(height: 2),
-                    Text(stat.value,
-                        style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w900,
-                            color: palette.accent)),
-                  ],
-                ),
-              ),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 8),
         Expanded(
           child: Container(
             clipBehavior: Clip.antiAlias,
@@ -407,118 +457,152 @@ class ReportResultView extends StatelessWidget {
             child: table.rows.isEmpty
                 ? const AdminMessage('لا توجد بيانات في هذه الفترة',
                     icon: Icons.inbox_outlined)
-                : SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: SizedBox(
-                      width: width,
-                      child: Column(
-                        children: [
-                          Container(
-                            color: palette.accent.withValues(alpha: 0.08),
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            child: Row(
-                              children: [
-                                for (final column in table.columns)
-                                  _Cell(column.label, column.width,
-                                      header: true),
-                              ],
-                            ),
-                          ),
-                          Expanded(
-                            child: ListView.separated(
-                              key: const Key('report-rows'),
-                              itemCount: table.rows.length,
-                              separatorBuilder: (_, __) =>
-                                  Divider(height: 1, color: palette.border),
-                              itemBuilder: (context, index) {
-                                final row = table.rows[index];
-                                final key =
-                                    row.isNotEmpty ? row.first : '$index';
-                                final details =
-                                    table.detailRowsByKey?[key];
-                                final detailCols = table.detailColumns;
-                                final summaryRow = Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12),
-                                  child: Row(
-                                    children: [
-                                      for (var c = 0;
-                                          c < table.columns.length;
-                                          c++)
-                                        _Cell(
-                                          c < row.length ? row[c] : '',
-                                          table.columns[c].width,
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final tableWidth =
+                          width < constraints.maxWidth ? constraints.maxWidth : width;
+                      return SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: SizedBox(
+                          width: tableWidth,
+                          child: Column(
+                            children: [
+                              Container(
+                                color: palette.accent.withValues(alpha: 0.08),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 12),
+                                child: Row(
+                                  children: [
+                                    for (final column in table.columns)
+                                      _Cell(column.label, column.width,
+                                          header: true),
+                                  ],
+                                ),
+                              ),
+                              Expanded(
+                                child: ListView.separated(
+                                  key: const Key('report-rows'),
+                                  itemCount: table.rows.length,
+                                  separatorBuilder: (_, __) => Divider(
+                                      height: 1, color: palette.border),
+                                  itemBuilder: (context, index) {
+                                    final row = table.rows[index];
+                                    final key = row.isNotEmpty
+                                        ? row.first
+                                        : '$index';
+                                    final details =
+                                        table.detailRowsByKey?[key];
+                                    final detailCols = table.detailColumns;
+                                    final orderId = _orderIdAt(index);
+                                    final clickable = orderId != null;
+
+                                    Widget summaryRow() {
+                                      final rowBody = Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 12),
+                                        child: Row(
+                                          children: [
+                                            for (var c = 0;
+                                                c < table.columns.length;
+                                                c++)
+                                              _Cell(
+                                                c < row.length ? row[c] : '',
+                                                table.columns[c].width,
+                                              ),
+                                          ],
                                         ),
-                                    ],
-                                  ),
-                                );
-                                if (details == null ||
-                                    detailCols == null ||
-                                    details.isEmpty) {
-                                  return summaryRow;
-                                }
-                                return Theme(
-                                  data: Theme.of(context).copyWith(
-                                    dividerColor: Colors.transparent,
-                                  ),
-                                  child: ExpansionTile(
-                                    key: Key('report-expand-$key'),
-                                    tilePadding: EdgeInsets.zero,
-                                    childrenPadding: const EdgeInsets.only(
-                                        bottom: 8, left: 8, right: 8),
-                                    title: summaryRow,
-                                    children: [
-                                      Container(
-                                        width: double.infinity,
-                                        padding: const EdgeInsets.all(8),
-                                        decoration: BoxDecoration(
-                                          color: palette.background,
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                          border: Border.all(
-                                              color: palette.border),
+                                      );
+                                      if (!clickable) return rowBody;
+                                      return Material(
+                                        color: Colors.transparent,
+                                        child: InkWell(
+                                          key: Key('report-row-tap-$orderId'),
+                                          mouseCursor:
+                                              SystemMouseCursors.click,
+                                          onTap: () => showInvoicePreviewSheet(
+                                            context,
+                                            orderId: orderId,
+                                          ),
+                                          hoverColor: palette.accent
+                                              .withValues(alpha: 0.1),
+                                          child: rowBody,
                                         ),
-                                        child: SingleChildScrollView(
-                                          scrollDirection: Axis.horizontal,
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Row(
+                                      );
+                                    }
+
+                                    if (details == null ||
+                                        detailCols == null ||
+                                        details.isEmpty) {
+                                      return summaryRow();
+                                    }
+                                    return Theme(
+                                      data: Theme.of(context).copyWith(
+                                        dividerColor: Colors.transparent,
+                                      ),
+                                      child: ExpansionTile(
+                                        key: Key('report-expand-$key'),
+                                        tilePadding: EdgeInsets.zero,
+                                        childrenPadding: const EdgeInsets.only(
+                                            bottom: 8, left: 8, right: 8),
+                                        title: summaryRow(),
+                                        children: [
+                                          Container(
+                                            width: double.infinity,
+                                            padding: const EdgeInsets.all(8),
+                                            decoration: BoxDecoration(
+                                              color: palette.background,
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                  color: palette.border),
+                                            ),
+                                            child: SingleChildScrollView(
+                                              scrollDirection: Axis.horizontal,
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
                                                 children: [
-                                                  for (final col
-                                                      in detailCols)
-                                                    _Cell(col.label, col.width,
-                                                        header: true),
+                                                  Row(
+                                                    children: [
+                                                      for (final col
+                                                          in detailCols)
+                                                        _Cell(
+                                                            col.label, col.width,
+                                                            header: true),
+                                                    ],
+                                                  ),
+                                                  for (final detail in details)
+                                                    Row(
+                                                      children: [
+                                                        for (var c = 0;
+                                                            c <
+                                                                detailCols
+                                                                    .length;
+                                                            c++)
+                                                          _Cell(
+                                                            c < detail.length
+                                                                ? detail[c]
+                                                                : '',
+                                                            detailCols[c]
+                                                                .width,
+                                                          ),
+                                                      ],
+                                                    ),
                                                 ],
                                               ),
-                                              for (final detail in details)
-                                                Row(
-                                                  children: [
-                                                    for (var c = 0;
-                                                        c < detailCols.length;
-                                                        c++)
-                                                      _Cell(
-                                                        c < detail.length
-                                                            ? detail[c]
-                                                            : '',
-                                                        detailCols[c].width,
-                                                      ),
-                                                  ],
-                                                ),
-                                            ],
+                                            ),
                                           ),
-                                        ),
+                                        ],
                                       ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                    ),
+                        ),
+                      );
+                    },
                   ),
           ),
         ),
@@ -539,13 +623,13 @@ class _Cell extends StatelessWidget {
     return SizedBox(
       width: width,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
         child: Text(
           text,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
-            fontSize: header ? 13 : 13.5,
+            fontSize: header ? 12.5 : 13,
             fontWeight: header ? FontWeight.w900 : FontWeight.w600,
           ),
         ),

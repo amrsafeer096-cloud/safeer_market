@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../data/invoice_lookup_service.dart';
+import '../../data/invoice_pdf.dart';
 import '../../domain/prep_receipt.dart';
 
 /// Receipt-style invoice preview for التقارير — **no QR** (not scannable).
@@ -12,27 +14,27 @@ Future<void> showInvoicePreviewSheet(
   BuildContext context, {
   required String orderId,
 }) {
-  return showModalBottomSheet<void>(
+  return showDialog<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    builder: (_) => _InvoicePreviewSheet(orderId: orderId),
+    barrierDismissible: true,
+    builder: (_) => _InvoicePreviewDialog(orderId: orderId),
   );
 }
 
-class _InvoicePreviewSheet extends StatefulWidget {
-  const _InvoicePreviewSheet({required this.orderId});
+class _InvoicePreviewDialog extends StatefulWidget {
+  const _InvoicePreviewDialog({required this.orderId});
 
   final String orderId;
 
   @override
-  State<_InvoicePreviewSheet> createState() => _InvoicePreviewSheetState();
+  State<_InvoicePreviewDialog> createState() => _InvoicePreviewDialogState();
 }
 
-class _InvoicePreviewSheetState extends State<_InvoicePreviewSheet> {
+class _InvoicePreviewDialogState extends State<_InvoicePreviewDialog> {
   PrepReceipt? _receipt;
   Object? _error;
   var _loading = true;
+  var _pdfBusy = false;
 
   @override
   void initState() {
@@ -64,39 +66,101 @@ class _InvoicePreviewSheetState extends State<_InvoicePreviewSheet> {
     }
   }
 
+  Future<void> _runPdf(
+    Future<void> Function(PrepReceipt) action,
+    String okMessage,
+  ) async {
+    final receipt = _receipt;
+    if (receipt == null || _pdfBusy) return;
+    setState(() => _pdfBusy = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await action(receipt);
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(okMessage)));
+    } catch (error) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          content: Text('تعذّر إنشاء PDF الفاتورة: $error'),
+          backgroundColor: const Color(0xFFD32F2F),
+        ));
+    } finally {
+      if (mounted) setState(() => _pdfBusy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    final height = MediaQuery.sizeOf(context).height * 0.92;
+    final size = MediaQuery.sizeOf(context);
+    final wide = size.width >= 720;
 
-    return SizedBox(
-      height: height,
-      child: Material(
-        color: palette.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+    return Dialog(
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: wide ? 48 : 12,
+        vertical: wide ? 24 : 12,
+      ),
+      backgroundColor: palette.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 720,
+          maxHeight: size.height * 0.92,
+        ),
         child: Column(
           children: [
-            const SizedBox(height: 8),
-            Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: palette.border,
-                borderRadius: BorderRadius.circular(99),
-              ),
-            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
               child: Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      'معاينة الفاتورة',
-                      key: Key('invoice-preview-title'),
-                      style:
-                          TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
+                      'فاتورة سفير ماركت',
+                      key: const Key('invoice-preview-title'),
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w900,
+                        color: palette.accent,
+                      ),
                     ),
                   ),
+                  if (_receipt != null) ...[
+                    IconButton(
+                      tooltip: 'طباعة',
+                      key: const Key('invoice-print'),
+                      onPressed: _pdfBusy
+                          ? null
+                          : () => _runPdf(
+                                InvoicePdf.print,
+                                'تم فتح نافذة الطباعة',
+                              ),
+                      icon: const Icon(Icons.print_rounded),
+                    ),
+                    IconButton(
+                      tooltip: 'تصدير PDF',
+                      key: const Key('invoice-export-pdf'),
+                      onPressed: _pdfBusy
+                          ? null
+                          : () => _runPdf(
+                                InvoicePdf.export,
+                                'تم تجهيز PDF الفاتورة',
+                              ),
+                      icon: const Icon(Icons.picture_as_pdf_rounded),
+                    ),
+                    IconButton(
+                      tooltip: 'مشاركة PDF',
+                      key: const Key('invoice-share-pdf'),
+                      onPressed: _pdfBusy
+                          ? null
+                          : () => _runPdf(
+                                InvoicePdf.share,
+                                'جاهز للمشاركة',
+                              ),
+                      icon: const Icon(Icons.share_rounded),
+                    ),
+                  ],
                   IconButton(
                     onPressed: () => Navigator.pop(context),
                     icon: const Icon(Icons.close_rounded),
@@ -105,7 +169,55 @@ class _InvoicePreviewSheetState extends State<_InvoicePreviewSheet> {
               ),
             ),
             const Divider(height: 1),
+            if (_pdfBusy) const LinearProgressIndicator(minHeight: 2),
             Expanded(child: _body(palette)),
+            if (_receipt != null)
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      FilledButton.icon(
+                        key: const Key('invoice-print-btn'),
+                        onPressed: _pdfBusy
+                            ? null
+                            : () => _runPdf(
+                                  InvoicePdf.print,
+                                  'تم فتح نافذة الطباعة',
+                                ),
+                        icon: const Icon(Icons.print_rounded, size: 18),
+                        label: const Text('طباعة'),
+                      ),
+                      FilledButton.tonalIcon(
+                        key: const Key('invoice-export-btn'),
+                        onPressed: _pdfBusy
+                            ? null
+                            : () => _runPdf(
+                                  InvoicePdf.export,
+                                  'تم تجهيز PDF الفاتورة',
+                                ),
+                        icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
+                        label: const Text('تصدير / مشاركة PDF'),
+                      ),
+                      OutlinedButton.icon(
+                        key: const Key('invoice-share-btn'),
+                        onPressed: _pdfBusy
+                            ? null
+                            : () => _runPdf(
+                                  InvoicePdf.share,
+                                  'جاهز للمشاركة',
+                                ),
+                        icon: const Icon(Icons.share_rounded, size: 18),
+                        label: const Text('مشاركة'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -139,108 +251,196 @@ class _InvoicePreviewSheetState extends State<_InvoicePreviewSheet> {
 
     final r = _receipt!;
     final when = DateFormat('dd/MM/yyyy hh:mm a').format(r.createdAt);
+    final orderNo = r.fujitsuOrderId ?? r.receiptNumber;
 
     return ListView(
       key: const Key('invoice-preview-body'),
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
       children: [
         Text(
           r.storeName,
           textAlign: TextAlign.center,
-          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
+          style: TextStyle(
+            fontWeight: FontWeight.w900,
+            fontSize: 20,
+            color: palette.accent,
+          ),
         ),
         Text(
           r.branchName,
           textAlign: TextAlign.center,
           style: TextStyle(color: palette.muted, fontWeight: FontWeight.w700),
         ),
-        const SizedBox(height: 8),
-        Text(
-          'عرض للمعاينة فقط — بدون رمز QR',
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            color: Colors.orange.shade800,
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: palette.accent.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: palette.accent.withValues(alpha: 0.25)),
+          ),
+          child: Column(
+            children: [
+              _kv('رقم الطلب', orderNo),
+              _kv('التاريخ والوقت', when),
+              _kv('العميل', r.customerName ?? '—'),
+              _kv('الموبايل', r.phonesLabel),
+              _kv('العنوان', r.address ?? '—'),
+              _kv('المتلقي', r.takerName ?? '—'),
+              _kv('المحضر', r.preparerName ?? '—'),
+              _kv('الطيار', r.driverName ?? '—'),
+              _kv('طريقة الدفع', r.paymentLabel),
+            ],
           ),
         ),
-        const Divider(height: 28),
-        _kv('الفرع', '${r.branchName} (${r.branchCode})'),
-        _kv('رقم الطلب', r.fujitsuOrderId ?? r.receiptNumber),
-        _kv('وقت الطلب', when),
-        _kv('المتلقي', r.takerName ?? '—'),
-        _kv('المحضر', r.preparerName ?? '—'),
-        _kv('الطيار', r.driverName ?? '—'),
-        const Divider(height: 28),
-        _kv('العميل', r.customerName ?? '—'),
-        _kv('تليفون', r.phonesLabel),
-        _kv('وسيلة الدفع', r.paymentLabel),
-        _kv('العنوان', r.address ?? '—'),
-        const Divider(height: 28),
-        for (final entry in r.byCategory.entries) ...[
-          Text(
-            entry.key,
-            style: TextStyle(fontWeight: FontWeight.w900, color: palette.accent),
+        const SizedBox(height: 16),
+        Text(
+          'أصناف الطلب',
+          style: TextStyle(
+            fontWeight: FontWeight.w900,
+            fontSize: 15,
+            color: palette.accent,
           ),
-          const SizedBox(height: 6),
-          for (final item in entry.value)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    item.productName,
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  if (item.barcode != null)
-                    Text(
-                      'باركود: ${item.barcode}',
-                      style: TextStyle(fontSize: 12, color: palette.muted),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          decoration: BoxDecoration(
+            border: Border.all(color: palette.border),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              Container(
+                color: palette.accent.withValues(alpha: 0.1),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                child: const Row(
+                  children: [
+                    SizedBox(
+                      width: 28,
+                      child: Text('#',
+                          style: TextStyle(fontWeight: FontWeight.w900)),
                     ),
-                  if (item.hasDiscount)
-                    Text(
-                      'السعر: ${AppCurrency.of(item.displayPrice)}  ← بعد الخصم: ${AppCurrency.of(item.unitPrice)}'
-                      '${item.isWeightBased ? ' / كجم' : ''}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.orange.shade800,
-                      ),
-                    )
-                  else
-                    Text(
-                      'السعر: ${AppCurrency.of(item.unitPrice)}'
-                      '${item.isWeightBased ? ' / كجم' : ''}',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    Expanded(
+                      flex: 3,
+                      child: Text('الصنف',
+                          style: TextStyle(fontWeight: FontWeight.w900)),
                     ),
-                  Text(
-                    'الكمية: ${item.quantityLabel}  •  القيمة: ${AppCurrency.of(item.lineTotal)}',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ],
+                    Expanded(
+                      child: Text('الكمية',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                    Expanded(
+                      child: Text('السعر',
+                          textAlign: TextAlign.end,
+                          style: TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                    Expanded(
+                      child: Text('الإجمالي',
+                          textAlign: TextAlign.end,
+                          style: TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                  ],
+                ),
               ),
-            ),
-        ],
-        const Divider(height: 28),
-        _kv('خدمة التوصيل', AppCurrency.of(r.deliveryFee)),
-        _kv('إجمالي الأصناف', AppCurrency.of(r.itemsTotal)),
-        _kv('الإجمالي شامل التوصيل', AppCurrency.of(r.totalAmount)),
-        _kv('عدد الأصناف', '${r.itemCount}'),
+              for (var i = 0; i < r.items.length; i++) ...[
+                if (i > 0) Divider(height: 1, color: palette.border),
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 28,
+                        child: Text(
+                          '${i + 1}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            color: palette.accent,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        flex: 3,
+                        child: Text(
+                          r.items[i].productName,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          r.items[i].quantityLabel,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          AppCurrency.of(r.items[i].unitPrice),
+                          textAlign: TextAlign.end,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          AppCurrency.of(r.items[i].lineTotal),
+                          textAlign: TextAlign.end,
+                          style: const TextStyle(fontWeight: FontWeight.w900),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: palette.background,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: palette.border),
+          ),
+          child: Column(
+            children: [
+              _kv('إجمالي الأصناف', AppCurrency.of(r.itemsTotal)),
+              _kv('رسوم التوصيل', AppCurrency.of(r.deliveryFee)),
+              const Divider(height: 16),
+              _kv('الإجمالي النهائي', AppCurrency.of(r.totalAmount),
+                  strong: true),
+            ],
+          ),
+        ),
       ],
     );
   }
 
-  Widget _kv(String label, String value) => Padding(
+  Widget _kv(String label, String value, {bool strong = false}) => Padding(
         padding: const EdgeInsets.only(bottom: 6),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('$label: ',
-                style: const TextStyle(fontWeight: FontWeight.w900)),
+            Text(
+              '$label: ',
+              style: TextStyle(
+                fontWeight: FontWeight.w900,
+                fontSize: strong ? 14.5 : 13,
+                color: strong ? null : null,
+              ),
+            ),
             Expanded(
-              child: Text(value,
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              child: Text(
+                value,
+                style: TextStyle(
+                  fontWeight: strong ? FontWeight.w900 : FontWeight.w600,
+                  fontSize: strong ? 15 : 13,
+                ),
+              ),
             ),
           ],
         ),

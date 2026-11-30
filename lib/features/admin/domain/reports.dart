@@ -149,6 +149,8 @@ class ReportTable {
     required this.rows,
     this.detailColumns,
     this.detailRowsByKey,
+    this.rowOrderIds,
+    this.periodLabel,
   });
 
   final String title;
@@ -159,6 +161,37 @@ class ReportTable {
   /// Optional expandable per-row details (keyed by the first cell of [rows]).
   final List<ReportColumn>? detailColumns;
   final Map<String, List<List<String>>>? detailRowsByKey;
+
+  /// Parallel to [rows]: Supabase `orders.id` when the row opens an invoice.
+  final List<String?>? rowOrderIds;
+
+  /// Human-readable date range shown on PDF / screen (e.g. «2026-01-01 → …»).
+  final String? periodLabel;
+
+  ReportTable copyWith({
+    String? title,
+    List<ReportStat>? summary,
+    List<ReportColumn>? columns,
+    List<List<String>>? rows,
+    List<ReportColumn>? detailColumns,
+    Map<String, List<List<String>>>? detailRowsByKey,
+    List<String?>? rowOrderIds,
+    String? periodLabel,
+  }) =>
+      ReportTable(
+        title: title ?? this.title,
+        summary: summary ?? this.summary,
+        columns: columns ?? this.columns,
+        rows: rows ?? this.rows,
+        detailColumns: detailColumns ?? this.detailColumns,
+        detailRowsByKey: detailRowsByKey ?? this.detailRowsByKey,
+        rowOrderIds: rowOrderIds ?? this.rowOrderIds,
+        periodLabel: periodLabel ?? this.periodLabel,
+      );
+
+  bool get hasClickableOrders =>
+      rowOrderIds != null &&
+      rowOrderIds!.any((id) => id != null && id.isNotEmpty);
 }
 
 typedef Money = String Function(num value);
@@ -301,6 +334,7 @@ ReportTable buildCustomerRatingsReport(
           _dateTime(r.createdAt),
         ],
     ],
+    rowOrderIds: [for (final r in rows) r.orderId],
   );
 }
 
@@ -334,7 +368,7 @@ ReportTable _deliveryOrders(List<Map<String, dynamic>> orders, Money fmt) {
     rows: [
       for (final o in orders)
         [
-          _shortId(o['id']),
+          _shortId(o['fujitsu_order_id'] ?? o['id']),
           _dateTime(_time(o['created_at'])),
           _text(o['customer_name']) ?? '—',
           _text(o['customer_phone']) ?? '—',
@@ -348,6 +382,7 @@ ReportTable _deliveryOrders(List<Map<String, dynamic>> orders, Money fmt) {
           fmt(_total(o)),
         ],
     ],
+    rowOrderIds: [for (final o in orders) '${o['id']}'],
   );
 }
 
@@ -752,7 +787,7 @@ ReportTable _followUp(List<Map<String, dynamic>> orders, DateTime now) {
     rows: [
       for (final o in orders)
         [
-          _shortId(o['id']),
+          _shortId(o['fujitsu_order_id'] ?? o['id']),
           _dateTime(_time(o['created_at'])),
           _text(o['customer_name']) ?? '—',
           reportStatusName(o['status']),
@@ -762,6 +797,7 @@ ReportTable _followUp(List<Map<String, dynamic>> orders, DateTime now) {
           _text(o['driver_name']) ?? '—',
         ],
     ],
+    rowOrderIds: [for (final o in orders) '${o['id']}'],
   );
 }
 
