@@ -20,18 +20,21 @@ import '../../../addresses/presentation/widgets/address_card.dart';
 import '../../../addresses/presentation/widgets/address_picker_sheet.dart';
 import '../../../addresses/presentation/widgets/pin_address_on_map.dart';
 import '../../../auth/domain/customer_phone.dart';
+import '../../../../core/network/supabase_providers.dart';
 import '../../domain/delivery_phone.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../cart/presentation/providers/cart_providers.dart';
 import '../../../home/presentation/providers/home_providers.dart';
 import '../../../wallet/domain/entities/saved_card.dart';
 import '../../../wallet/presentation/providers/wallet_providers.dart';
+import '../../data/whatsapp_otp_service.dart';
 import '../../domain/checkout_pricing.dart';
 import '../../domain/delivery_pricing.dart';
 import '../../domain/instapay_details.dart';
 import '../../domain/payment_method.dart';
 import '../../domain/repositories/checkout_repository.dart';
 import '../providers/checkout_providers.dart';
+import '../widgets/whatsapp_otp_sheet.dart';
 import 'payment_screen.dart';
 
 class CheckoutScreen extends ConsumerStatefulWidget {
@@ -199,6 +202,20 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
     );
     if (parsed.country.dialCode != _phoneCountry.dialCode) {
       setState(() => _phoneCountry = parsed.country);
+    }
+
+    // WhatsApp OTP: skip when the delivery phone is already verified.
+    final user = ref.read(currentUserProvider);
+    final otp = WhatsAppOtpService(ref.read(supabaseClientProvider));
+    final alreadyVerified = await otp.isPhoneVerified(phone);
+    if (!alreadyVerified) {
+      if (!context.mounted) return;
+      final verified = await showWhatsAppOtpSheet(
+        context,
+        storagePhone: phone,
+        userId: user?.id,
+      );
+      if (verified != true || !context.mounted) return;
     }
 
     final paymentMethod = ref.read(selectedPaymentMethodProvider);

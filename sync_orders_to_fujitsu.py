@@ -46,6 +46,11 @@ Cashier completion signal (read-only inspect on 40.40.40.2 / retail):
 
 Reuse the same SQL Server + Supabase config as sync_direct.py.
 Run next to sync_direct.py:  python sync_orders_to_fujitsu.py
+
+One-shot historical pull (Fujitsu → Supabase, no live loop):
+  python sync_orders_to_fujitsu.py --backfill-orders
+  python sync_orders_to_fujitsu.py --backfill-orders --days 365
+  python sync_orders_to_fujitsu.py --backfill-orders --days 0   # all history
 """
 
 from __future__ import annotations
@@ -4662,7 +4667,557 @@ def sync_preparer_reassignments() -> None:
             log(f"⚠️ preparer reassign failed for {fj_str}: {exc}")
 
 
-def main() -> None:
+# ---------------------------------------------------------------------------
+# Historical backfill: Fujitsu hd_orders / hd_order_items → Supabase
+# ---------------------------------------------------------------------------
+
+# Completed / cancelled statuses worth showing in «الطلبات السابقة».
+_BACKFILL_STATUS_CODES = (4, 5, 6, 200)
+
+# order_items.product_id is NOT NULL in this project (all place_* RPCs require
+# it and there is no product_name column on order_items) — skip unmatched
+# barcodes instead of inserting null product_id.
+_ORDER_ITEMS_PRODUCT_ID_NULLABLE = False
+
+
+def payment_method_from_code(code: Any) -> str:
+    try:
+        c = int(code or 1)
+    except (TypeError, ValueError):
+        c = 1
+    if c == 2:
+        return "card"
+    if c == 3:
+        return "instapay"
+    return "cash_on_delivery"
+
+
+def order_source_from_fujitsu(raw: Any) -> str:
+    try:
+        if int(raw or 0) == 1:
+            return "app"
+    except (TypeError, ValueError):
+        pass
+    return "phone"
+
+
+def reverse_line_qty_and_price(
+    qty: Any,
+    total_value: Any,
+    *,
+    is_weight_based: bool = False,
+) -> dict[str, Any]:
+    """Inverse of line_qty_and_unit_price for Fujitsu → Supabase lines."""
+    try:
+        qty_f = float(qty or 0)
+    except (TypeError, ValueError):
+        qty_f = 0.0
+    try:
+        total = float(total_value or 0)
+    except (TypeError, ValueError):
+        total = 0.0
+    is_fractional = abs(qty_f - float(int(qty_f))) > 1e-6 if qty_f else False
+    if is_fractional or is_weight_based:
+        grams = int(round(qty_f * 1000.0))
+        if grams <= 0:
+            grams = 1
+        return {
+            "quantity": 1,
+            "weight_in_grams": grams,
+            "price_at_time": total,
+        }
+    q = int(round(qty_f)) if qty_f else 1
+    if q <= 0:
+        q = 1
+    unit = (total / q) if q else total
+    return {
+        "quantity": q,
+        "weight_in_grams": None,
+        "price_at_time": unit,
+    }
+
+
+def _load_existing_fujitsu_order_ids(page_size: int = 1000) -> set[str]:
+    """All fujitsu_order_id values already in Supabase (anti-dupe set)."""
+    found: set[str] = set()
+    offset = 0
+    while True:
+        res = (
+            supabase.table("orders")
+            .select("fujitsu_order_id")
+            .not_.is_("fujitsu_order_id", "null")
+            .range(offset, offset + page_size - 1)
+            .execute()
+        )
+        rows = list(res.data or [])
+        if not rows:
+            break
+        for row in rows:
+            key = str(row.get("fujitsu_order_id") or "").strip()
+            if key:
+                found.add(key)
+        if len(rows) < page_size:
+            break
+        offset += page_size
+    return found
+
+
+def _load_pos_customer_lookups(
+    page_size: int = 1000,
+) -> tuple[dict[str, int], dict[str, int], dict[int, dict[str, Any]]]:
+    """fujitsu_customer_no → id, normalized phone → id, id → {name, phone}."""
+    by_fujitsu: dict[str, int] = {}
+    by_phone: dict[str, int] = {}
+    by_id: dict[int, dict[str, Any]] = {}
+    offset = 0
+    while True:
+        res = (
+            supabase.table("pos_customers")
+            .select(
+                "id, full_name, phone, phone2, phone3, "
+                "fujitsu_customer_no, fujitsu_customer_id, last_seen"
+            )
+            .order("last_seen", desc=True)
+            .range(offset, offset + page_size - 1)
+            .execute()
+        )
+        rows = list(res.data or [])
+        if not rows:
+            break
+        for row in rows:
+            try:
+                pos_id = int(row["id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            by_id[pos_id] = {
+                "full_name": (row.get("full_name") or "").strip(),
+                "phone": normalize_phone(row.get("phone"))
+                or normalize_phone(row.get("phone2"))
+                or normalize_phone(row.get("phone3")),
+            }
+            for key in (
+                row.get("fujitsu_customer_no"),
+                row.get("fujitsu_customer_id"),
+            ):
+                if key is None or str(key).strip() == "":
+                    continue
+                try:
+                    by_fujitsu[str(int(key))] = pos_id
+                except (TypeError, ValueError):
+                    by_fujitsu[str(key).strip()] = pos_id
+            for raw_phone in (row.get("phone"), row.get("phone2"), row.get("phone3")):
+                digits = normalize_phone(raw_phone)
+                if digits and digits not in by_phone:
+                    by_phone[digits] = pos_id
+        if len(rows) < page_size:
+            break
+        offset += page_size
+    return by_fujitsu, by_phone, by_id
+
+
+def _load_products_by_barcode(
+    page_size: int = 1000,
+) -> dict[str, dict[str, Any]]:
+    """barcode → {id, is_weight_based, name}."""
+    mapping: dict[str, dict[str, Any]] = {}
+    offset = 0
+    while True:
+        res = (
+            supabase.table("products")
+            .select("id, barcode, is_weight_based, name")
+            .not_.is_("barcode", "null")
+            .range(offset, offset + page_size - 1)
+            .execute()
+        )
+        rows = list(res.data or [])
+        if not rows:
+            break
+        for row in rows:
+            bc = str(row.get("barcode") or "").strip()
+            if not bc:
+                continue
+            mapping[bc] = {
+                "id": row.get("id"),
+                "is_weight_based": bool(row.get("is_weight_based")),
+                "name": row.get("name") or "",
+            }
+        if len(rows) < page_size:
+            break
+        offset += page_size
+    return mapping
+
+
+def _backfill_since_egypt(days: int) -> Optional[datetime]:
+    """Cutoff in Egypt local wall-clock, or None for full history (days<=0)."""
+    if days is None or days <= 0:
+        return None
+    now_egypt = datetime.now(EGYPT_TZ)
+    return (now_egypt - timedelta(days=int(days))).replace(tzinfo=None)
+
+
+def _fetch_hd_orders_batch(
+    cursor,
+    *,
+    after_order_id: int,
+    batch_size: int,
+    since_local: Optional[datetime],
+) -> list[Any]:
+    """Next window of completed/cancelled hd_orders ordered by OrderId."""
+    codes = ",".join(str(c) for c in _BACKFILL_STATUS_CODES)
+    if since_local is None:
+        cursor.execute(
+            f"""
+            SELECT TOP (?)
+                OrderId, OrderDate, CreatedTime, StatusCode, StatusName,
+                CustomerNo, CustomerName, CustomerPhone, ShippingAddress,
+                AddressId, DeliveryFees, TotalValue, PaymentMethod,
+                OrderSource, TakerName, PickerName, PilotName, OrderLineCount
+            FROM hd_orders
+            WHERE OrderId > ?
+              AND StatusCode IN ({codes})
+            ORDER BY OrderId
+            """,
+            (int(batch_size), int(after_order_id)),
+        )
+    else:
+        cursor.execute(
+            f"""
+            SELECT TOP (?)
+                OrderId, OrderDate, CreatedTime, StatusCode, StatusName,
+                CustomerNo, CustomerName, CustomerPhone, ShippingAddress,
+                AddressId, DeliveryFees, TotalValue, PaymentMethod,
+                OrderSource, TakerName, PickerName, PilotName, OrderLineCount
+            FROM hd_orders
+            WHERE OrderId > ?
+              AND StatusCode IN ({codes})
+              AND COALESCE(CreatedTime, OrderDate) >= ?
+            ORDER BY OrderId
+            """,
+            (int(batch_size), int(after_order_id), since_local),
+        )
+    return list(cursor.fetchall() or [])
+
+
+def _fetch_hd_order_items_for(
+    cursor, order_ids: list[int]
+) -> dict[int, list[dict[str, Any]]]:
+    """Latest OrderVersion lines for the given OrderIds."""
+    if not order_ids:
+        return {}
+    placeholders = ",".join("?" for _ in order_ids)
+    cursor.execute(
+        f"""
+        SELECT
+            oi.OrderId, oi.OrderLineNo, oi.Barcode, oi.ItemName,
+            oi.Qty, oi.TotalValue, oi.ItemCount, oi.RetailPrice
+        FROM hd_order_items oi
+        INNER JOIN (
+            SELECT OrderId, MAX(OrderVersion) AS mv
+            FROM hd_order_items
+            WHERE OrderId IN ({placeholders})
+            GROUP BY OrderId
+        ) v ON v.OrderId = oi.OrderId AND v.mv = oi.OrderVersion
+        WHERE oi.OrderId IN ({placeholders})
+        ORDER BY oi.OrderId, oi.OrderLineNo
+        """,
+        (*order_ids, *order_ids),
+    )
+    cols = [d[0] for d in cursor.description] if cursor.description else []
+    out: dict[int, list[dict[str, Any]]] = {}
+    for row in cursor.fetchall() or []:
+        data = dict(zip(cols, row))
+        try:
+            oid = int(data["OrderId"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        out.setdefault(oid, []).append(data)
+    return out
+
+
+def _resolve_pos_customer_id(
+    *,
+    customer_no: Any,
+    customer_phone: Any,
+    by_fujitsu: dict[str, int],
+    by_phone: dict[str, int],
+) -> Optional[int]:
+    try:
+        cno = int(customer_no or 0)
+    except (TypeError, ValueError):
+        cno = 0
+    if cno > 0:
+        pos_id = by_fujitsu.get(str(cno))
+        if pos_id is not None:
+            return pos_id
+    digits = normalize_phone(customer_phone)
+    if digits:
+        return by_phone.get(digits)
+    return None
+
+
+def _insert_backfilled_order(
+    *,
+    header: Any,
+    lines: list[dict[str, Any]],
+    pos_id: int,
+    pos_info: dict[str, Any],
+    products: dict[str, dict[str, Any]],
+) -> tuple[bool, int, int]:
+    """Insert one order + items. Returns (ok, items_inserted, items_skipped)."""
+    order_id = int(header.OrderId)
+    fj_id = str(order_id)
+    status_code = int(header.StatusCode or 0)
+    status = STATUS_REVERSE_MAP.get(status_code, "delivered")
+    created_utc = _sql_egypt_to_utc(header.CreatedTime) or _sql_egypt_to_utc(
+        header.OrderDate
+    )
+    if created_utc is None:
+        created_utc = datetime.now(timezone.utc)
+    created_iso = created_utc.astimezone(timezone.utc).isoformat().replace(
+        "+00:00", "Z"
+    )
+    now_iso = utc_now_iso()
+
+    try:
+        cust_no = int(header.CustomerNo or 0) or None
+    except (TypeError, ValueError):
+        cust_no = None
+    try:
+        addr_id = int(header.AddressId or 0) or None
+    except (TypeError, ValueError):
+        addr_id = None
+    try:
+        delivery_fee = float(header.DeliveryFees or 0)
+    except (TypeError, ValueError):
+        delivery_fee = 0.0
+    try:
+        total_amount = float(header.TotalValue or 0)
+    except (TypeError, ValueError):
+        total_amount = 0.0
+
+    phone = normalize_phone(header.CustomerPhone) or pos_info.get("phone") or ""
+    name = (
+        truncate(str(header.CustomerName or ""), 150)
+        or pos_info.get("full_name")
+        or "عميل"
+    )
+
+    order_payload = {
+        "pos_customer_id": pos_id,
+        "customer_name": name,
+        "customer_phone": phone or None,
+        "address_details": truncate(str(header.ShippingAddress or ""), 1000)
+        or None,
+        "delivery_fee": delivery_fee,
+        "total_amount": total_amount,
+        "status": status,
+        "payment_method": payment_method_from_code(header.PaymentMethod),
+        "order_source": order_source_from_fujitsu(header.OrderSource),
+        "taker_name": truncate(str(header.TakerName or ""), 150) or None,
+        "preparer_name": truncate(str(header.PickerName or ""), 150) or None,
+        "driver_name": truncate(str(header.PilotName or ""), 150) or None,
+        "fujitsu_order_id": fj_id,
+        "fujitsu_customer_no": cust_no,
+        "fujitsu_address_id": addr_id,
+        "fujitsu_status_code": status_code,
+        "fujitsu_synced_at": now_iso,
+        "fujitsu_status_synced_at": now_iso,
+        "fujitsu_items_synced_at": now_iso,
+        "fujitsu_sync_error": None,
+        "pos_receipt_number": fj_id,
+        "created_at": created_iso,
+    }
+
+    try:
+        inserted = (
+            supabase.table("orders").insert(order_payload).execute()
+        )
+    except Exception as exc:
+        # Unique index race / already present — treat as skip.
+        msg = str(exc).lower()
+        if "fujitsu_order_id" in msg or "duplicate" in msg or "unique" in msg:
+            return False, 0, 0
+        raise
+
+    rows = list(inserted.data or [])
+    if not rows:
+        return False, 0, 0
+    order_uuid = rows[0].get("id")
+    if not order_uuid:
+        return False, 0, 0
+
+    item_rows: list[dict[str, Any]] = []
+    skipped = 0
+    for line in lines:
+        barcode = str(line.get("Barcode") or "").strip()
+        product = products.get(barcode) if barcode else None
+        if product is None or not product.get("id"):
+            skipped += 1
+            if not _ORDER_ITEMS_PRODUCT_ID_NULLABLE:
+                continue
+            # Schema would allow null product_id — not used in this project.
+            continue
+        mapped = reverse_line_qty_and_price(
+            line.get("Qty"),
+            line.get("TotalValue"),
+            is_weight_based=bool(product.get("is_weight_based")),
+        )
+        item_rows.append(
+            {
+                "order_id": order_uuid,
+                "product_id": product["id"],
+                "quantity": mapped["quantity"],
+                "price_at_time": mapped["price_at_time"],
+                "weight_in_grams": mapped["weight_in_grams"],
+            }
+        )
+
+    if item_rows:
+        # Chunk inserts to keep payloads small.
+        chunk = 100
+        for i in range(0, len(item_rows), chunk):
+            supabase.table("order_items").insert(item_rows[i : i + chunk]).execute()
+
+    return True, len(item_rows), skipped
+
+
+def backfill_fujitsu_orders(
+    *,
+    days: int = 365,
+    batch_size: int = 200,
+) -> dict[str, int]:
+    """Pull completed/cancelled Fujitsu orders into Supabase (one-shot).
+
+    Skips any OrderId that already has orders.fujitsu_order_id set so re-runs
+    never duplicate headers or lines, and stamps fujitsu_* sync timestamps so
+    the live bridge loop does not push these rows back to Fujitsu.
+    """
+    t0 = time.time()
+    since_local = _backfill_since_egypt(days)
+    window_label = "كل التاريخ" if since_local is None else f"آخر {days} يوم"
+    log(f"📦 بدء سحب الطلبات السابقة من فوجيتسو ({window_label})...")
+
+    log("🔗 تحميل ربط العملاء والمنتجات ومعرّفات فوجيتسو الموجودة...")
+    by_fujitsu, by_phone, by_id = _load_pos_customer_lookups()
+    products = _load_products_by_barcode()
+    existing = _load_existing_fujitsu_order_ids()
+    log(
+        f"   عملاء مربوطون: {len(by_fujitsu)} برقم فوجيتسو / "
+        f"{len(by_phone)} بهاتف | منتجات: {len(products)} | "
+        f"طلبات موجودة مسبقاً: {len(existing)}"
+    )
+
+    stats = {
+        "seen": 0,
+        "inserted": 0,
+        "skipped_existing": 0,
+        "skipped_no_customer": 0,
+        "items_inserted": 0,
+        "items_skipped": 0,
+        "errors": 0,
+    }
+
+    after_id = 0
+    conn = connect_sql()
+    try:
+        cursor = conn.cursor()
+        while True:
+            batch = _fetch_hd_orders_batch(
+                cursor,
+                after_order_id=after_id,
+                batch_size=batch_size,
+                since_local=since_local,
+            )
+            if not batch:
+                break
+
+            order_ids: list[int] = []
+            for header in batch:
+                try:
+                    oid = int(header.OrderId)
+                except (TypeError, ValueError):
+                    continue
+                after_id = max(after_id, oid)
+                order_ids.append(oid)
+            stats["seen"] += len(batch)
+
+            need_items = [
+                oid
+                for oid in order_ids
+                if str(oid) not in existing
+            ]
+            items_by_order = (
+                _fetch_hd_order_items_for(cursor, need_items) if need_items else {}
+            )
+
+            for header in batch:
+                try:
+                    oid = int(header.OrderId)
+                except (TypeError, ValueError):
+                    continue
+                fj_key = str(oid)
+                if fj_key in existing:
+                    stats["skipped_existing"] += 1
+                    continue
+
+                pos_id = _resolve_pos_customer_id(
+                    customer_no=header.CustomerNo,
+                    customer_phone=header.CustomerPhone,
+                    by_fujitsu=by_fujitsu,
+                    by_phone=by_phone,
+                )
+                if pos_id is None:
+                    stats["skipped_no_customer"] += 1
+                    continue
+
+                try:
+                    ok, n_items, n_skip = _insert_backfilled_order(
+                        header=header,
+                        lines=items_by_order.get(oid, []),
+                        pos_id=pos_id,
+                        pos_info=by_id.get(pos_id, {}),
+                        products=products,
+                    )
+                except Exception as exc:
+                    stats["errors"] += 1
+                    log(f"⚠️ فشل إدخال طلب فوجيتسو {fj_key}: {exc}")
+                    continue
+
+                if ok:
+                    existing.add(fj_key)
+                    stats["inserted"] += 1
+                    stats["items_inserted"] += n_items
+                    stats["items_skipped"] += n_skip
+                else:
+                    stats["skipped_existing"] += 1
+                    existing.add(fj_key)
+
+            log(
+                f"📍 تقدّم: شوهد {stats['seen']} | أُدخل {stats['inserted']} | "
+                f"موجود مسبقاً {stats['skipped_existing']} | "
+                f"بدون عميل {stats['skipped_no_customer']} | "
+                f"أصناف {stats['items_inserted']} "
+                f"(تخطّي {stats['items_skipped']}) | "
+                f"آخر OrderId={after_id}"
+            )
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    elapsed = time.time() - t0
+    log(
+        f"✅ انتهت تعبئة الطلبات ({window_label}) في {elapsed:.1f}s — "
+        f"أُدخل {stats['inserted']} طلب / {stats['items_inserted']} صنف، "
+        f"تخطّي موجود {stats['skipped_existing']}، "
+        f"بدون عميل مربوط {stats['skipped_no_customer']}، "
+        f"أخطاء {stats['errors']}."
+    )
+    return stats
+
+
+def run_live_loop() -> None:
     log(
         "🚀 sync_orders_to_fujitsu started (Trusty parity loop every "
         f"{POLL_SECONDS}s) → {SQL_SERVER}/{SQL_DATABASE}"
@@ -4736,6 +5291,48 @@ def main() -> None:
             log(f"loop error: {exc}")
             traceback.print_exc()
         time.sleep(POLL_SECONDS)
+
+
+def main(argv: Optional[list[str]] = None) -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="مزامنة طلبات التوصيل سفير ماركت ↔ فوجيتسو"
+    )
+    parser.add_argument(
+        "--backfill-orders",
+        action="store_true",
+        help=(
+            "سحب الطلبات المكتملة/الملغية من hd_orders (+ أصنافها) إلى "
+            "Supabase ثم الخروج (بدون حلقة المزامنة)."
+        ),
+    )
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=365,
+        help=(
+            "مع --backfill-orders: عدد الأيام للسحب من CreatedTime/OrderDate "
+            "(الافتراضي 365). استخدم 0 لسحب كل التاريخ."
+        ),
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=200,
+        help="حجم دفعة hd_orders لكل استعلام أثناء التعبئة (افتراضي 200).",
+    )
+    args = parser.parse_args(argv)
+
+    if args.backfill_orders:
+        print("=" * 65)
+        print("📦 تعبئة الطلبات السابقة من فوجيتسو → سوبابيز")
+        print("=" * 65)
+        backfill_fujitsu_orders(days=args.days, batch_size=max(1, args.batch_size))
+        print("🏁 تعبئة الطلبات انتهت — خروج.")
+        return
+
+    run_live_loop()
 
 
 if __name__ == "__main__":

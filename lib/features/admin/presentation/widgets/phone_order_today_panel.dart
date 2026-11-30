@@ -108,11 +108,17 @@ final takerTodayOrdersProvider =
   return controller.stream;
 });
 
-/// Fixed right-side «طلبات اليوم» for the logged-in taker.
+/// Right-side «طلبات اليوم» for the logged-in taker.
 class PhoneOrderTodayPanel extends ConsumerWidget {
-  const PhoneOrderTodayPanel({super.key});
+  const PhoneOrderTodayPanel({
+    super.key,
+    this.width = defaultWidth,
+  });
 
-  static const width = 200.0;
+  static const defaultWidth = 200.0;
+
+  /// Panel width (resizable from the receive-orders split layout).
+  final double width;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

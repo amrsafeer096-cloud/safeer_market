@@ -5407,7 +5407,7 @@ abstract class AppLocalizations {
   /// No description provided for @phoneOrderPhoneInvalid.
   ///
   /// In ar, this message translates to:
-  /// **'اكتب رقم موبايل مصري صحيح (01XXXXXXXXX)'**
+  /// **'اكتب رقم موبايل (01…) أو أرضي مصري صحيح'**
   String get phoneOrderPhoneInvalid;
 
   /// No description provided for @phoneOrderProductSearchHint.

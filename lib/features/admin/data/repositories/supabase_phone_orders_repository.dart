@@ -474,7 +474,7 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
   ) async {
     // Omit nulls so PostgREST matches the defaulted signature cleanly.
     final params = <String, Object?>{
-      'p_limit': 40,
+      'p_limit': 100,
       if (customer.userId case final id?) 'p_user_id': id,
       if (customer.posCustomerId case final id?) 'p_pos_customer_id': id,
       if (customer.phone case final phone?
@@ -500,7 +500,7 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
     PhoneOrderCustomer customer,
   ) async {
     final params = <String, Object?>{
-      'p_limit': 40,
+      'p_limit': 100,
       if (customer.userId case final id?) 'p_user_id': id,
       if (customer.posCustomerId case final id?) 'p_pos_customer_id': id,
       if (customer.phone case final phone?

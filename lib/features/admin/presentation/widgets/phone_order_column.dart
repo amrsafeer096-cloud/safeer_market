@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../core/constants/app_currency.dart';
+import '../../../../core/providers/settings_providers.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../l10n/app_localizations.dart';
@@ -271,55 +273,6 @@ class PhoneOrderColumn extends ConsumerWidget {
       );
     }
 
-    // RTL Row: first child = far right.
-    // Far right: طلبات اليوم | Center: search + cart (overlay) | Far left: history
-    final body = Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const PhoneOrderTodayPanel(),
-        const VerticalDivider(width: 1),
-        if (showOpenOrders) ...[
-          const _OpenOrdersSidebar(),
-          const VerticalDivider(width: 1),
-        ],
-        Expanded(
-          flex: 5,
-          child: Material(
-            color: palette.card,
-            child: orderWorkspace(),
-          ),
-        ),
-        const VerticalDivider(width: 1),
-        SizedBox(
-          key: const Key('phone-order-history-panel'),
-          width: 320,
-          child: Material(
-            color: palette.card,
-            child: hasCustomer
-                ? PhoneOrderCustomerHistoryPanel(
-                    customer: ref.watch(phoneOrderControllerProvider).customer!,
-                    onAddProduct: isReadOnly
-                        ? null
-                        : (product) => _addProduct(context, ref, product),
-                  )
-                : Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Text(
-                        l10n.adminSelectCustomerFirst,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: palette.muted,
-                        ),
-                      ),
-                    ),
-                  ),
-          ),
-        ),
-      ],
-    );
-
     return Material(
       color: palette.background,
       child: Column(
@@ -328,8 +281,203 @@ class PhoneOrderColumn extends ConsumerWidget {
           Material(color: palette.card, child: header()),
           const Divider(height: 1),
           pendingBanner(),
-          Expanded(child: body),
+          Expanded(
+            child: _ResizableSplitBody(
+              showOpenOrders: showOpenOrders,
+              center: orderWorkspace(),
+              history: hasCustomer
+                  ? PhoneOrderCustomerHistoryPanel(
+                      customer:
+                          ref.watch(phoneOrderControllerProvider).customer!,
+                      onAddProduct: isReadOnly
+                          ? null
+                          : (product) => _addProduct(context, ref, product),
+                    )
+                  : Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          l10n.adminSelectCustomerFirst,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: palette.muted,
+                          ),
+                        ),
+                      ),
+                    ),
+            ),
+          ),
         ],
+      ),
+    );
+  }
+}
+
+/// Prefs keys for the receive-orders column widths.
+abstract final class _SplitWidthPrefs {
+  static const today = 'phone_order_today_panel_width';
+  static const history = 'phone_order_history_panel_width';
+  static const min = 180.0;
+  static const max = 450.0;
+  static const todayDefault = PhoneOrderTodayPanel.defaultWidth;
+  static const historyDefault = 320.0;
+}
+
+/// RTL 3-column body with draggable dividers between today | center | history.
+class _ResizableSplitBody extends ConsumerStatefulWidget {
+  const _ResizableSplitBody({
+    required this.showOpenOrders,
+    required this.center,
+    required this.history,
+  });
+
+  final bool showOpenOrders;
+  final Widget center;
+  final Widget history;
+
+  @override
+  ConsumerState<_ResizableSplitBody> createState() =>
+      _ResizableSplitBodyState();
+}
+
+class _ResizableSplitBodyState extends ConsumerState<_ResizableSplitBody> {
+  late double _todayWidth;
+  late double _historyWidth;
+
+  @override
+  void initState() {
+    super.initState();
+    final prefs = ref.read(sharedPreferencesProvider);
+    _todayWidth = _readWidth(
+      prefs,
+      _SplitWidthPrefs.today,
+      _SplitWidthPrefs.todayDefault,
+    );
+    _historyWidth = _readWidth(
+      prefs,
+      _SplitWidthPrefs.history,
+      _SplitWidthPrefs.historyDefault,
+    );
+  }
+
+  static double _readWidth(
+    SharedPreferences? prefs,
+    String key,
+    double fallback,
+  ) {
+    final saved = prefs?.getDouble(key);
+    if (saved == null) return fallback;
+    return saved.clamp(_SplitWidthPrefs.min, _SplitWidthPrefs.max);
+  }
+
+  void _persist() {
+    final prefs = ref.read(sharedPreferencesProvider);
+    if (prefs == null) return;
+    unawaited(prefs.setDouble(_SplitWidthPrefs.today, _todayWidth));
+    unawaited(prefs.setDouble(_SplitWidthPrefs.history, _historyWidth));
+  }
+
+  void _onTodayDrag(double dx) {
+    // Handle is the left edge of the right (today) panel: drag right → shrink.
+    setState(() {
+      _todayWidth = (_todayWidth - dx)
+          .clamp(_SplitWidthPrefs.min, _SplitWidthPrefs.max);
+    });
+  }
+
+  void _onHistoryDrag(double dx) {
+    // Handle is the right edge of the left (history) panel: drag right → grow.
+    setState(() {
+      _historyWidth = (_historyWidth + dx)
+          .clamp(_SplitWidthPrefs.min, _SplitWidthPrefs.max);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PhoneOrderTodayPanel(width: _todayWidth),
+        _ColumnResizeHandle(
+          onDrag: _onTodayDrag,
+          onDragEnd: _persist,
+        ),
+        if (widget.showOpenOrders) ...[
+          const _OpenOrdersSidebar(),
+          const VerticalDivider(width: 1),
+        ],
+        Expanded(
+          child: Material(
+            color: palette.card,
+            child: widget.center,
+          ),
+        ),
+        _ColumnResizeHandle(
+          onDrag: _onHistoryDrag,
+          onDragEnd: _persist,
+        ),
+        SizedBox(
+          key: const Key('phone-order-history-panel'),
+          width: _historyWidth,
+          child: Material(
+            color: palette.card,
+            child: widget.history,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Thin vertical drag strip between split columns.
+class _ColumnResizeHandle extends StatefulWidget {
+  const _ColumnResizeHandle({
+    required this.onDrag,
+    required this.onDragEnd,
+  });
+
+  final ValueChanged<double> onDrag;
+  final VoidCallback onDragEnd;
+
+  @override
+  State<_ColumnResizeHandle> createState() => _ColumnResizeHandleState();
+}
+
+class _ColumnResizeHandleState extends State<_ColumnResizeHandle> {
+  var _hovering = false;
+  var _dragging = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final active = _hovering || _dragging;
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      onEnter: (_) => setState(() => _hovering = true),
+      onExit: (_) => setState(() => _hovering = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragStart: (_) => setState(() => _dragging = true),
+        onHorizontalDragUpdate: (details) => widget.onDrag(details.delta.dx),
+        onHorizontalDragEnd: (_) {
+          setState(() => _dragging = false);
+          widget.onDragEnd();
+        },
+        onHorizontalDragCancel: () {
+          setState(() => _dragging = false);
+          widget.onDragEnd();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          width: active ? 5 : 4,
+          color: active
+              ? palette.accent.withValues(alpha: 0.55)
+              : palette.border.withValues(alpha: 0.9),
+          child: const SizedBox.expand(),
+        ),
       ),
     );
   }
@@ -2281,7 +2429,7 @@ class _AddressSwitcher extends StatelessWidget {
 
 /// The bottom bar: always the cart count, the total and «تأكيد وتسجيل الطلب»;
 /// opened, also the cart lines and the delivery fee.
-class _CartPanel extends ConsumerWidget {
+class _CartPanel extends ConsumerStatefulWidget {
   const _CartPanel({
     required this.open,
     required this.onToggle,
@@ -2315,10 +2463,18 @@ class _CartPanel extends ConsumerWidget {
   final ValueChanged<int>? onSelectedIndexChanged;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_CartPanel> createState() => _CartPanelState();
+}
+
+class _CartPanelState extends ConsumerState<_CartPanel> {
+  /// Delivery-fee chips + line totals; grand total & confirm stay visible.
+  var _feesExpanded = true;
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final palette = context.palette;
-    final expanded = alwaysOpen || open;
+    final expanded = widget.alwaysOpen || widget.open;
     final state = ref.watch(phoneOrderControllerProvider);
     final controller = ref.read(phoneOrderControllerProvider.notifier);
     void onAdd(Product product) => _addProduct(context, ref, product);
@@ -2332,7 +2488,7 @@ class _CartPanel extends ConsumerWidget {
     }
 
     void onFee(double fee) => controller.setDeliveryFee(fee);
-    void onConfirm() => _confirmOrder(context, ref, onPlaced);
+    void onConfirm() => _confirmOrder(context, ref, widget.onPlaced);
     Future<void> onEditLine(PhoneOrderLine line) async {
       await showCartLineEditDialog(
         context,
@@ -2387,13 +2543,15 @@ class _CartPanel extends ConsumerWidget {
         children: [
           for (var i = 0; i < state.lines.length; i++)
             _CartLine(
+              index: i + 1,
               line: state.lines[i],
-              selected: keyboardNavEnabled && i == selectedIndex,
+              selected:
+                  widget.keyboardNavEnabled && i == widget.selectedIndex,
               onAdd: () => onAdd(state.lines[i].product),
               onRemove: () => onRemove(state.lines[i].product),
               onDelete: () => onDelete(state.lines[i]),
               onEdit: () => onEditLine(state.lines[i]),
-              onSelect: () => onSelectedIndexChanged?.call(i),
+              onSelect: () => widget.onSelectedIndexChanged?.call(i),
             ),
         ],
       );
@@ -2403,35 +2561,59 @@ class _CartPanel extends ConsumerWidget {
         ref.watch(adminCanProvider(AdminPermission.canSetDeliveryFee));
     final showFeeChips = canSetFee && !state.isSupplemental;
 
-    final feeAndTotals = Column(
+    final feeHeader = Row(
+      children: [
+        Expanded(
+          child: Text(
+            l10n.deliveryFee,
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              color: palette.muted,
+            ),
+          ),
+        ),
+        if (state.isSupplemental)
+          const Padding(
+            padding: EdgeInsetsDirectional.only(end: 4),
+            child: Chip(
+              key: Key('phone-order-cart-supplemental'),
+              label: Text(
+                'طلب ملحق',
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+              ),
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+            ),
+          ),
+        // Last in RTL Row = left (شمال) edge of the fee title.
+        IconButton(
+          key: const Key('phone-order-fees-toggle'),
+          tooltip: _feesExpanded ? 'طي رسوم التوصيل' : 'عرض رسوم التوصيل',
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          onPressed: () => setState(() => _feesExpanded = !_feesExpanded),
+          icon: Icon(
+            _feesExpanded
+                ? Icons.keyboard_arrow_up_rounded
+                : Icons.keyboard_arrow_down_rounded,
+            size: 22,
+            color: palette.muted,
+          ),
+        ),
+      ],
+    );
+
+    final feeDetails = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Divider(height: 10),
         if (showFeeChips) ...[
-          Row(
-            children: [
-              Expanded(
-                child: Text(l10n.deliveryFee,
-                    style: TextStyle(
-                        fontWeight: FontWeight.w800, color: palette.muted)),
-              ),
-              if (state.isSupplemental)
-                const Chip(
-                  key: Key('phone-order-cart-supplemental'),
-                  label: Text('طلب ملحق',
-                      style: TextStyle(
-                          fontSize: 11, fontWeight: FontWeight.w800)),
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                ),
-            ],
-          ),
           const SizedBox(height: 6),
           Wrap(
             spacing: 6,
             runSpacing: 4,
             children: [
-              for (final fee in _fees)
+              for (final fee in _CartPanel._fees)
                 ChoiceChip(
                   key: Key('phone-order-fee-${fee.toInt()}'),
                   visualDensity: VisualDensity.compact,
@@ -2443,20 +2625,8 @@ class _CartPanel extends ConsumerWidget {
                 ),
             ],
           ),
-        ] else if (state.isSupplemental)
-          const Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: Chip(
-              key: Key('phone-order-cart-supplemental'),
-              label: Text('طلب ملحق',
-                  style:
-                      TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-            ),
-          ),
+        ],
         const SizedBox(height: 8),
-        // Totals table: item count first, then items, delivery, grand total.
         summaryRow(
           'عدد المنتجات',
           '${state.itemCount}',
@@ -2464,6 +2634,22 @@ class _CartPanel extends ConsumerWidget {
         ),
         amount(l10n.phoneOrderItemsTotal, state.itemsTotal),
         amount(l10n.deliveryFee, state.deliveryFee),
+      ],
+    );
+
+    final feeAndTotals = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Divider(height: 10),
+        feeHeader,
+        AnimatedSize(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: _feesExpanded
+              ? feeDetails
+              : const SizedBox(width: double.infinity),
+        ),
         const Divider(height: 10),
         amount('الإجمالي (سلة العميل)', state.total, strong: true),
       ],
@@ -2483,7 +2669,8 @@ class _CartPanel extends ConsumerWidget {
                 linesList(shrinkWrap: true)
               else
                 ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: maxLinesHeight),
+                  constraints: const BoxConstraints(
+                      maxHeight: _CartPanel.maxLinesHeight),
                   child: linesList(shrinkWrap: true),
                 ),
               feeAndTotals,
@@ -2559,7 +2746,7 @@ class _CartPanel extends ConsumerWidget {
         const SizedBox(width: 10),
         Expanded(
           child: Text(
-            title ?? l10n.phoneOrderCartTitle,
+            widget.title ?? l10n.phoneOrderCartTitle,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
@@ -2574,18 +2761,19 @@ class _CartPanel extends ConsumerWidget {
             color: palette.accent,
           ),
         ),
-        if (!alwaysOpen)
+        if (!widget.alwaysOpen)
           Icon(
-            open
+            widget.open
                 ? Icons.keyboard_arrow_down_rounded
                 : Icons.keyboard_arrow_up_rounded,
-            semanticLabel:
-                open ? l10n.phoneOrderHideCart : l10n.phoneOrderShowCart,
+            semanticLabel: widget.open
+                ? l10n.phoneOrderHideCart
+                : l10n.phoneOrderShowCart,
           ),
       ]),
     );
 
-    if (alwaysOpen) {
+    if (widget.alwaysOpen) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -2594,8 +2782,7 @@ class _CartPanel extends ConsumerWidget {
           Expanded(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
-              // Fee, payment and totals scroll on short screens so the
-              // cart lines keep some room.
+              // Fee chips collapse so cart lines keep room; grand total stays.
               child: LayoutBuilder(
                 builder: (context, constraints) => Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2632,7 +2819,7 @@ class _CartPanel extends ConsumerWidget {
         children: [
           InkWell(
             key: const Key('phone-order-cart-toggle'),
-            onTap: onToggle,
+            onTap: widget.onToggle,
             child: titleRow,
           ),
           AnimatedSize(
@@ -2652,6 +2839,7 @@ class _CartPanel extends ConsumerWidget {
 
 class _CartLine extends StatelessWidget {
   const _CartLine({
+    required this.index,
     required this.line,
     required this.onAdd,
     required this.onRemove,
@@ -2661,6 +2849,7 @@ class _CartLine extends StatelessWidget {
     this.onSelect,
   });
 
+  final int index;
   final PhoneOrderLine line;
   final VoidCallback onAdd;
   final VoidCallback onRemove;
@@ -2697,6 +2886,28 @@ class _CartLine extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
           child: Row(
             children: [
+              Container(
+                key: Key('phone-order-cart-index-$id'),
+                width: 26,
+                height: 26,
+                alignment: Alignment.center,
+                margin: const EdgeInsetsDirectional.only(end: 6),
+                decoration: BoxDecoration(
+                  color: palette.accent.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: palette.accent.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Text(
+                  '$index',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 12,
+                    color: palette.accent,
+                  ),
+                ),
+              ),
               SizedBox.square(
                 dimension: 48,
                 child: ClipRRect(
