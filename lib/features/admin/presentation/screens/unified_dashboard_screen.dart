@@ -45,6 +45,7 @@ import '../widgets/order_detail_panels.dart';
 import '../widgets/order_source_badge.dart';
 import '../widgets/order_status_widgets.dart';
 import '../widgets/phone_order_column.dart';
+import '../widgets/customer_order_share_sheet.dart';
 import '../widgets/prep_receipt_sheet.dart';
 import '../widgets/send_alternatives_sheet.dart';
 import '../../../orders/domain/order_editability.dart';
@@ -1609,6 +1610,16 @@ class _OrderDetailsView extends ConsumerWidget {
         // Admin may print anytime (even before a preparer). Preparers must
         // finish checking every item first. Non-admin staff still need a preparer.
         if (!isDriver && !isStaffDriver) ...[
+          _ActionCard(
+            key: const Key('action-share-customer-order'),
+            title: 'مشاركة طلب العميل',
+            desc: 'صورة PNG أو ملف PDF أنيق لإرساله للعميل',
+            icon: Icons.share_rounded,
+            color: const Color(0xFF1D4ED8),
+            onTap: () =>
+                showCustomerOrderShareSheet(context, orderId: orderId),
+          ),
+          gap(),
           Builder(builder: (context) {
             final isAdminLike =
                 isStaffAdmin || ref.watch(isRealAdminProvider);

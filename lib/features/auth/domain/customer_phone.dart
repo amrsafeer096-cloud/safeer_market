@@ -192,6 +192,21 @@ abstract final class CustomerPhone {
     return '${p.country.dialCode}$n';
   }
 
+  /// Digits for `https://wa.me/<number>` (country code + national, no `+` / leading 0).
+  static String? whatsAppNumber(String? raw) {
+    final key = compareKey(raw);
+    return key.isEmpty ? null : key;
+  }
+
+  /// Same as [whatsAppNumber] from the country chip + local field.
+  static String? whatsAppNumberFromParts(
+    PhoneCountry country,
+    String nationalRaw,
+  ) {
+    final stored = toStorage(country, nationalRaw);
+    return stored.isEmpty ? null : whatsAppNumber(stored);
+  }
+
   static bool isValid({
     required PhoneCountry country,
     required String nationalRaw,

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_palette.dart';
+import '../../../../core/utils/whatsapp_launcher.dart';
 import '../../../auth/domain/customer_phone.dart';
 
 /// Dynamic customer phones: 2 visible by default, expand to 5 with `+`.
@@ -241,12 +242,23 @@ class CustomerPhonesEditorState extends State<CustomerPhonesEditor> {
             enabled: widget.enabled,
             keyboardType: TextInputType.phone,
             textDirection: TextDirection.ltr,
-            onChanged: (_) => _onChanged(row),
+            onChanged: (_) => setState(() => _onChanged(row)),
             decoration: InputDecoration(
               labelText: _labelFor(index),
               hintText: row.country.dialCode == '20'
                   ? 'موبايل أو أرضي'
                   : 'رقم الهاتف',
+              suffixIcon: row.controller.text.trim().isEmpty
+                  ? null
+                  : WhatsAppIconButton(
+                      key: Key('customer-phone-whatsapp-$index'),
+                      onPressed: () => openWhatsAppChat(
+                        context,
+                        null,
+                        country: row.country,
+                        nationalRaw: row.controller.text,
+                      ),
+                    ),
             ),
             validator: (value) {
               final raw = (value ?? '').trim();

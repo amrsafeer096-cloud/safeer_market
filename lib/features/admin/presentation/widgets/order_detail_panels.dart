@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
+import '../../../../core/utils/whatsapp_launcher.dart';
 import '../../../../core/widgets/barcode_scan_icon.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../driver/presentation/screens/order_map_screen.dart';
@@ -553,7 +554,12 @@ class OrderInfoCard extends ConsumerWidget {
                 ),
               ),
             ),
-            if (rawPhone != null)
+            if (rawPhone != null) ...[
+              WhatsAppIconButton(
+                key: const Key('order-customer-whatsapp'),
+                size: compact ? 16 : 18,
+                onPressed: () => openWhatsAppChat(context, rawPhone),
+              ),
               InkWell(
                 onTap: () => _call(context, rawPhone),
                 borderRadius: BorderRadius.circular(20),
@@ -563,6 +569,7 @@ class OrderInfoCard extends ConsumerWidget {
                       size: compact ? 16 : 20, color: AppColors.success),
                 ),
               ),
+            ],
           ],
         );
 
@@ -723,7 +730,12 @@ class OrderInfoCard extends ConsumerWidget {
           final headerActions = Row(
             children: [
               Expanded(child: header),
-              if (rawPhone != null)
+              if (rawPhone != null) ...[
+                WhatsAppIconButton(
+                  key: const Key('order-header-whatsapp'),
+                  size: 16,
+                  onPressed: () => openWhatsAppChat(context, rawPhone),
+                ),
                 IconButton(
                   key: const Key('order-header-call'),
                   tooltip: rawPhone,
@@ -734,6 +746,7 @@ class OrderInfoCard extends ConsumerWidget {
                       const BoxConstraints(minWidth: 32, minHeight: 32),
                   icon: const Icon(Icons.call, size: 18, color: AppColors.success),
                 ),
+              ],
               if (orderHasMapPin(order))
                 Padding(
                   padding: const EdgeInsetsDirectional.only(start: 2),

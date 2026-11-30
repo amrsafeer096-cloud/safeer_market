@@ -327,113 +327,226 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
 
     final when = DateFormat('dd/MM/yyyy hh:mm a').format(r.createdAt);
     final qr = r.cashierQrPayload;
+    final orderNo = r.fujitsuOrderId ?? r.receiptNumber;
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-      children: [
-        Text(r.storeName,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
-        Text(r.branchName,
-            textAlign: TextAlign.center,
-            style: TextStyle(color: palette.muted, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 12),
-        Center(
-          child: QrImageView(
-            data: qr,
-            size: 180,
-            backgroundColor: Colors.white,
-            padding: const EdgeInsets.all(8),
-          ),
-        ),
-        const SizedBox(height: 6),
-        SelectableText(
-          qr,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-            color: palette.muted,
-          ),
-        ),
-        const Divider(height: 28),
-        _kv('الفرع', '${r.branchName} (${r.branchCode})'),
-        _kv('رقم الطلب', r.fujitsuOrderId ?? r.receiptNumber),
-        if (r.fujitsuCustomerNo != null)
-          _kv('رقم العميل (فوجيتسو)', r.fujitsuCustomerNo!),
-        if (r.fujitsuAddressId != null)
-          _kv('عنوان فوجيتسو', r.fujitsuAddressId!),
-        _kv('وقت الطلب', when),
-        _kv('المتلقي', r.takerName ?? '—'),
-        _kv('المحضر', r.preparerName ?? '—'),
-        const Divider(height: 28),
-        _kv('العميل', r.customerName ?? '—'),
-        _kv('تليفون', r.phonesLabel),
-        _kv('وسيلة الدفع', r.paymentLabel),
-        _kv('العنوان', r.address ?? '—'),
-        const Divider(height: 28),
-        for (final entry in r.byCategory.entries) ...[
-          Text(entry.key,
-              style: TextStyle(
-                  fontWeight: FontWeight.w900, color: palette.accent)),
-          const SizedBox(height: 6),
-          for (final item in entry.value)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(item.productName,
-                      style: const TextStyle(fontWeight: FontWeight.w800)),
-                  if (item.barcode != null)
-                    Text('باركود: ${item.barcode}',
-                        style:
-                            TextStyle(fontSize: 12, color: palette.muted)),
-                  if (item.hasDiscount)
-                    Text(
-                      'السعر: ${AppCurrency.of(item.displayPrice)}  ← بعد الخصم: ${AppCurrency.of(item.unitPrice)}'
-                      '${item.isWeightBased ? ' / كجم' : ''}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.orange.shade800,
-                      ),
-                    )
-                  else
-                    Text(
-                      'السعر: ${AppCurrency.of(item.unitPrice)}'
-                      '${item.isWeightBased ? ' / كجم' : ''}',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
+    // Preview mirrors the compact 80mm thermal PDF layout.
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 320),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 20),
+          children: [
+            const Text(
+              'إيصال تحضير طلب توصيل',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
+            ),
+            Text(
+              r.storeName,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
+            ),
+            const SizedBox(height: 6),
+            Center(
+              child: QrImageView(
+                data: qr,
+                size: 100,
+                backgroundColor: Colors.white,
+                padding: const EdgeInsets.all(4),
+              ),
+            ),
+            const SizedBox(height: 4),
+            if (r.isAppOrder)
+              Container(
+                width: double.infinity,
+                color: Colors.black,
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Text(
+                  r.orderSourceLabel,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                  ),
+                ),
+              )
+            else
+              Text(
+                r.orderSourceLabel,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 11),
+              ),
+            const Divider(height: 14),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    orderNo,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 18,
                     ),
-                  Text(
-                    'الكمية: ${item.quantityLabel}  •  القيمة: ${AppCurrency.of(item.lineTotal)}',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+                Text(
+                  when,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 11,
+                    color: palette.muted,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'المتلقي: ${r.takerName ?? '—'}',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800, fontSize: 12.5),
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    'المحضر: ${r.preparerName ?? '—'}',
+                    textAlign: TextAlign.end,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800, fontSize: 12.5),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${r.customerName ?? '—'}  •  ${r.phonesLabel}  •  ${r.paymentLabel}',
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              r.address ?? '—',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontWeight: FontWeight.w900,
+                fontSize: 13.5,
+                height: 1.25,
+              ),
+            ),
+            const Divider(height: 14),
+            for (final item in r.items) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 3),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: palette.border, width: 1.2),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        item.quantityLabel,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        item.productName,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 14,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      AppCurrency.of(item.lineTotal),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (item.trimmedNotes case final note?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4, right: 2),
+                  child: Text(
+                    'ملاحظة: $note',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 11.5,
+                      color: Colors.amber.shade900,
+                    ),
+                  ),
+                ),
+              Divider(height: 8, color: palette.border),
+            ],
+            const SizedBox(height: 4),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                border: Border.all(color: Colors.black, width: 1.3),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'عدد الأصناف: ${r.itemCount}',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w900, fontSize: 12.5),
+                        ),
+                      ),
+                      Text(
+                        'التوصيل: ${AppCurrency.of(r.deliveryFee)}',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w900, fontSize: 12.5),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'الإجمالي',
+                          style: TextStyle(
+                              fontWeight: FontWeight.w900, fontSize: 16),
+                        ),
+                      ),
+                      Text(
+                        AppCurrency.of(r.totalAmount),
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w900, fontSize: 18),
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
-        ],
-        const Divider(height: 28),
-        _kv('خدمة التوصيل', AppCurrency.of(r.deliveryFee)),
-        _kv('إجمالي الأصناف', AppCurrency.of(r.itemsTotal)),
-        _kv('الإجمالي شامل التوصيل', AppCurrency.of(r.totalAmount)),
-        _kv('عدد الأصناف', '${r.itemCount}'),
-      ],
-    );
-  }
-
-  Widget _kv(String label, String value) => Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('$label: ',
-                style: const TextStyle(fontWeight: FontWeight.w900)),
-            Expanded(
-              child: Text(value,
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            const Text(
+              'امسح الـ QR على الكاشير',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
             ),
           ],
         ),
-      );
+      ),
+    );
+  }
 }
