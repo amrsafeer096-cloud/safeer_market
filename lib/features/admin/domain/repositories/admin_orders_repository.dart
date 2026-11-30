@@ -2,7 +2,7 @@ import '../entities/admin_order.dart';
 import '../entities/order_status.dart';
 
 abstract interface class AdminOrdersRepository {
-  /// Every customer's orders, newest first.
+  /// Dashboard-scoped orders (active + recent), newest first — not the full table.
   Future<List<AdminOrder>> fetchAllOrders();
 
   Future<AdminOrder?> fetchOrder(String orderId);

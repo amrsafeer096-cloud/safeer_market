@@ -15,12 +15,32 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
 
   final SupabaseClient _client;
 
+  /// Active pipeline statuses + last 48h (capped). Never loads the full table.
+  static const _dashboardActiveStatuses = [
+    'pending',
+    'preparing',
+    'ready_for_delivery',
+    'out_for_delivery',
+    'processing',
+    'new',
+  ];
+
+  static const _dashboardRecentHours = 48;
+  static const _dashboardLimit = 100;
+
   @override
   Future<List<AdminOrder>> fetchAllOrders() async {
+    final cutoff = DateTime.now()
+        .toUtc()
+        .subtract(const Duration(hours: _dashboardRecentHours))
+        .toIso8601String();
+    final statusCsv = _dashboardActiveStatuses.join(',');
     final rows = await _client
         .from('orders')
         .select(_orderColumns)
-        .order('created_at', ascending: false);
+        .or('status.in.($statusCsv),created_at.gte.$cutoff')
+        .order('created_at', ascending: false)
+        .limit(_dashboardLimit);
     return rows.map(_toOrder).toList();
   }
 

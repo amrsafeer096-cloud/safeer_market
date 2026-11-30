@@ -108,41 +108,99 @@ final adminProductFilterProvider = StateProvider<int>((ref) => 0);
 /// Live admin/taker orders: HTTP `.select()` first, Realtime in the background.
 /// WebSocket / token failures never become a dead error screen — the last
 /// loaded list stays visible while we refetch and resubscribe.
+///
+/// Never loads the full `orders` table — only active pipeline statuses plus
+/// recent rows (default 48h), capped by [LiveOrdersNotifier.pageLimit].
 final liveOrdersProvider = AsyncNotifierProvider.autoDispose<LiveOrdersNotifier,
     List<Map<String, dynamic>>>(LiveOrdersNotifier.new);
+
+/// Statuses that stay on «حالة الطلب» even when older than the recent window.
+const _liveOrderActiveStatuses = [
+  'pending',
+  'preparing',
+  'ready_for_delivery',
+  'out_for_delivery',
+  // Legacy spellings still present on some historical rows.
+  'processing',
+  'new',
+];
 
 class LiveOrdersNotifier
     extends AutoDisposeAsyncNotifier<List<Map<String, dynamic>>> {
   LiveQuery<List<Map<String, dynamic>>>? _live;
 
+  /// Lookback for delivered / cancelled (and other terminal) rows.
+  var _recentHours = 48;
+
+  /// Safety cap so a huge active backlog cannot freeze the dashboard.
+  var _limit = 100;
+
+  var _hitLimit = false;
+
+  /// True when the last fetch filled the page and lookback can still grow.
+  bool get canLoadMore => _hitLimit && _recentHours < 24 * 30;
+
+  int get pageLimit => _limit;
+
+  int get recentHours => _recentHours;
+
+  Future<List<Map<String, dynamic>>> _fetchScoped(SupabaseClient client) async {
+    final cutoff = DateTime.now()
+        .toUtc()
+        .subtract(Duration(hours: _recentHours))
+        .toIso8601String();
+    final statusCsv = _liveOrderActiveStatuses.join(',');
+    final rows = await client
+        .from('orders')
+        .select()
+        .or('status.in.($statusCsv),created_at.gte.$cutoff')
+        .order('created_at', ascending: false)
+        .limit(_limit);
+    final list = List<Map<String, dynamic>>.from(rows);
+    _hitLimit = list.length >= _limit;
+    return list;
+  }
+
   @override
   Future<List<Map<String, dynamic>>> build() async {
     final client = Supabase.instance.client;
 
-    Future<List<Map<String, dynamic>>> fetch() async {
-      final rows = await client
-          .from('orders')
-          .select()
-          .order('created_at', ascending: false);
-      return List<Map<String, dynamic>>.from(rows);
-    }
-
     final live = LiveQuery<List<Map<String, dynamic>>>(
-      fetch: fetch,
+      fetch: () => _fetchScoped(client),
       onReconnect: () => ensureRealtimeAuth(client),
       disconnectedPollInterval: const Duration(seconds: 20),
       subscribe: (onData, onError) {
-        final subscription = client
-            .from('orders')
-            .stream(primaryKey: ['id'])
-            .order('created_at', ascending: false)
-            .listen(
-              onData,
-              onError: onError,
-              onDone: () => onError(StateError('orders Realtime closed')),
-              cancelOnError: false,
-            );
-        return subscription.cancel;
+        // Channel ticks only — never use `.stream()` (it dumps the whole table).
+        late final RealtimeChannel channel;
+        Future<void> push() async {
+          try {
+            onData(await _fetchScoped(client));
+          } catch (error) {
+            onError(error);
+          }
+        }
+
+        channel = client
+            .channel(
+                'admin-live-orders-${DateTime.now().microsecondsSinceEpoch}')
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'orders',
+              callback: (_) => unawaited(push()),
+            )
+            .subscribe((status, [error]) {
+              if (status == RealtimeSubscribeStatus.subscribed) {
+                unawaited(push());
+              } else if (status == RealtimeSubscribeStatus.channelError ||
+                  status == RealtimeSubscribeStatus.timedOut) {
+                onError(RealtimeSubscribeException(status, error));
+              }
+            });
+
+        return () {
+          unawaited(client.removeChannel(channel));
+        };
       },
     );
     _live = live;
@@ -161,6 +219,14 @@ class LiveOrdersNotifier
   }
 
   Future<void> refresh() => _live?.refresh() ?? Future.value();
+
+  /// Widen the recent window and raise the page size, then refetch.
+  Future<void> loadMore() async {
+    if (!canLoadMore) return;
+    _recentHours = (_recentHours * 2).clamp(48, 24 * 30);
+    _limit = (_limit + 100).clamp(100, 500);
+    await refresh();
+  }
 }
 
 /// Test / preview override: a fixed orders list with no Realtime socket.
@@ -1216,8 +1282,27 @@ class _OrdersList extends ConsumerWidget {
                               color: palette.muted)))
                   : ListView.builder(
                       padding: const EdgeInsets.all(12),
-                      itemCount: visibleOrders.length,
+                      itemCount: visibleOrders.length +
+                          (ref
+                                  .read(liveOrdersProvider.notifier)
+                                  .canLoadMore
+                              ? 1
+                              : 0),
                       itemBuilder: (context, index) {
+                        if (index >= visibleOrders.length) {
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Center(
+                              child: TextButton.icon(
+                                onPressed: () => ref
+                                    .read(liveOrdersProvider.notifier)
+                                    .loadMore(),
+                                icon: const Icon(Icons.expand_more, size: 18),
+                                label: const Text('تحميل المزيد'),
+                              ),
+                            ),
+                          );
+                        }
                         final order = visibleOrders[index];
                         return _OrderCard(
                           order: order,
