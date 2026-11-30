@@ -1461,7 +1461,7 @@ class _OrderCard extends ConsumerWidget {
   }
 }
 // ==========================================
-// 5. عرض تفاصيل الطلب (بطاقة عريضة + لوحتان)
+// 5. عرض تفاصيل الطلب (بطاقة مضغوطة بالوسط + إجراءات لأعلى)
 // ==========================================
 class _OrderDetailsView extends ConsumerWidget {
   final List<Map<String, dynamic>> orders;
@@ -1496,19 +1496,12 @@ class _OrderDetailsView extends ConsumerWidget {
         order['prep_completed_at'] == null &&
         userRole != UserRole.driver;
 
-    // أعلى: بطاقة التفاصيل العريضة.
-    final infoCard = OrderInfoCard(
-      order: order,
-      customerName: customer.name,
-      customerPhone: customer.phone,
-    );
-
     final orderId = '${order['id']}';
     final isPhoneOrder = order['order_source'] == 'phone';
     final customerUserId = order['user_id']?.toString();
     final customerPhone = customer.phone;
 
-    // أسفل (وسط): المنتجات المطلوبة للتجهيز.
+    // وسط: المنتجات المطلوبة للتجهيز.
     final productsPanel = OrderPanel(
       key: const Key('order-products-panel'),
       title: 'المنتجات المطلوبة للتجهيز',
@@ -1547,7 +1540,7 @@ class _OrderDetailsView extends ConsumerWidget {
       }),
     );
 
-    // أسفل (يسار): الإجراءات المتاحة.
+    // يسار: الإجراءات المتاحة — يُرفع للأعلى بمحاذاة عمود الوسط.
     final actionsPanel = OrderPanel(
       key: const Key('order-actions-panel'),
       title: l10n.adminAvailableActions,
@@ -1557,34 +1550,47 @@ class _OrderDetailsView extends ConsumerWidget {
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          infoCard,
-          CustomerOrderRatingCard(orderId: orderId),
-          const SizedBox(height: 16),
-          LayoutBuilder(builder: (context, constraints) {
-            if (constraints.maxWidth >= 640) {
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(flex: 3, child: productsPanel),
-                  const SizedBox(width: 16),
-                  Expanded(flex: 2, child: actionsPanel),
-                ],
-              );
-            }
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                productsPanel,
-                const SizedBox(height: 16),
-                actionsPanel,
-              ],
-            );
-          }),
-        ],
-      ),
+      child: LayoutBuilder(builder: (context, constraints) {
+        final sideBySide = constraints.maxWidth >= 640;
+        final infoCard = OrderInfoCard(
+          order: order,
+          customerName: customer.name,
+          customerPhone: customer.phone,
+          // Dense card lives only in the middle column on desktop.
+          compact: sideBySide,
+        );
+        final middleColumn = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            infoCard,
+            CustomerOrderRatingCard(orderId: orderId),
+            const SizedBox(height: 12),
+            productsPanel,
+          ],
+        );
+
+        if (sideBySide) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(flex: 3, child: middleColumn),
+              const SizedBox(width: 16),
+              Expanded(flex: 2, child: actionsPanel),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            infoCard,
+            CustomerOrderRatingCard(orderId: orderId),
+            const SizedBox(height: 16),
+            productsPanel,
+            const SizedBox(height: 16),
+            actionsPanel,
+          ],
+        );
+      }),
     );
   }
 
@@ -1630,6 +1636,19 @@ class _OrderDetailsView extends ConsumerWidget {
     final canForceFinishPrep = isStaffAdmin;
     final canAssignDriver = isStaffAdmin ||
         ref.watch(adminCanProvider(AdminPermission.assignDriver));
+    // Admin / order taker may cancel until delivered (or already cancelled).
+    final canCancelOrder = !blockedStaffRole &&
+        status != OrderStatus.delivered.value &&
+        status != OrderStatus.cancelled.value &&
+        (isStaffAdmin ||
+            isStaffTaker ||
+            ref.watch(isRealAdminProvider) ||
+            ref.watch(adminCanProvider(AdminPermission.cancelOrder)));
+    // Admin / supervisor: reassign while a preparer owns a live preparing order.
+    final canReassignPreparer = hasPreparer &&
+        status == OrderStatus.preparing.value &&
+        !prepDone &&
+        (isStaffAdmin || ref.watch(isRealAdminProvider));
     final beingEdited = order['is_being_edited'] == true;
     final deliveryFee = switch (order['delivery_fee']) {
       final num n => n.toDouble(),
@@ -1730,7 +1749,7 @@ class _OrderDetailsView extends ConsumerWidget {
         if (status == OrderStatus.pending.value &&
             !isDriver &&
             !isStaffDriver &&
-            canStartPrep)
+            canStartPrep) ...[
           _ActionCard(
             key: const Key('action-start-prep'),
             title: l10n.startPreparing,
@@ -1739,10 +1758,50 @@ class _OrderDetailsView extends ConsumerWidget {
             color: Colors.orange,
             onTap: () => _onStartPreparing(context, ref, orderId),
           ),
+          gap(),
+        ],
+        if (canCancelOrder) ...[
+          OutlinedButton.icon(
+            key: const Key('action-cancel-order'),
+            onPressed: () => _onCancelOrder(context, ref, order),
+            icon: const Icon(Icons.cancel_outlined),
+            label: Text(l10n.cancelOrder),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.red.shade700,
+              side: BorderSide(color: Colors.red.shade400, width: 1.4),
+              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+              textStyle:
+                  const TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+            ),
+          ),
+          gap(),
+        ],
         if (status == OrderStatus.preparing.value) ...[
           Text(l10n.adminPreparerName('${order['preparer_name']}'),
               style: const TextStyle(
                   fontWeight: FontWeight.bold, color: Colors.orange)),
+          if (canReassignPreparer) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              key: const Key('action-reassign-preparer'),
+              onPressed: () => _showReassignPreparerDialog(
+                context,
+                ref,
+                orderId,
+                currentPreparer: preparerName!,
+              ),
+              icon: const Icon(Icons.swap_horiz_rounded, size: 20),
+              label: const Text('تغيير المحضر'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.orange.shade800,
+                side: BorderSide(color: Colors.orange.shade300),
+                padding:
+                    const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                textStyle:
+                    const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+              ),
+            ),
+          ],
           gap(),
           if (prepDone)
             const _StatusBanner(
@@ -2022,6 +2081,211 @@ class _OrderDetailsView extends ConsumerWidget {
         previousStatus: previous,
       );
       if (context.mounted) navigateToOrder(context, ref, order);
+    } on PostgrestException catch (error) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(error.message),
+        backgroundColor: AppColors.secondary,
+      ));
+    }
+  }
+
+  Future<void> _onCancelOrder(
+    BuildContext context,
+    WidgetRef ref,
+    Map<String, dynamic> order,
+  ) async {
+    final l10n = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
+    final reasonController = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('admin-cancel-order-dialog'),
+        title: Text(
+          l10n.cancelOrderConfirmTitle,
+          style: const TextStyle(fontWeight: FontWeight.w900),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'سيتم إلغاء الطلب وتحرير المحضر إن وُجد. يمكنك كتابة سبب اختياري:',
+              style: TextStyle(color: context.palette.muted, height: 1.4),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('admin-cancel-reason'),
+              controller: reasonController,
+              maxLength: 200,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'سبب الإلغاء (اختياري)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            key: const Key('admin-cancel-order-dismiss'),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(l10n.cancelOrderDismiss),
+          ),
+          FilledButton(
+            key: const Key('admin-cancel-order-confirm'),
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(l10n.cancelOrderConfirm),
+          ),
+        ],
+      ),
+    );
+    final reason = reasonController.text.trim();
+    reasonController.dispose();
+    if (confirmed != true) return;
+
+    final orderId = '${order['id']}';
+    final previous = (order['status'] ?? 'pending').toString();
+    try {
+      // Clear preparer_name so the previous preparer is free immediately.
+      final patch = <String, dynamic>{
+        'status': OrderStatus.cancelled.value,
+        'preparer_name': null,
+      };
+      if (reason.isNotEmpty) {
+        patch['cancellation_reason'] = reason;
+      }
+      await Supabase.instance.client
+          .from('orders')
+          .update(patch)
+          .eq('id', orderId);
+      dispatchOrderPush(
+        Supabase.instance.client,
+        orderId: orderId,
+        trigger: 'status',
+        previousStatus: previous,
+      );
+      messenger.showSnackBar(const SnackBar(
+        backgroundColor: AppColors.success,
+        content: Text('تم إلغاء الطلب'),
+      ));
+    } on PostgrestException catch (error) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(error.message),
+        backgroundColor: AppColors.secondary,
+      ));
+    }
+  }
+
+  void _showReassignPreparerDialog(
+    BuildContext context,
+    WidgetRef ref,
+    String orderId, {
+    required String currentPreparer,
+  }) {
+    final preparersFuture = () async {
+      try {
+        final rows = await Supabase.instance.client
+            .from('staff')
+            .select('name, is_active, fujitsu_picker_no')
+            .eq('role', 'preparer')
+            .order('name');
+        return List<Map<String, dynamic>>.from(rows as List);
+      } on PostgrestException {
+        final rows = await Supabase.instance.client
+            .from('staff')
+            .select('name, is_active')
+            .eq('role', 'preparer')
+            .order('name');
+        return List<Map<String, dynamic>>.from(rows as List);
+      }
+    }();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('reassign-preparer-dialog'),
+        title: const Text(
+          'تغيير المحضر',
+          style: TextStyle(fontWeight: FontWeight.w900),
+        ),
+        content: SizedBox(
+          width: 360,
+          child: FutureBuilder<List<Map<String, dynamic>>>(
+            future: preparersFuture,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return const SizedBox(
+                  height: 100,
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              final preparers = [
+                for (final p
+                    in snapshot.data ?? const <Map<String, dynamic>>[])
+                  if (p['is_active'] != false) p,
+              ];
+              if (preparers.isEmpty) {
+                return Text(AppLocalizations.of(context)!.adminNoPreparers);
+              }
+              return ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final p in preparers)
+                    ListTile(
+                      key: Key('reassign-preparer-${p['name']}'),
+                      selected: '${p['name']}' == currentPreparer,
+                      title: Text(
+                        '${p['name']}',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      subtitle: p['fujitsu_picker_no'] != null
+                          ? Text('Fujitsu #${p['fujitsu_picker_no']}')
+                          : null,
+                      trailing: '${p['name']}' == currentPreparer
+                          ? const Icon(Icons.check_circle, color: Colors.orange)
+                          : const Icon(Icons.touch_app, color: Colors.orange),
+                      onTap: '${p['name']}' == currentPreparer
+                          ? null
+                          : () async {
+                              Navigator.pop(ctx);
+                              await _reassignPreparer(
+                                context,
+                                orderId: orderId,
+                                newPreparerName: '${p['name']}',
+                              );
+                            },
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(AppLocalizations.of(context)!.cancel),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _reassignPreparer(
+    BuildContext context, {
+    required String orderId,
+    required String newPreparerName,
+  }) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await Supabase.instance.client.from('orders').update({
+        'preparer_name': newPreparerName,
+      }).eq('id', orderId);
+      // Status stays «preparing» — Fujitsu sync picks up the picker change.
+      messenger.showSnackBar(SnackBar(
+        backgroundColor: AppColors.success,
+        content: Text('تم تغيير المحضر إلى $newPreparerName'),
+      ));
     } on PostgrestException catch (error) {
       messenger.showSnackBar(SnackBar(
         content: Text(error.message),
