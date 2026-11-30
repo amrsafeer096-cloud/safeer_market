@@ -3,8 +3,9 @@ import 'dart:typed_data';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/l10n/l10n.dart';
-import '../../../auth/domain/egyptian_phone.dart';
+import '../../../auth/domain/customer_phone.dart';
 import '../../../cart/domain/entities/cart_item.dart';
+import '../../domain/delivery_phone.dart';
 import '../../domain/payment_method.dart';
 import '../../domain/repositories/checkout_repository.dart';
 
@@ -24,8 +25,8 @@ class SupabaseCheckoutRepository implements CheckoutRepository {
           .select('phone')
           .eq('id', userId)
           .maybeSingle();
-      final fromProfile = EgyptianPhone.normalize('${profile?['phone'] ?? ''}');
-      if (EgyptianPhone.isValid(fromProfile)) return fromProfile;
+      final fromProfile = '${profile?['phone'] ?? ''}'.trim();
+      if (DeliveryPhone.isValidStored(fromProfile)) return fromProfile;
 
       final lastOrder = await _client
           .from('orders')
@@ -35,9 +36,8 @@ class SupabaseCheckoutRepository implements CheckoutRepository {
           .order('created_at', ascending: false)
           .limit(1)
           .maybeSingle();
-      final fromOrder =
-          EgyptianPhone.normalize('${lastOrder?['customer_phone'] ?? ''}');
-      if (EgyptianPhone.isValid(fromOrder)) return fromOrder;
+      final fromOrder = '${lastOrder?['customer_phone'] ?? ''}'.trim();
+      if (DeliveryPhone.isValidStored(fromOrder)) return fromOrder;
     } catch (_) {
       // Prefill is best-effort; checkout still requires a typed number.
     }
@@ -64,9 +64,14 @@ class SupabaseCheckoutRepository implements CheckoutRepository {
       throw CheckoutFailure(L10n.current.cartEmpty);
     }
 
-    final phone = EgyptianPhone.normalize(customerPhone);
-    if (!EgyptianPhone.isValid(phone)) {
-      throw CheckoutFailure(L10n.current.authEnterValidEgyptianPhone);
+    final phone = customerPhone.trim();
+    if (!DeliveryPhone.isValidStored(phone)) {
+      final isEgypt = CustomerPhone.parse(phone).country.dialCode == '20';
+      throw CheckoutFailure(
+        isEgypt
+            ? L10n.current.authEnterValidEgyptianPhone
+            : 'أدخل رقم موبايل صحيح',
+      );
     }
 
     final itemsTotal = items.fold<double>(0, (sum, item) => sum + item.total);

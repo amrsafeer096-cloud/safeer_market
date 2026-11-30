@@ -940,6 +940,7 @@
   "phoneOrderSearchFailed": "Search failed: {error}",
   "phoneOrderNotAllowed": "This account isn't allowed to take phone orders",
   "phoneOrderBadge": "Phone",
+  "appOrderBadge": "App",
   "phoneOrderSetupMissing": "The database function {function} is missing. Run supabase/migrations/20261111010000_phone_orders.sql in the Supabase SQL Editor.",
   "adminToggleMenu": "Show/hide menu",
   "adminResizeColumn": "Drag to resize the column",

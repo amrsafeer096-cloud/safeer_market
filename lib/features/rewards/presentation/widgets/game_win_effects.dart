@@ -56,8 +56,8 @@ abstract final class GameWinEffects {
   /// Throttled (~120 ms) scratch sound while dragging a finger.
   static void playScratchTick() => AppSoundService.instance.playScratchTick();
 
-  /// Tile slide in the puzzle.
-  static void playPop() => AppSoundService.instance.playCartPop();
+  /// Tile slide in the puzzle (short SFX — not the removed customer cart pop).
+  static void playPop() => AppSoundService.instance.playBeep();
 
   static void playCoinCollect() => AppSoundService.instance.playCoinCollect();
 

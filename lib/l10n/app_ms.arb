@@ -919,6 +919,7 @@
   "phoneOrderSearchFailed": "Carian gagal: {error}",
   "phoneOrderNotAllowed": "Akaun ini tidak dibenarkan mengambil pesanan telefon",
   "phoneOrderBadge": "Telefon",
+  "appOrderBadge": "Aplikasi",
   "phoneOrderSetupMissing": "Fungsi pangkalan data {function} tiada. Jalankan supabase/migrations/20261111010000_phone_orders.sql dalam Supabase SQL Editor.",
   "adminToggleMenu": "Tunjuk/sembunyi menu",
   "adminResizeColumn": "Seret untuk mengubah saiz lajur",

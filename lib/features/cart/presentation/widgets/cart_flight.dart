@@ -6,15 +6,13 @@ import 'package:add_to_cart_animation/add_to_cart_animation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../../core/audio/app_sound_service.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../home/presentation/widgets/app_list_item.dart';
 import '../../../home/presentation/widgets/product_image.dart';
 
-/// Subtle double light tap plus a bubbly pop used when a product flies into
-/// the cart.
+/// Subtle double light tap when a product flies into the cart.
+/// Audio is intentionally omitted — vibration / haptic only.
 void premiumCartAddHaptic() {
-  AppSoundService.instance.playCartPop();
   HapticFeedback.lightImpact();
   Future<void>.delayed(const Duration(milliseconds: 120), () {
     HapticFeedback.lightImpact();

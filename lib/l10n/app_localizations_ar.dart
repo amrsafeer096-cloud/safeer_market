@@ -2986,6 +2986,9 @@ class AppLocalizationsAr extends AppLocalizations {
   String get phoneOrderBadge => 'تليفون';
 
   @override
+  String get appOrderBadge => 'التطبيق';
+
+  @override
   String phoneOrderSetupMissing(String function) {
     return 'الدالة $function غير موجودة في قاعدة البيانات. شغّل ملف supabase/migrations/20261111010000_phone_orders.sql من Supabase SQL Editor.';
   }

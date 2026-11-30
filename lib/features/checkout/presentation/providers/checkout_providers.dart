@@ -8,13 +8,14 @@ import '../../../../core/network/supabase_providers.dart';
 import '../../../../core/notifications/order_push_dispatcher.dart';
 import '../../../addresses/domain/entities/address.dart';
 import '../../../addresses/presentation/providers/addresses_providers.dart';
-import '../../../auth/domain/egyptian_phone.dart';
+import '../../../auth/domain/customer_phone.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../cart/presentation/providers/cart_providers.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
 import '../../../subscriptions/presentation/providers/subscription_providers.dart';
 import '../../data/repositories/supabase_checkout_repository.dart';
 import '../../domain/checkout_pricing.dart';
+import '../../domain/delivery_phone.dart';
 import '../../domain/delivery_pricing.dart';
 import '../../domain/payment_method.dart';
 import '../../domain/repositories/checkout_repository.dart';
@@ -131,10 +132,16 @@ class CheckoutController extends AutoDisposeAsyncNotifier<void> {
       return null;
     }
 
-    final phone = EgyptianPhone.normalize(customerPhone);
-    if (!EgyptianPhone.isValid(phone)) {
+    final phone = customerPhone.trim();
+    if (!DeliveryPhone.isValidStored(phone)) {
+      final isEgypt =
+          CustomerPhone.parse(phone).country.dialCode == '20' || phone.isEmpty;
       state = AsyncError(
-        CheckoutFailure(l10n.authEnterValidEgyptianPhone),
+        CheckoutFailure(
+          isEgypt
+              ? l10n.authEnterValidEgyptianPhone
+              : 'أدخل رقم موبايل صحيح',
+        ),
         StackTrace.current,
       );
       return null;

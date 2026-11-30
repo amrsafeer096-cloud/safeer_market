@@ -2927,6 +2927,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get phoneOrderBadge => '电话';
 
   @override
+  String get appOrderBadge => '应用';
+
+  @override
   String phoneOrderSetupMissing(String function) {
     return '数据库函数 $function 不存在。请在 Supabase SQL Editor 中运行 supabase/migrations/20261111010000_phone_orders.sql。';
   }

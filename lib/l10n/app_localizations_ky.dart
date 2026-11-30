@@ -3065,6 +3065,9 @@ class AppLocalizationsKy extends AppLocalizations {
   String get phoneOrderBadge => 'Телефон';
 
   @override
+  String get appOrderBadge => 'Колдонмо';
+
+  @override
   String phoneOrderSetupMissing(String function) {
     return '$function функциясы маалымат базасында жок. Supabase SQL Editor аркылуу supabase/migrations/20261111010000_phone_orders.sql файлын иштетиңиз.';
   }

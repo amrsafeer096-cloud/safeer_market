@@ -1,13 +1,13 @@
 import 'dart:async';
 
 import 'package:add_to_cart_animation/add_to_cart_animation.dart';
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../../../../core/audio/app_sound_service.dart';
 import '../../../../core/routing/app_routes.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
@@ -63,7 +63,6 @@ class SearchScreen extends ConsumerStatefulWidget {
 
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   final _controller = TextEditingController();
-  final _beepPlayer = AudioPlayer()..setReleaseMode(ReleaseMode.stop);
   Timer? _debounce;
   String _query = '';
   bool _isBarcode = false;
@@ -83,7 +82,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   void dispose() {
     _debounce?.cancel();
     _controller.dispose();
-    _beepPlayer.dispose();
     super.dispose();
   }
 
@@ -144,9 +142,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   void _playScanFeedback() {
     SystemSound.play(SystemSoundType.click);
     HapticFeedback.vibrate();
-    _beepPlayer
-        .play(AssetSource('sounds/beep.mp3'), mode: PlayerMode.lowLatency)
-        .catchError((Object _) {});
+    AppSoundService.instance.playBeep();
   }
 
   List<Product> _localMatches() {

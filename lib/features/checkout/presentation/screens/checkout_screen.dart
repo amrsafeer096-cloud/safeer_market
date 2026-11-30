@@ -8,7 +8,6 @@ import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../../../core/audio/app_sound_service.dart';
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/routing/app_routes.dart';
 import '../../../../core/theme/app_colors.dart';
@@ -20,7 +19,8 @@ import '../../../addresses/presentation/screens/add_address_screen.dart';
 import '../../../addresses/presentation/widgets/address_card.dart';
 import '../../../addresses/presentation/widgets/address_picker_sheet.dart';
 import '../../../addresses/presentation/widgets/pin_address_on_map.dart';
-import '../../../auth/domain/egyptian_phone.dart';
+import '../../../auth/domain/customer_phone.dart';
+import '../../domain/delivery_phone.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../cart/presentation/providers/cart_providers.dart';
 import '../../../home/presentation/providers/home_providers.dart';
@@ -42,8 +42,9 @@ class CheckoutScreen extends ConsumerStatefulWidget {
 }
 
 class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
-  /// Owned here so confirm always reads the same instance the TextField uses.
+  /// National digits only — country dial code lives in [_phoneCountry].
   late final TextEditingController _phoneController;
+  PhoneCountry _phoneCountry = CustomerPhone.egypt;
 
   @override
   void initState() {
@@ -100,7 +101,12 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                   _Section(
                     icon: Icons.phone_iphone_rounded,
                     title: 'رقم الموبايل للتوصيل *',
-                    child: _DeliveryPhoneSection(controller: _phoneController),
+                    child: _DeliveryPhoneSection(
+                      controller: _phoneController,
+                      country: _phoneCountry,
+                      onCountryChanged: (c) =>
+                          setState(() => _phoneCountry = c),
+                    ),
                   ),
                   const SizedBox(height: 16),
                   _Section(
@@ -160,25 +166,40 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
         return;
     }
 
-    // Always read the TextField controller — never the autoDispose provider.
-    final phone = EgyptianPhone.normalize(_phoneController.text);
-    if (!EgyptianPhone.pattern.hasMatch(phone)) {
+    // National digits in the field + selected dial code → storage format.
+    final national = _phoneController.text.trim();
+    if (national.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(
+          backgroundColor: AppColors.secondary,
+          content: Text('أدخل رقم الموبايل للتوصيل'),
+        ),
+      );
+      return;
+    }
+    if (!DeliveryPhone.isValid(
+        country: _phoneCountry, nationalRaw: national)) {
       messenger.showSnackBar(
         SnackBar(
           backgroundColor: AppColors.secondary,
           content: Text(
-            phone.isEmpty
-                ? 'أدخل رقم الموبايل للتوصيل'
-                : l10n.authEnterValidEgyptianPhone,
+            _phoneCountry.dialCode == '20'
+                ? l10n.authEnterValidEgyptianPhone
+                : 'أدخل رقم موبايل صحيح لهذا الدولة',
           ),
         ),
       );
       return;
     }
+    final phone = DeliveryPhone.toStorage(_phoneCountry, national);
+    final parsed = CustomerPhone.parse(phone);
     _phoneController.value = TextEditingValue(
-      text: phone,
-      selection: TextSelection.collapsed(offset: phone.length),
+      text: parsed.national,
+      selection: TextSelection.collapsed(offset: parsed.national.length),
     );
+    if (parsed.country.dialCode != _phoneCountry.dialCode) {
+      setState(() => _phoneCountry = parsed.country);
+    }
 
     final paymentMethod = ref.read(selectedPaymentMethodProvider);
     final total = ref.read(checkoutTotalProvider);
@@ -255,7 +276,8 @@ void _showPlaced(
   String orderId,
 ) {
   final shortId = orderId.length > 8 ? orderId.substring(0, 8) : orderId;
-  AppSoundService.instance.playOrderSuccess();
+  // Customer order confirm: haptic only (no order_success SFX).
+  HapticFeedback.mediumImpact();
   messenger.showSnackBar(
     SnackBar(
       backgroundColor: AppColors.success,
@@ -337,9 +359,15 @@ class _ManageAddressesButton extends ConsumerWidget {
 }
 
 class _DeliveryPhoneSection extends ConsumerStatefulWidget {
-  const _DeliveryPhoneSection({required this.controller});
+  const _DeliveryPhoneSection({
+    required this.controller,
+    required this.country,
+    required this.onCountryChanged,
+  });
 
   final TextEditingController controller;
+  final PhoneCountry country;
+  final ValueChanged<PhoneCountry> onCountryChanged;
 
   @override
   ConsumerState<_DeliveryPhoneSection> createState() =>
@@ -351,17 +379,51 @@ class _DeliveryPhoneSectionState extends ConsumerState<_DeliveryPhoneSection> {
 
   void _applySuggestion(String? suggested) {
     if (_seeded || suggested == null) return;
-    final normalized = EgyptianPhone.normalize(suggested);
-    if (!EgyptianPhone.pattern.hasMatch(normalized)) return;
     if (widget.controller.text.trim().isNotEmpty) {
       _seeded = true;
       return;
     }
+    final parsed = CustomerPhone.parse(suggested);
+    if (!DeliveryPhone.isValid(
+        country: parsed.country, nationalRaw: parsed.national)) {
+      return;
+    }
     _seeded = true;
+    widget.onCountryChanged(parsed.country);
     widget.controller.value = TextEditingValue(
-      text: normalized,
-      selection: TextSelection.collapsed(offset: normalized.length),
+      text: parsed.national,
+      selection: TextSelection.collapsed(offset: parsed.national.length),
     );
+    setState(() {});
+  }
+
+  Future<void> _pickCountry() async {
+    final selected = await showModalBottomSheet<PhoneCountry>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => _CheckoutCountryPickerSheet(current: widget.country),
+    );
+    if (selected == null || !mounted) return;
+    widget.onCountryChanged(selected);
+    setState(() {});
+  }
+
+  void _onChanged(String raw) {
+    final detected = CustomerPhone.detectWhileTyping(
+      current: widget.country,
+      input: raw,
+    );
+    if (detected.country.dialCode != widget.country.dialCode ||
+        detected.country.iso2 != widget.country.iso2) {
+      widget.onCountryChanged(detected.country);
+    }
+    if (detected.national != raw) {
+      widget.controller.value = TextEditingValue(
+        text: detected.national,
+        selection:
+            TextSelection.collapsed(offset: detected.national.length),
+      );
+    }
     setState(() {});
   }
 
@@ -374,41 +436,90 @@ class _DeliveryPhoneSectionState extends ConsumerState<_DeliveryPhoneSection> {
     });
     ref.watch(checkoutPhoneBootstrapProvider).whenData(_applySuggestion);
 
-    final current = EgyptianPhone.normalize(widget.controller.text);
-    final valid = EgyptianPhone.pattern.hasMatch(current);
+    final national = widget.controller.text.trim();
+    final valid = national.isEmpty
+        ? false
+        : DeliveryPhone.isValid(
+            country: widget.country, nationalRaw: national);
+    final isEgypt = widget.country.dialCode == '20';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          key: const Key('checkout-delivery-phone'),
-          controller: widget.controller,
-          keyboardType: TextInputType.phone,
-          textDirection: TextDirection.ltr,
-          textAlign: TextAlign.end,
-          autofillHints: const [AutofillHints.telephoneNumber],
-          inputFormatters: [
-            FilteringTextInputFormatter.allow(
-              RegExp(r'[0-9٠-٩۰-۹+\s\-]'),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            InkWell(
+              key: const Key('checkout-phone-country'),
+              onTap: _pickCountry,
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                height: 56,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  border: Border.all(color: palette.border),
+                  borderRadius: BorderRadius.circular(10),
+                  color: palette.surface,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(widget.country.flag,
+                        style: const TextStyle(fontSize: 18)),
+                    const SizedBox(width: 4),
+                    Text(
+                      widget.country.dialLabel,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                      ),
+                      textDirection: TextDirection.ltr,
+                    ),
+                    Icon(Icons.arrow_drop_down_rounded,
+                        color: palette.muted),
+                  ],
+                ),
+              ),
             ),
-            LengthLimitingTextInputFormatter(14),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                key: const Key('checkout-delivery-phone'),
+                controller: widget.controller,
+                keyboardType: TextInputType.phone,
+                textDirection: TextDirection.ltr,
+                textAlign: TextAlign.start,
+                autofillHints: const [AutofillHints.telephoneNumber],
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(
+                    RegExp(r'[0-9٠-٩۰-۹+\s\-]'),
+                  ),
+                  LengthLimitingTextInputFormatter(18),
+                ],
+                decoration: InputDecoration(
+                  labelText: 'رقم الموبايل للتوصيل *',
+                  hintText: isEgypt ? '01xxxxxxxxx' : '5xxxxxxxx',
+                  hintTextDirection: TextDirection.ltr,
+                  errorText: national.isEmpty
+                      ? null
+                      : (valid
+                          ? null
+                          : (isEgypt
+                              ? l10n.authEnterValidEgyptianPhone
+                              : 'رقم موبايل غير صالح')),
+                ),
+                onChanged: _onChanged,
+              ),
+            ),
           ],
-          decoration: InputDecoration(
-            labelText: 'رقم الموبايل للتوصيل *',
-            hintText: '01xxxxxxxxx',
-            hintTextDirection: TextDirection.ltr,
-            prefixIcon: const Icon(Icons.phone_iphone_rounded),
-            errorText: widget.controller.text.trim().isEmpty
-                ? null
-                : (valid ? null : l10n.authEnterValidEgyptianPhone),
-          ),
-          onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 8),
         Text(
           valid
               ? 'سيتم التواصل على هذا الرقم عند التوصيل'
-              : 'مطلوب — رقم مصري 11 رقم يبدأ بـ 010 / 011 / 012 / 015',
+              : (isEgypt
+                  ? 'مطلوب — رقم مصري 11 رقم يبدأ بـ 010 / 011 / 012 / 015'
+                  : 'مطلوب — رقم موبايل دولي صالح (${widget.country.dialLabel})'),
           style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w600,
@@ -416,6 +527,104 @@ class _DeliveryPhoneSectionState extends ConsumerState<_DeliveryPhoneSection> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _CheckoutCountryPickerSheet extends StatefulWidget {
+  const _CheckoutCountryPickerSheet({required this.current});
+
+  final PhoneCountry current;
+
+  @override
+  State<_CheckoutCountryPickerSheet> createState() =>
+      _CheckoutCountryPickerSheetState();
+}
+
+class _CheckoutCountryPickerSheetState
+    extends State<_CheckoutCountryPickerSheet> {
+  final _query = TextEditingController();
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.text.trim().toLowerCase();
+    final filtered = CustomerPhone.countries.where((c) {
+      if (q.isEmpty) return true;
+      return c.name.contains(q) ||
+          c.dialCode.contains(q) ||
+          c.dialLabel.contains(q) ||
+          c.iso2.toLowerCase().contains(q);
+    }).toList();
+
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.7,
+        child: Column(
+          children: [
+            const SizedBox(height: 8),
+            Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.black26,
+                borderRadius: BorderRadius.circular(99),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(
+                  'اختر رمز الدولة',
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              child: TextField(
+                controller: _query,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search_rounded),
+                  hintText: 'ابحث بالدولة أو كود الاتصال…',
+                  isDense: true,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            Expanded(
+              child: ListView.builder(
+                itemCount: filtered.length,
+                itemBuilder: (context, i) {
+                  final c = filtered[i];
+                  final selected = c.dialCode == widget.current.dialCode &&
+                      c.iso2 == widget.current.iso2;
+                  return ListTile(
+                    leading:
+                        Text(c.flag, style: const TextStyle(fontSize: 22)),
+                    title: Text(c.name),
+                    subtitle:
+                        Text(c.dialLabel, textDirection: TextDirection.ltr),
+                    trailing: selected
+                        ? const Icon(Icons.check_circle_rounded,
+                            color: Colors.green)
+                        : null,
+                    selected: selected,
+                    onTap: () => Navigator.pop(context, c),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

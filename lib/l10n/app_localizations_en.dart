@@ -3046,6 +3046,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get phoneOrderBadge => 'Phone';
 
   @override
+  String get appOrderBadge => 'App';
+
+  @override
   String phoneOrderSetupMissing(String function) {
     return 'The database function $function is missing. Run supabase/migrations/20261111010000_phone_orders.sql in the Supabase SQL Editor.';
   }

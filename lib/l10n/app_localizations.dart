@@ -5494,6 +5494,12 @@ abstract class AppLocalizations {
   /// **'تليفون'**
   String get phoneOrderBadge;
 
+  /// No description provided for @appOrderBadge.
+  ///
+  /// In ar, this message translates to:
+  /// **'التطبيق'**
+  String get appOrderBadge;
+
   /// No description provided for @phoneOrderSetupMissing.
   ///
   /// In ar, this message translates to:

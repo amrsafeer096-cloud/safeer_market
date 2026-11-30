@@ -919,6 +919,7 @@
   "phoneOrderSearchFailed": "Издөө ишке ашкан жок: {error}",
   "phoneOrderNotAllowed": "Бул аккаунтка телефон буйрутмаларын кабыл алууга уруксат жок",
   "phoneOrderBadge": "Телефон",
+  "appOrderBadge": "Колдонмо",
   "phoneOrderSetupMissing": "{function} функциясы маалымат базасында жок. Supabase SQL Editor аркылуу supabase/migrations/20261111010000_phone_orders.sql файлын иштетиңиз.",
   "adminToggleMenu": "Менюну көрсөтүү/жашыруу",
   "adminResizeColumn": "Мамычанын туурасын өзгөртүү үчүн сүйрөңүз",

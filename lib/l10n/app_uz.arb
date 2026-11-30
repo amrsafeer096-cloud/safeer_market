@@ -919,6 +919,7 @@
   "phoneOrderSearchFailed": "Qidiruv amalga oshmadi: {error}",
   "phoneOrderNotAllowed": "Bu hisobga telefon buyurtmalarini qabul qilishga ruxsat yo‘q",
   "phoneOrderBadge": "Telefon",
+  "appOrderBadge": "Ilova",
   "phoneOrderSetupMissing": "{function} funksiyasi maʼlumotlar bazasida yo‘q. Supabase SQL Editor’da supabase/migrations/20261111010000_phone_orders.sql faylini ishga tushiring.",
   "adminToggleMenu": "Menyuni ko‘rsatish/yashirish",
   "adminResizeColumn": "Ustun kengligini o‘zgartirish uchun torting",

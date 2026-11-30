@@ -3094,6 +3094,9 @@ class AppLocalizationsUz extends AppLocalizations {
   String get phoneOrderBadge => 'Telefon';
 
   @override
+  String get appOrderBadge => 'Ilova';
+
+  @override
   String phoneOrderSetupMissing(String function) {
     return '$function funksiyasi maʼlumotlar bazasida yo‘q. Supabase SQL Editor’da supabase/migrations/20261111010000_phone_orders.sql faylini ishga tushiring.';
   }

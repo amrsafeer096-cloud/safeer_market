@@ -5,9 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:audioplayers/audioplayers.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../../core/audio/app_sound_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/constants/app_currency.dart';
@@ -42,6 +42,7 @@ import '../providers/phone_order_providers.dart';
 import '../widgets/order_alternatives_panel.dart';
 import '../widgets/customer_order_rating_card.dart';
 import '../widgets/order_detail_panels.dart';
+import '../widgets/order_source_badge.dart';
 import '../widgets/order_status_widgets.dart';
 import '../widgets/phone_order_column.dart';
 import '../widgets/prep_receipt_sheet.dart';
@@ -268,14 +269,7 @@ class UnifiedDashboardScreen extends ConsumerStatefulWidget {
 
 class _UnifiedDashboardScreenState
     extends ConsumerState<UnifiedDashboardScreen> {
-  static const _alarmUrl =
-      'https://jugdxfhmjakmzjvfltjv.supabase.co/storage/v1/object/public/product_images/new_order.mp3.ogg';
-
-  final AudioPlayer _audioPlayer = AudioPlayer();
   int _pendingCount = 0;
-
-  /// Native mobile has no autoplay lock. Web/PWA needs a user gesture first.
-  var _audioUnlocked = !kIsWeb;
 
   /// Orders placed on this device via «تلقي الطلبات»; they must not ring
   /// the local alarm (other devices still hear them).
@@ -292,15 +286,8 @@ class _UnifiedDashboardScreenState
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onHardwareEscape);
-    _audioPlayer.dispose();
+    unawaited(AppSoundService.instance.stopLoop());
     super.dispose();
-  }
-
-  /// Unlocks web audio after any user gesture — no banner UI.
-  void _markAudioUnlocked() {
-    if (_audioUnlocked) return;
-    _audioUnlocked = true;
-    if (mounted) setState(() {});
   }
 
   void _showAlarmSnack(String message) {
@@ -315,53 +302,25 @@ class _UnifiedDashboardScreenState
 
   /// Short confirmation chime. Failures never block UI.
   Future<void> _playConfirmationChime() async {
-    try {
-      await _audioPlayer.stop();
-      await _audioPlayer.setReleaseMode(ReleaseMode.stop);
-      await _audioPlayer.setVolume(1);
-      await _audioPlayer.play(UrlSource(_alarmUrl));
-      await Future<void>.delayed(const Duration(milliseconds: 650));
-      if (mounted) await _audioPlayer.stop();
-      return;
-    } catch (error) {
-      debugPrint('admin alarm chime (url) failed: $error');
-    }
-    try {
-      await SystemSound.play(SystemSoundType.click);
-    } catch (error) {
-      debugPrint('admin alarm chime (system) failed: $error');
-    }
+    AppSoundService.instance.unlock();
+    AppSoundService.instance.playNewOrderChime();
   }
 
   Future<void> _startAlarmLoop() async {
-    // Web autoplay: wait for a gesture (any tap / bell) — no unlock banner.
-    if (kIsWeb && !_audioUnlocked) return;
-    try {
-      await _audioPlayer.setReleaseMode(ReleaseMode.loop);
-      await _audioPlayer.setVolume(1);
-      await _audioPlayer.play(UrlSource(_alarmUrl));
-    } catch (error) {
-      debugPrint('admin alarm play failed: $error');
-      try {
-        await SystemSound.play(SystemSoundType.alert);
-      } catch (_) {}
-    }
+    AppSoundService.instance.unlock();
+    await AppSoundService.instance.playNewOrderLoop();
   }
 
   /// Bell tap: always toggles mute + updates UI; audio is best-effort.
   void _onBellPressed() {
     final muted = ref.read(adminOrderAlarmMutedProvider);
-    _markAudioUnlocked();
+    AppSoundService.instance.unlock();
 
     final nextMuted = !muted;
     ref.read(adminOrderAlarmMutedProvider.notifier).state = nextMuted;
 
     if (nextMuted) {
-      unawaited(() async {
-        try {
-          await _audioPlayer.stop();
-        } catch (_) {}
-      }());
+      unawaited(AppSoundService.instance.stopLoop());
       _showAlarmSnack('تم كتم صوت التنبيهات');
     } else {
       // Kick playback inside this user gesture (needed on mobile web).
@@ -454,7 +413,7 @@ class _UnifiedDashboardScreenState
     if (!muted && currentPending > _pendingCount) {
       unawaited(_startAlarmLoop());
     } else if (muted || currentPending == 0) {
-      unawaited(_audioPlayer.stop());
+      unawaited(AppSoundService.instance.stopLoop());
     }
     _pendingCount = currentPending;
   }
@@ -910,7 +869,7 @@ class _UnifiedDashboardScreenState
         body: Listener(
           behavior: HitTestBehavior.translucent,
           onPointerDown: (_) {
-            if (kIsWeb) _markAudioUnlocked();
+            if (kIsWeb) AppSoundService.instance.unlock();
           },
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1346,36 +1305,24 @@ class _OrderCard extends ConsumerWidget {
                             status: '${order['status'] ?? ''}'),
                       ],
                     ),
-                    if (customerName != null ||
-                        order['order_source'] == 'phone') ...[
-                      const SizedBox(height: 4),
-                      Row(children: [
-                        if (order['order_source'] == 'phone')
-                          Container(
-                            margin:
-                                const EdgeInsetsDirectional.only(end: 6),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: Colors.orange.withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(l10n.phoneOrderBadge,
-                                style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                    color: Colors.orange.shade800)),
-                          ),
-                        Expanded(
-                          child: Text(
-                            customerName ?? '',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: palette.muted),
-                          ),
+                    const SizedBox(height: 4),
+                    Row(children: [
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(end: 6),
+                        child: OrderSourceBadge(
+                          isPhoneOrder: order['order_source'] == 'phone',
+                          compact: true,
                         ),
-                      ]),
-                    ],
+                      ),
+                      Expanded(
+                        child: Text(
+                          customerName ?? '',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: palette.muted),
+                        ),
+                      ),
+                    ]),
                     Builder(builder: (_) {
                       final pendingIds = ref
                               .watch(pendingAlternativeOrderIdsProvider)
@@ -2005,8 +1952,7 @@ class _OrderDetailsView extends ConsumerWidget {
         trigger: 'status',
         previousStatus: OrderStatus.pending.value,
       );
-      AudioPlayer().play(UrlSource(
-          'https://jugdxfhmjakmzjvfltjv.supabase.co/storage/v1/object/public/product_images/accept_order.mp3.mp3'));
+      AppSoundService.instance.playAcceptOrder();
     } on PostgrestException catch (error) {
       messenger.showSnackBar(SnackBar(
         content: Text(error.message),
@@ -2367,8 +2313,7 @@ class _OrderDetailsView extends ConsumerWidget {
                               trigger: 'status',
                               previousStatus: OrderStatus.pending.value,
                             );
-                            AudioPlayer().play(UrlSource(
-                                'https://jugdxfhmjakmzjvfltjv.supabase.co/storage/v1/object/public/product_images/accept_order.mp3.mp3'));
+                            AppSoundService.instance.playAcceptOrder();
                           },
                         ))
                     .toList(),

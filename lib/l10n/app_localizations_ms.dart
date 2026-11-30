@@ -3070,6 +3070,9 @@ class AppLocalizationsMs extends AppLocalizations {
   String get phoneOrderBadge => 'Telefon';
 
   @override
+  String get appOrderBadge => 'Aplikasi';
+
+  @override
   String phoneOrderSetupMissing(String function) {
     return 'Fungsi pangkalan data $function tiada. Jalankan supabase/migrations/20261111010000_phone_orders.sql dalam Supabase SQL Editor.';
   }

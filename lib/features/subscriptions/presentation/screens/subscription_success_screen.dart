@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
@@ -33,7 +34,9 @@ class _SubscriptionSuccessScreenState
   @override
   void initState() {
     super.initState();
-    AppSoundService.instance.playOrderSuccess();
+    // No order_success SFX — haptic + win fanfare for the upgrade moment.
+    HapticFeedback.mediumImpact();
+    AppSoundService.instance.playWinFanfare();
   }
 
   /// Reads the new plan from `profiles` before going back, so the rest of

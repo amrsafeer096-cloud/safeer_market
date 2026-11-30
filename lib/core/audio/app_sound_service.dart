@@ -4,66 +4,65 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// The app's sound effects. Each is a file in `assets/sounds/` named
-/// `<baseName>.mp3` or `<baseName>.wav` (registered in pubspec.yaml).
+import 'web_audio_sfx.dart';
+
+/// Bundled SFX in `assets/sounds/` (`<baseName>.mp3` / `.wav` / `.ogg`).
 ///
-/// Drop your own `.mp3` or `.wav` with the same base name into
-/// `assets/sounds/` and it is picked up with no code change; `.mp3` wins
-/// when both exist.
+/// Customer cart / order-confirm sounds are intentionally absent — those
+/// flows use [HapticFeedback] only.
 enum AppSound {
-  /// Short, rapid sounds: a pre-warmed round-robin pool, rate limited.
+  /// Short rapid SFX — native pool + lowLatency; web uses fresh BufferSources.
   wheelTick('wheel_tick', burst: true, minGapMs: 75),
   scratchTick('scratch_tick', burst: true, minGapMs: 130),
-  cartPop('cart_pop', burst: true, minGapMs: 60),
   coinCollect('coin_collect', burst: true, minGapMs: 90),
+  beep('beep', burst: true, minGapMs: 80),
 
-  /// Long celebratory sounds: one dedicated player each, so ticks can never
-  /// steal or cut them.
+  /// Longer one-shots / alerts — media player on native.
   winFanfare('win_fanfare', burst: false, minGapMs: 0),
-  orderSuccess('order_success', burst: false, minGapMs: 0);
+  newOrder('new_order', burst: false, minGapMs: 0),
+  acceptOrder('accept_order', burst: false, minGapMs: 0);
 
   const AppSound(this.baseName, {required this.burst, required this.minGapMs});
 
-  /// File name without extension.
   final String baseName;
-
-  /// Rapid sound (pool) vs. long sound (one dedicated player).
   final bool burst;
-
-  /// Minimum time between two plays, so the audio engine is never flooded.
   final int minGapMs;
 }
 
-/// Plays [AppSound]s on the main media volume channel.
-///
-/// Call [init] once at start-up (before `runApp`). Every `play*` method is
-/// fire-and-forget safe: it never throws and never blocks the caller (so
-/// haptics fired alongside are not delayed by audio).
+/// Reliable cross-platform SFX:
+/// - **Web:** Web Audio API (decode once → fresh `AudioBufferSourceNode`).
+/// - **Mobile:** small `AudioPlayer` pools; always `stop`/`seek(0)` before play.
 class AppSoundService {
   AppSoundService._();
 
   static final AppSoundService instance = AppSoundService._();
 
-  /// Players per burst sound.
-  static const _poolSize = 3;
+  static const _poolSize = 4;
+  static const _minAudioBytes = 256;
 
-  /// Media stream on Android, with **no audio focus request**: asking for
-  /// focus on every rapid game SFX makes Android duck/suppress haptics and
-  /// choke overlapping sounds. iOS: ambient, mixes with other audio.
+  /// Media stream, no focus grab — overlapping game SFX must not duck haptics.
   static final AudioContext audioContext = AudioContext(
     android: const AudioContextAndroid(
       isSpeakerphoneOn: false,
       stayAwake: false,
-      contentType: AndroidContentType.music,
-      usageType: AndroidUsageType.media,
+      contentType: AndroidContentType.sonification,
+      usageType: AndroidUsageType.assistanceSonification,
       audioFocus: AndroidAudioFocus.none,
     ),
     iOS: AudioContextIOS(category: AVAudioSessionCategory.ambient),
   );
 
-  /// Smaller than this can't be a real audio file (a 6-byte placeholder
-  /// `beep.mp3` once sat in this folder), so it is skipped.
-  static const _minAudioBytes = 256;
+  /// Clearer channel for staff order alerts (`new_order` / `accept_order`).
+  static final AudioContext alertAudioContext = AudioContext(
+    android: const AudioContextAndroid(
+      isSpeakerphoneOn: false,
+      stayAwake: false,
+      contentType: AndroidContentType.sonification,
+      usageType: AndroidUsageType.notificationEvent,
+      audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+    ),
+    iOS: AudioContextIOS(category: AVAudioSessionCategory.playback),
+  );
 
   final _assets = <AppSound, String>{};
   final _pools = <AppSound, List<AudioPlayer>>{};
@@ -71,48 +70,78 @@ class AppSoundService {
   final _cursor = <AppSound, int>{};
   final _lastPlayed = <AppSound, int>{};
   final _clock = Stopwatch()..start();
+
+  AudioPlayer? _loopPlayer;
+  AppSound? _loopingSound;
   Future<void>? _initFuture;
 
-  /// Applies [audioContext], resolves every asset (mp3 → wav) and warms up
-  /// the players. Idempotent.
   Future<void> init() => _initFuture ??= _init();
 
   Future<void> _init() async {
-    try {
-      await AudioPlayer.global.setAudioContext(audioContext);
-    } catch (error) {
-      // Unsupported platform (e.g. web) — the default session is fine.
-      debugPrint('AppSoundService: setAudioContext skipped: $error');
-    }
+    // Resolve every bundled asset path first (shared by web + native).
     for (final sound in AppSound.values) {
       try {
         _assets[sound] = await _resolveSoundAsset(sound.baseName);
-        await _createPlayers(sound, PlayerMode.lowLatency);
+      } catch (error) {
+        debugPrint('AppSoundService: resolve ${sound.baseName} failed: $error');
+      }
+    }
+
+    if (kIsWeb) {
+      await _initWeb();
+      return;
+    }
+    await _initNative();
+  }
+
+  Future<void> _initWeb() async {
+    final paths = <String, String>{
+      for (final e in _assets.entries) e.key.baseName: e.value,
+    };
+    await WebAudioSfx.instance.init(paths);
+  }
+
+  Future<void> _initNative() async {
+    try {
+      await AudioPlayer.global.setAudioContext(audioContext);
+    } catch (error) {
+      debugPrint('AppSoundService: setAudioContext skipped: $error');
+    }
+    for (final sound in AppSound.values) {
+      if (!_assets.containsKey(sound)) continue;
+      try {
+        await _createPlayers(sound);
       } catch (error) {
         debugPrint('AppSoundService: warm-up ${sound.baseName} failed: $error');
       }
     }
   }
 
-  /// `AssetSource` path (relative to `assets/`, which audioplayers prepends)
-  /// for [baseName]: `sounds/<baseName>.mp3` if that bundled file is a real
-  /// audio file, else `sounds/<baseName>.wav`.
+  /// Call from the first user gesture (any tap) so web autoplay unlocks.
+  void unlock() {
+    if (kIsWeb) {
+      WebAudioSfx.instance.unlock();
+    }
+  }
+
   Future<String> _resolveSoundAsset(String baseName) async {
-    for (final extension in const ['mp3', 'wav']) {
+    for (final extension in const ['mp3', 'wav', 'ogg']) {
       final path = 'sounds/$baseName.$extension';
       try {
         final data = await rootBundle.load('assets/$path');
         if (data.lengthInBytes >= _minAudioBytes) return path;
-      } catch (_) {
-        // Not bundled — try the next format.
-      }
+      } catch (_) {}
     }
-    return 'sounds/$baseName.wav';
+    return 'sounds/$baseName.mp3';
   }
 
-  Future<void> _createPlayers(AppSound sound, PlayerMode mode) async {
-    // Long sounds always use the media player, with one dedicated instance.
-    final effectiveMode = sound.burst ? mode : PlayerMode.mediaPlayer;
+  bool _isAlert(AppSound sound) =>
+      sound == AppSound.newOrder || sound == AppSound.acceptOrder;
+
+  Future<void> _createPlayers(AppSound sound) async {
+    final alert = _isAlert(sound);
+    final effectiveMode =
+        sound.burst ? PlayerMode.lowLatency : PlayerMode.mediaPlayer;
     final count = sound.burst ? _poolSize : 1;
     final old = _pools.remove(sound);
     if (old != null) {
@@ -126,6 +155,11 @@ class AppSoundService {
       await player.setPlayerMode(effectiveMode);
       await player.setReleaseMode(ReleaseMode.stop);
       await player.setVolume(1.0);
+      if (alert) {
+        try {
+          await player.setAudioContext(alertAudioContext);
+        } catch (_) {}
+      }
       try {
         await player.setSource(AssetSource(_assets[sound]!));
       } catch (error) {
@@ -139,7 +173,6 @@ class AppSoundService {
   }
 
   Future<void> play(AppSound sound) async {
-    // Rate limit first: cheap, and keeps the engine from being flooded.
     final now = _clock.elapsedMilliseconds;
     final last = _lastPlayed[sound];
     if (last != null && now - last < sound.minGapMs) return;
@@ -147,38 +180,126 @@ class AppSoundService {
 
     try {
       await init();
+      if (kIsWeb) {
+        WebAudioSfx.instance.unlock();
+        WebAudioSfx.instance.play(sound.baseName);
+        return;
+      }
       if (!_pools.containsKey(sound)) {
         _assets[sound] ??= await _resolveSoundAsset(sound.baseName);
-        await _createPlayers(sound, PlayerMode.lowLatency);
+        await _createPlayers(sound);
       }
-      await _start(sound);
+      await _startNative(sound);
     } catch (error, stack) {
       debugPrint('AppSoundService: play ${sound.baseName} failed: $error');
-      if (sound.burst && _modes[sound] == PlayerMode.lowLatency) {
-        // Low-latency mode can fail on some formats/devices — fall back to
-        // the regular media player and try once more.
+      if (!kIsWeb &&
+          sound.burst &&
+          _modes[sound] == PlayerMode.lowLatency) {
         try {
-          await _createPlayers(sound, PlayerMode.mediaPlayer);
-          await _start(sound);
+          // Rebuild pool in media mode and retry once.
+          final old = _pools.remove(sound);
+          if (old != null) {
+            for (final p in old) {
+              unawaited(p.dispose());
+            }
+          }
+          final players = <AudioPlayer>[];
+          for (var i = 0; i < _poolSize; i++) {
+            final player = AudioPlayer();
+            await player.setPlayerMode(PlayerMode.mediaPlayer);
+            await player.setReleaseMode(ReleaseMode.stop);
+            await player.setVolume(1.0);
+            try {
+              await player.setSource(AssetSource(_assets[sound]!));
+            } catch (_) {}
+            players.add(player);
+          }
+          _pools[sound] = players;
+          _modes[sound] = PlayerMode.mediaPlayer;
+          _cursor[sound] = 0;
+          await _startNative(sound);
         } catch (retryError) {
-          debugPrint('AppSoundService: fallback ${sound.baseName} failed: '
-              '$retryError\n$stack');
+          debugPrint(
+            'AppSoundService: fallback ${sound.baseName} failed: '
+            '$retryError\n$stack',
+          );
         }
       }
     }
   }
 
-  Future<void> _start(AppSound sound) async {
-    final players = _pools[sound]!;
+  Future<void> _startNative(AppSound sound) async {
+    final players = _pools[sound];
+    if (players == null || players.isEmpty) return;
     final index = (_cursor[sound] ?? 0) % players.length;
     _cursor[sound] = index + 1;
     final player = players[index];
-    if (!sound.burst) {
-      // Dedicated long-sound player: always restart cleanly.
+    final asset = _assets[sound];
+    if (asset == null) return;
+
+    try {
       await player.stop();
+    } catch (_) {}
+    try {
+      await player.seek(Duration.zero);
+    } catch (_) {}
+
+    try {
+      await player.resume();
+    } catch (_) {
+      // Source missing / player cold — full play path.
+      await player.play(AssetSource(asset), volume: 1.0);
     }
-    await player.play(AssetSource(_assets[sound]!), volume: 1.0);
   }
+
+  /// Loop `new_order` until [stopLoop] (staff pending-order alarm).
+  Future<void> playNewOrderLoop() async {
+    try {
+      await init();
+      if (kIsWeb) {
+        WebAudioSfx.instance.unlock();
+        WebAudioSfx.instance.playLoop(AppSound.newOrder.baseName);
+        _loopingSound = AppSound.newOrder;
+        return;
+      }
+      await stopLoop();
+      final asset = _assets[AppSound.newOrder] ??
+          await _resolveSoundAsset(AppSound.newOrder.baseName);
+      _assets[AppSound.newOrder] = asset;
+      final player = AudioPlayer();
+      await player.setPlayerMode(PlayerMode.mediaPlayer);
+      await player.setReleaseMode(ReleaseMode.loop);
+      await player.setVolume(1.0);
+      try {
+        await player.setAudioContext(alertAudioContext);
+      } catch (_) {}
+      await player.play(AssetSource(asset), volume: 1.0);
+      _loopPlayer = player;
+      _loopingSound = AppSound.newOrder;
+    } catch (error) {
+      debugPrint('AppSoundService: new_order loop failed: $error');
+    }
+  }
+
+  Future<void> stopLoop() async {
+    if (kIsWeb) {
+      WebAudioSfx.instance.stopLoop();
+      _loopingSound = null;
+      return;
+    }
+    final player = _loopPlayer;
+    _loopPlayer = null;
+    _loopingSound = null;
+    if (player == null) return;
+    try {
+      await player.stop();
+    } catch (_) {}
+    try {
+      await player.dispose();
+    } catch (_) {}
+  }
+
+  bool get isLooping => _loopingSound != null;
 
   void playWinFanfare() => unawaited(play(AppSound.winFanfare));
 
@@ -188,11 +309,18 @@ class AppSoundService {
 
   void playScratchTick() => unawaited(play(AppSound.scratchTick));
 
-  void playCartPop() => unawaited(play(AppSound.cartPop));
+  void playBeep() => unawaited(play(AppSound.beep));
 
-  void playOrderSuccess() => unawaited(play(AppSound.orderSuccess));
+  void playAcceptOrder() => unawaited(play(AppSound.acceptOrder));
+
+  /// One-shot new-order chime (bell unmute confirmation).
+  void playNewOrderChime() => unawaited(play(AppSound.newOrder));
 
   Future<void> dispose() async {
+    await stopLoop();
+    if (kIsWeb) {
+      WebAudioSfx.instance.dispose();
+    }
     for (final players in _pools.values) {
       for (final player in players) {
         await player.dispose();

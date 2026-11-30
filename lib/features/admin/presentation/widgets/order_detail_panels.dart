@@ -16,6 +16,7 @@ import '../../domain/entities/order_status.dart';
 import '../providers/admin_providers.dart';
 import 'admin_status_chip.dart';
 import 'admin_transfer_receipt_dialog.dart';
+import 'order_source_badge.dart';
 
 // ------------------------------------------------------------ order fields
 
@@ -486,12 +487,16 @@ class OrderInfoCard extends ConsumerWidget {
     return LayoutBuilder(builder: (context, outerConstraints) {
       final narrow = outerConstraints.maxWidth < 600;
       final useCompact = compact || narrow;
+      final denseDesktop = compact && !narrow;
       return Container(
       key: const Key('order-info-card'),
-      padding: EdgeInsets.all(useCompact ? (compact ? 8 : 12) : 16),
+      padding: EdgeInsets.all(
+          denseDesktop ? 0 : (useCompact ? 12 : 16)),
       decoration: BoxDecoration(
         color: palette.surface,
-        border: Border.all(color: palette.border),
+        border: denseDesktop
+            ? null
+            : Border.all(color: palette.border),
         borderRadius: BorderRadius.circular(compact ? 12 : 16),
       ),
       child: LayoutBuilder(builder: (context, constraints) {
@@ -513,35 +518,19 @@ class OrderInfoCard extends ConsumerWidget {
             );
 
         final header = Wrap(
-          spacing: 10,
-          runSpacing: 6,
+          spacing: 8,
+          runSpacing: 4,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
               '#$shortId',
               style: TextStyle(
-                fontSize: compact ? 15 : (isMobile ? 18 : 20),
+                fontSize: compact ? 14 : (isMobile ? 18 : 20),
                 fontWeight: FontWeight.w900,
               ),
             ),
             DashboardStatusBadge(status: status),
-            if (isPhoneOrder)
-              Container(
-                padding: EdgeInsets.symmetric(
-                    horizontal: compact ? 6 : 8, vertical: compact ? 2 : 3),
-                decoration: BoxDecoration(
-                  color: Colors.orange.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  l10n.phoneOrderBadge,
-                  style: TextStyle(
-                    fontSize: compact ? 10 : 12,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.orange.shade800,
-                  ),
-                ),
-              ),
+            OrderSourceBadge(isPhoneOrder: isPhoneOrder, compact: compact),
           ],
         );
 
@@ -613,31 +602,31 @@ class OrderInfoCard extends ConsumerWidget {
 
         final footerExtras = <Widget>[
           if (cancelled) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             Container(
               key: const Key('order-cancellation-reason'),
               width: double.infinity,
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(compact ? 8 : 12),
               decoration: BoxDecoration(
                 color: Colors.red.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(compact ? 8 : 12),
                 border: Border.all(color: Colors.red.withValues(alpha: 0.35)),
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.cancel_outlined, color: Colors.red),
-                  const SizedBox(width: 10),
+                  const Icon(Icons.cancel_outlined, color: Colors.red, size: 18),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       l10n.cancellationReasonLine(
                         cancellationReasonLabel(l10n, reason),
                       ),
-                      style: const TextStyle(
-                        fontSize: 15,
+                      style: TextStyle(
+                        fontSize: compact ? 12 : 15,
                         fontWeight: FontWeight.w900,
                         color: Colors.red,
-                        height: 1.5,
+                        height: 1.35,
                       ),
                     ),
                   ),
@@ -645,7 +634,9 @@ class OrderInfoCard extends ConsumerWidget {
               ),
             ),
           ],
-          if (orderHasMapPin(order)) ...[
+          // Full-width map button only when NOT in compact desktop grid
+          // (compact puts a small map pill in the header row).
+          if (!compact && orderHasMapPin(order)) ...[
             const SizedBox(height: 12),
             Align(
               alignment: AlignmentDirectional.centerStart,
@@ -667,168 +658,216 @@ class OrderInfoCard extends ConsumerWidget {
           ],
         ];
 
-        // Desktop middle-column: ultra-dense scannable card with thin dividers.
+        // Desktop middle-column: bordered multi-column grid (~half height).
         if (compact && !isMobile) {
-          Widget crisp(String text, {Key? key, Color? color, bool accent = false}) =>
-              Text(
+          final line = BorderSide(
+            color: palette.border.withValues(alpha: 0.9),
+            width: 0.7,
+          );
+
+          Widget label(String text) => Text(
+                text,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: palette.muted,
+                  height: 1.15,
+                ),
+              );
+
+          Widget valueText(String text, {Key? key, Color? color}) => Text(
                 text,
                 key: key,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontWeight: accent ? FontWeight.w900 : FontWeight.w800,
-                  fontSize: accent ? 13 : 12.5,
-                  height: 1.2,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  height: 1.15,
                   color: color,
                 ),
               );
 
-          Widget pair(String label, Widget value) => Expanded(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      width: 72,
-                      child: Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: palette.muted,
-                          height: 1.2,
-                        ),
-                      ),
+          Widget gridCell({
+            required String title,
+            required Widget child,
+            bool showEndBorder = true,
+          }) =>
+              Expanded(
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                  decoration: BoxDecoration(
+                    border: BorderDirectional(
+                      end: showEndBorder ? line : BorderSide.none,
                     ),
-                    Expanded(child: value),
-                  ],
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      label(title),
+                      const SizedBox(height: 2),
+                      child,
+                    ],
+                  ),
                 ),
               );
 
-          Widget thinDivider() => Divider(
-                height: 10,
-                thickness: 0.6,
-                color: palette.border.withValues(alpha: 0.85),
+          Widget gridRow(List<Widget> cells) => IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: cells,
+                ),
               );
 
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          final headerActions = Row(
             children: [
-              header,
-              thinDivider(),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  pair(
-                    'رقم الطلب',
-                    crisp('#$shortId'),
+              Expanded(child: header),
+              if (rawPhone != null)
+                IconButton(
+                  key: const Key('order-header-call'),
+                  tooltip: rawPhone,
+                  onPressed: () => _call(context, rawPhone),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 32, minHeight: 32),
+                  icon: const Icon(Icons.call, size: 18, color: AppColors.success),
+                ),
+              if (orderHasMapPin(order))
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(start: 2),
+                  child: TextButton.icon(
+                    key: const Key('order-navigate'),
+                    onPressed: () => navigateToOrder(context, ref, order),
+                    icon: const Icon(Icons.navigation_rounded, size: 16),
+                    label: Text(
+                      l10n.driverNavigateViaMap,
+                      style: const TextStyle(
+                          fontSize: 11, fontWeight: FontWeight.w800),
+                    ),
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.secondary,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 30),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
                   ),
-                  pair(
-                    'العميل',
-                    crisp(name, key: const Key('order-customer-name')),
+                ),
+            ],
+          );
+
+          final phoneOnly = Text(
+            rawPhone ?? l10n.adminNoPhoneNumber,
+            key: const Key('order-customer-phone'),
+            textDirection: TextDirection.ltr,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+          );
+
+          final paymentCompact = method == null
+              ? valueText(l10n.notSpecified)
+              : PaymentMethodBadge(method: method);
+
+          return Container(
+            decoration: BoxDecoration(
+              border: Border.all(color: palette.border),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  child: headerActions,
+                ),
+                Divider(height: 1, thickness: 0.7, color: palette.border),
+                gridRow([
+                  gridCell(
+                    title: 'العميل',
+                    child: valueText(name,
+                        key: const Key('order-customer-name')),
                   ),
-                ],
-              ),
-              thinDivider(),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  pair('الهاتف', phoneValue),
-                  pair(
-                    'المتلقي',
-                    crisp(receiver ?? '—'),
+                  gridCell(title: 'الهاتف', child: phoneOnly),
+                  gridCell(
+                    title: 'الإجمالي',
+                    child: valueText(
+                      AppCurrency.of(total),
+                      key: const Key('order-total'),
+                      color: palette.accent,
+                    ),
                   ),
-                ],
-              ),
-              thinDivider(),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Row(
+                  gridCell(
+                    title: 'رسوم التوصيل',
+                    showEndBorder: false,
+                    child: valueText(AppCurrency.of(fee),
+                        key: const Key('order-delivery-fee')),
+                  ),
+                ]),
+                Divider(height: 1, thickness: 0.7, color: palette.border),
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      label('العنوان'),
+                      const SizedBox(height: 2),
+                      SelectableText(
+                        '$address',
+                        key: const Key('order-delivery-address'),
+                        maxLines: 2,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          height: 1.2,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, thickness: 0.7, color: palette.border),
+                gridRow([
+                  gridCell(title: 'طريقة الدفع', child: paymentCompact),
+                  gridCell(
+                    title: 'المحضر',
+                    child:
+                        valueText(_text(order['preparer_name']) ?? '—'),
+                  ),
+                  gridCell(
+                    title: 'الطيار',
+                    child: valueText(_text(order['driver_name']) ?? '—'),
+                  ),
+                  gridCell(
+                    title: 'المتلقي',
+                    showEndBorder: false,
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        SizedBox(
-                          width: 72,
-                          child: Text(
-                            'العنوان',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: palette.muted,
-                              height: 1.2,
-                            ),
-                          ),
-                        ),
-                        Expanded(
-                          child: SelectableText(
-                            '$address',
-                            key: const Key('order-delivery-address'),
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              height: 1.25,
-                            ),
-                          ),
+                        valueText(receiver ?? '—'),
+                        const SizedBox(height: 1),
+                        valueText(
+                          created == null
+                              ? '—'
+                              : adminDateFormat.format(created),
+                          key: const Key('order-time'),
+                          color: palette.muted,
                         ),
                       ],
                     ),
                   ),
-                ],
-              ),
-              thinDivider(),
-              Row(
-                children: [
-                  pair(
-                    'الإجمالي',
-                    Text(
-                      AppCurrency.of(total),
-                      key: const Key('order-total'),
-                      style: TextStyle(
-                        fontWeight: FontWeight.w900,
-                        fontSize: 13,
-                        color: palette.accent,
-                        height: 1.2,
-                      ),
-                    ),
+                ]),
+                if (cancelled)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
+                    child: Column(children: footerExtras),
                   ),
-                  pair(
-                    'رسوم التوصيل',
-                    crisp(AppCurrency.of(fee),
-                        key: const Key('order-delivery-fee')),
-                  ),
-                ],
-              ),
-              thinDivider(),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  pair(
-                    'وقت الطلب',
-                    crisp(
-                      created == null
-                          ? '—'
-                          : adminDateFormat.format(created),
-                      key: const Key('order-time'),
-                    ),
-                  ),
-                  pair('طريقة الدفع', paymentValue),
-                ],
-              ),
-              thinDivider(),
-              Row(
-                children: [
-                  pair(
-                    'المحضر',
-                    crisp(_text(order['preparer_name']) ?? '—'),
-                  ),
-                  pair(
-                    'الطيار',
-                    crisp(_text(order['driver_name']) ?? '—'),
-                  ),
-                ],
-              ),
-              ...footerExtras,
-            ],
+              ],
+            ),
           );
         }
 

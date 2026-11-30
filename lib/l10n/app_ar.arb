@@ -1680,6 +1680,7 @@
   },
   "phoneOrderNotAllowed": "هذا الحساب غير مصرّح له بتسجيل طلبات التليفون",
   "phoneOrderBadge": "تليفون",
+  "appOrderBadge": "التطبيق",
   "phoneOrderSetupMissing": "الدالة {function} غير موجودة في قاعدة البيانات. شغّل ملف supabase/migrations/20261111010000_phone_orders.sql من Supabase SQL Editor.",
   "@phoneOrderSetupMissing": {
     "placeholders": {
