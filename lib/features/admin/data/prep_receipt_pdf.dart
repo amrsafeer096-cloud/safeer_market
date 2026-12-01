@@ -8,10 +8,34 @@ import 'package:printing/printing.dart';
 
 import '../domain/prep_receipt.dart';
 
-/// Compact thermal «إيصال تحضير طلب توصيل» PDF (80mm roll, tight margins).
+/// Compact thermal «إيصال تحضير طلب توصيل» PDF.
+///
+/// Physical roll is 80mm; drivers often expose ~72mm and clip the right edge.
+/// Page = 80mm with asymmetric safety margins (L4 / R7) leaves ≈69mm; content
+/// is capped at 68mm and centered so nothing paints into the clipped zone.
 abstract final class PrepReceiptPdf {
-  static const _rollWidth = 80 * PdfPageFormat.mm;
-  static const _margin = 3.5 * PdfPageFormat.mm;
+  /// Physical 80mm roll width (`PdfPageFormat.roll80`).
+  static const pageWidth = 80 * PdfPageFormat.mm;
+
+  /// Drawable column inside the margined page (~68mm).
+  static const contentWidth = 68 * PdfPageFormat.mm;
+
+  static const marginLeft = 4 * PdfPageFormat.mm;
+  static const marginRight = 7 * PdfPageFormat.mm;
+  static const marginTop = 2 * PdfPageFormat.mm;
+  static const marginBottom = 4 * PdfPageFormat.mm;
+
+  /// QR sized to stay well inside the 68mm column.
+  static const _qrSize = 88.0;
+
+  static final pageFormat = PdfPageFormat(
+    pageWidth,
+    double.infinity,
+    marginLeft: marginLeft,
+    marginRight: marginRight,
+    marginTop: marginTop,
+    marginBottom: marginBottom,
+  );
 
   static String _money(num value) => value.toStringAsFixed(2);
 
@@ -25,11 +49,7 @@ abstract final class PrepReceiptPdf {
     final doc = pw.Document(theme: theme);
     doc.addPage(
       pw.Page(
-        pageFormat: const PdfPageFormat(
-          _rollWidth,
-          double.infinity,
-          marginAll: _margin,
-        ),
+        pageFormat: pageFormat,
         textDirection: pw.TextDirection.rtl,
         theme: theme,
         build: (context) {
@@ -56,8 +76,8 @@ abstract final class PrepReceiptPdf {
               child: pw.BarcodeWidget(
                 barcode: Barcode.qrCode(),
                 data: receipt.cashierQrPayload,
-                width: 96,
-                height: 96,
+                width: _qrSize,
+                height: _qrSize,
                 drawText: false,
               ),
             ),
@@ -91,14 +111,21 @@ abstract final class PrepReceiptPdf {
               crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
                 pw.Expanded(
+                  flex: 3,
                   child: pw.Text(
                     orderNo,
                     style: pw.TextStyle(font: bold, fontSize: 13),
                   ),
                 ),
-                pw.Text(
-                  when,
-                  style: pw.TextStyle(font: font, fontSize: 8),
+                pw.SizedBox(width: 4),
+                pw.Flexible(
+                  flex: 2,
+                  child: pw.Text(
+                    when,
+                    style: pw.TextStyle(font: font, fontSize: 7.5),
+                    textAlign: pw.TextAlign.left,
+                    maxLines: 2,
+                  ),
                 ),
               ],
             ),
@@ -112,6 +139,7 @@ abstract final class PrepReceiptPdf {
                     style: pw.TextStyle(font: bold, fontSize: 9),
                   ),
                 ),
+                pw.SizedBox(width: 4),
                 pw.Expanded(
                   child: pw.Text(
                     'المحضر: ${receipt.preparerName ?? '—'}',
@@ -149,7 +177,7 @@ abstract final class PrepReceiptPdf {
                       children: [
                         pw.Container(
                           padding: const pw.EdgeInsets.symmetric(
-                            horizontal: 4,
+                            horizontal: 3,
                             vertical: 2,
                           ),
                           decoration: pw.BoxDecoration(
@@ -158,26 +186,29 @@ abstract final class PrepReceiptPdf {
                           ),
                           child: pw.Text(
                             item.quantityLabel,
-                            style: pw.TextStyle(font: bold, fontSize: 10),
+                            style: pw.TextStyle(font: bold, fontSize: 9.5),
+                            maxLines: 1,
                           ),
                         ),
-                        pw.SizedBox(width: 4),
+                        pw.SizedBox(width: 3),
                         pw.Expanded(
                           child: pw.Text(
                             item.productName,
-                            style: pw.TextStyle(font: bold, fontSize: 11),
+                            style: pw.TextStyle(font: bold, fontSize: 10.5),
                           ),
                         ),
+                        pw.SizedBox(width: 3),
                         pw.Text(
                           _money(item.lineTotal),
-                          style: pw.TextStyle(font: bold, fontSize: 10),
+                          style: pw.TextStyle(font: bold, fontSize: 9.5),
+                          maxLines: 1,
                         ),
                       ],
                     ),
                     if ((item.barcode?.trim().isNotEmpty ?? false) ||
                         item.stockLabel != null)
                       pw.Padding(
-                        padding: const pw.EdgeInsets.only(top: 1, right: 2),
+                        padding: const pw.EdgeInsets.only(top: 1),
                         child: pw.Text(
                           [
                             if (item.barcode?.trim().isNotEmpty ?? false)
@@ -194,7 +225,7 @@ abstract final class PrepReceiptPdf {
                       ),
                     if (item.trimmedNotes case final note?)
                       pw.Padding(
-                        padding: const pw.EdgeInsets.only(top: 1, right: 2),
+                        padding: const pw.EdgeInsets.only(top: 1),
                         child: pw.Text(
                           'ملاحظة: $note',
                           style: pw.TextStyle(font: bold, fontSize: 8),
@@ -210,7 +241,8 @@ abstract final class PrepReceiptPdf {
           blocks.addAll([
             pw.SizedBox(height: 2),
             pw.Container(
-              padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+              width: double.infinity,
+              padding: const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 5),
               decoration: pw.BoxDecoration(
                 border: pw.Border.all(width: 1),
                 borderRadius: pw.BorderRadius.circular(3),
@@ -225,9 +257,13 @@ abstract final class PrepReceiptPdf {
                           style: pw.TextStyle(font: bold, fontSize: 9),
                         ),
                       ),
-                      pw.Text(
-                        'التوصيل: ${_money(receipt.deliveryFee)}',
-                        style: pw.TextStyle(font: bold, fontSize: 9),
+                      pw.Flexible(
+                        child: pw.Text(
+                          'التوصيل: ${_money(receipt.deliveryFee)}',
+                          style: pw.TextStyle(font: bold, fontSize: 9),
+                          textAlign: pw.TextAlign.left,
+                          maxLines: 1,
+                        ),
                       ),
                     ],
                   ),
@@ -243,6 +279,7 @@ abstract final class PrepReceiptPdf {
                       pw.Text(
                         _money(receipt.totalAmount),
                         style: pw.TextStyle(font: bold, fontSize: 13),
+                        maxLines: 1,
                       ),
                     ],
                   ),
@@ -258,9 +295,15 @@ abstract final class PrepReceiptPdf {
             ),
           ]);
 
-          return pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-            children: blocks,
+          // Center the column inside the page; stretch children to content width.
+          return pw.Center(
+            child: pw.ConstrainedBox(
+              constraints: const pw.BoxConstraints(maxWidth: contentWidth),
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                children: blocks,
+              ),
+            ),
           );
         },
       ),
@@ -270,9 +313,18 @@ abstract final class PrepReceiptPdf {
 
   static Future<void> print(PrepReceipt receipt) async {
     final bytes = await buildBytes(receipt);
+    // Match CSS intent `@page { size: 72mm auto; margin: 0 }` while the PDF
+    // itself is authored on an 80mm canvas with L4/R7 safety margins already
+    // baked in — printers clip less of the right edge this way.
     await Printing.layoutPdf(
       onLayout: (_) async => bytes,
       name: 'إيصال-${receipt.receiptNumber}',
+      format: const PdfPageFormat(
+        72 * PdfPageFormat.mm,
+        double.infinity,
+        marginAll: 0,
+      ),
+      forceCustomPrintPaper: true,
     );
   }
 

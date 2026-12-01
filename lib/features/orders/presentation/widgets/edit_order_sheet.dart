@@ -306,6 +306,8 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
     }
     setState(() => _saving = true);
     try {
+      // apply_order_edit → is_being_edited=false + items_updated_at=now()
+      // which enqueues fujitsu_sync_queue action=update_items.
       await _service.applyEdit(orderId: widget.orderId, lines: _lines);
       _lockHeld = false;
       if (!mounted) return;

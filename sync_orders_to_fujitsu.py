@@ -13,11 +13,14 @@ back to Supabase. When a preparer starts the order (status→preparing),
 updates StatusCode=3 with the real PickerNo/PickerName.
 
 Also:
+  - unified App→Fujitsu queue (`fujitsu_sync_queue`) with ordered jobs:
+    create / update_items / update_header / update_status /
+    assign_preparer / assign_driver / cancel (idempotent + retries)
   - rebuilds hd_order_items after edits / substitutions (barcode merge)
   - syncs cancellations → StatusCode 200 + audit log
   - syncs lifecycle status transitions + audit log (Supabase → Fujitsu)
-  - syncs preparer reassignment while already preparing (PickerNo /
-    PickerName only — no status change, anti-loop guarded)
+  - syncs preparer/driver reassignment (PickerNo / PilotNo only —
+    no status change, anti-loop guarded via updated_by_fujitsu)
   - reverse sync: Fujitsu StatusCode / PickerNo / PilotNo → Supabase
     orders.status / preparer_name / driver_name (anti-loop guarded)
   - cashier auto-complete: when hd_orders.StatusCode reaches 4+
@@ -184,6 +187,34 @@ class _SupabaseProxy:
 
 # Back-compat name used throughout this module (now thread-local + HTTP/1.1).
 supabase: Any = _SupabaseProxy()
+
+# Queue consumer knobs (fujitsu_sync_queue).
+QUEUE_BATCH_SIZE = 40
+QUEUE_MAX_ATTEMPTS = 5
+_QUEUE_DISABLED = False
+
+
+def _orders_bridge_update(order_id: str, patch: dict[str, Any]) -> None:
+    """Write App←Fujitsu watermarks without re-enqueuing (updated_by_fujitsu)."""
+    if not order_id or not patch:
+        return
+    payload = dict(patch)
+    payload["updated_by_fujitsu"] = True
+
+    def _do(client: Client) -> None:
+        try:
+            client.table("orders").update(payload).eq("id", order_id).execute()
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "updated_by_fujitsu" in msg:
+                slim = dict(payload)
+                slim.pop("updated_by_fujitsu", None)
+                client.table("orders").update(slim).eq("id", order_id).execute()
+                return
+            raise
+
+    supabase_call(_do)
+
 
 # ==========================================
 # 2. إعدادات سيستم المحل (فوجيتسو) — نفس sync_direct.py
@@ -2627,19 +2658,13 @@ def sync_one_order(order: dict[str, Any]) -> None:
             "fujitsu_status_code": STATUS_WAITING_PREP,
             "fujitsu_status_synced_at": utc_now_iso(),
         }
-
-        def _write_back(client: Client) -> None:
-            try:
-                client.table("orders").update(write_back).eq(
-                    "id", order_id
-                ).execute()
-            except Exception:
-                slim = dict(write_back)
-                slim.pop("fujitsu_status_code", None)
-                slim.pop("fujitsu_status_synced_at", None)
-                client.table("orders").update(slim).eq("id", order_id).execute()
-
-        supabase_call(_write_back)
+        try:
+            _orders_bridge_update(order_id, write_back)
+        except Exception:
+            slim = dict(write_back)
+            slim.pop("fujitsu_status_code", None)
+            slim.pop("fujitsu_status_synced_at", None)
+            _orders_bridge_update(order_id, slim)
 
         write_back_customer_link(
             pos_customer_id=pos_customer_id,
@@ -2661,12 +2686,7 @@ def sync_one_order(order: dict[str, Any]) -> None:
         err = str(exc)[:500]
         log(f"❌ sync failed for {order_id}: {err}")
         try:
-            def _err(client: Client) -> None:
-                client.table("orders").update(
-                    {"fujitsu_sync_error": err}
-                ).eq("id", order_id).execute()
-
-            supabase_call(_err, retries=1)
+            _orders_bridge_update(order_id, {"fujitsu_sync_error": err})
         except Exception:
             pass
         raise
@@ -2776,13 +2796,14 @@ def _rebuild_fujitsu_items(
         )
         conn.commit()
         now_iso = utc_now_iso()
-        supabase.table("orders").update(
+        _orders_bridge_update(
+            order_id,
             {
                 "fujitsu_synced_at": now_iso,
                 "fujitsu_items_synced_at": now_iso,
                 "fujitsu_sync_error": None,
-            }
-        ).eq("id", order_id).execute()
+            },
+        )
         log(f"🔁 Fujitsu items rebuilt for {fujitsu_order_id_str} net={net_total:.2f}")
     except Exception:
         conn.rollback()
@@ -2804,7 +2825,9 @@ def sync_edited_fujitsu_items() -> None:
         .neq("fujitsu_order_id", "SKIPPED")
         .eq("is_being_edited", False)
         .not_.is_("items_updated_at", "null")
-        .order("items_updated_at")
+        # Newest edits first — ascending + LIMIT 20 permanently hid fresh edits
+        # once 20 older rows already had items_updated_at stamped.
+        .order("items_updated_at", desc=True)
         .limit(20)
         .execute()
     )
@@ -3116,13 +3139,14 @@ def _apply_fujitsu_status(
         )
         conn.commit()
 
-        supabase.table("orders").update(
+        _orders_bridge_update(
+            order_id,
             {
                 "fujitsu_status_code": new_status,
                 "fujitsu_status_synced_at": utc_now_iso(),
                 "fujitsu_sync_error": None,
-            }
-        ).eq("id", order_id).execute()
+            },
+        )
         # Read back Picker/Pilot if we didn't set them in this transition.
         if bridged_picker == 0 and bridged_pilot == 0:
             try:
@@ -3914,13 +3938,24 @@ def apply_cashier_auto_complete(
             # If a stale order wrongly claimed this code, free it first so
             # the unique index / salesdoc reassignment can succeed.
             try:
+                # Free stolen invoice codes from other rows (bridge write).
                 supabase.table("orders").update(
-                    {"fujitsu_invoice_code": None}
+                    {
+                        "fujitsu_invoice_code": None,
+                        "updated_by_fujitsu": True,
+                    }
                 ).eq("fujitsu_invoice_code", invoice_code).neq(
                     "id", str(order["id"])
                 ).execute()
             except Exception:
-                pass
+                try:
+                    supabase.table("orders").update(
+                        {"fujitsu_invoice_code": None}
+                    ).eq("fujitsu_invoice_code", invoice_code).neq(
+                        "id", str(order["id"])
+                    ).execute()
+                except Exception:
+                    pass
 
     status_code = int(snap.get("status_code") or 0)
     # When only sal_invoices proves completion, keep watermark at least
@@ -3943,9 +3978,7 @@ def apply_cashier_auto_complete(
         patch["fujitsu_status_synced_at"] = utc_now_iso()
 
     try:
-        supabase.table("orders").update(patch).eq(
-            "id", str(order["id"])
-        ).execute()
+        _orders_bridge_update(str(order["id"]), patch)
     except Exception as exc:
         # Migration may not be applied yet — drop unknown columns and retry.
         msg = str(exc).lower()
@@ -3960,9 +3993,7 @@ def apply_cashier_auto_complete(
         if drop_keys:
             slim = {k: v for k, v in patch.items() if k not in drop_keys}
             try:
-                supabase.table("orders").update(slim).eq(
-                    "id", str(order["id"])
-                ).execute()
+                _orders_bridge_update(str(order["id"]), slim)
             except Exception as exc2:
                 log(
                     f"⚠️ cashier auto-complete failed for "
@@ -4297,9 +4328,7 @@ def sync_fujitsu_status_to_supabase() -> None:
             pass
 
         try:
-            supabase.table("orders").update(patch).eq(
-                "id", str(order["id"])
-            ).execute()
+            _orders_bridge_update(str(order["id"]), patch)
         except Exception as exc:
             log(f"⚠️ Fujitsu→App update failed for {fj_str}: {exc}")
             continue
@@ -4663,12 +4692,13 @@ def sync_status_and_cancellations() -> None:
         # Fresh sync leaves status at WaitingPicking(2); don't force pending→2 again.
         if prev_i is None and mapped == STATUS_WAITING_PREP:
             try:
-                supabase.table("orders").update(
+                _orders_bridge_update(
+                    str(order["id"]),
                     {
                         "fujitsu_status_code": STATUS_WAITING_PREP,
                         "fujitsu_status_synced_at": utc_now_iso(),
-                    }
-                ).eq("id", str(order["id"])).execute()
+                    },
+                )
             except Exception:
                 pass
             continue
@@ -5430,9 +5460,427 @@ def backfill_fujitsu_orders(
     return stats
 
 
+# ---------------------------------------------------------------------------
+# Unified sync queue (App → Fujitsu)
+# ---------------------------------------------------------------------------
+
+
+def _fetch_order_row(order_id: str) -> Optional[dict[str, Any]]:
+    res = (
+        supabase.table("orders")
+        .select(
+            "id, created_at, status, preparer_name, driver_name, taker_name, "
+            "customer_name, customer_phone, address_details, delivery_fee, "
+            "payment_method, total_amount, order_source, pos_customer_id, "
+            "cancellation_reason, is_being_edited, items_updated_at, "
+            "fujitsu_order_id, fujitsu_customer_no, fujitsu_address_id, "
+            "fujitsu_status_code, fujitsu_zone_id"
+        )
+        .eq("id", order_id)
+        .limit(1)
+        .execute()
+    )
+    rows = res.data or []
+    return rows[0] if rows else None
+
+
+def _mark_queue_job(
+    job_id: int,
+    *,
+    status: str,
+    attempts: Optional[int] = None,
+    last_error: Optional[str] = None,
+    processed: bool = False,
+) -> None:
+    patch: dict[str, Any] = {"status": status}
+    if attempts is not None:
+        patch["attempts"] = attempts
+    if last_error is not None:
+        patch["last_error"] = truncate(last_error, 1800)
+    elif status == "done":
+        patch["last_error"] = None
+    if processed:
+        patch["processed_at"] = utc_now_iso()
+    supabase.table("fujitsu_sync_queue").update(patch).eq("id", job_id).execute()
+
+
+def _apply_fujitsu_header_update(
+    *,
+    order_id: str,
+    fujitsu_order_id_str: str,
+    shipping_address: str,
+    address_id: Any,
+    payment_method: int,
+    delivery_fee: float,
+    total_amount: float,
+    customer_name: str,
+    customer_phone: str,
+) -> None:
+    """Push header fields onto hd_orders (address / payment / fees / totals)."""
+    if not fujitsu_order_id_str or fujitsu_order_id_str.upper() == "SKIPPED":
+        return
+    fujitsu_order_id = int(fujitsu_order_id_str)
+    try:
+        addr_id = int(address_id) if address_id is not None else 0
+    except (TypeError, ValueError):
+        addr_id = 0
+    conn = connect_sql()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            UPDATE hd_orders
+            SET ShippingAddress = ?,
+                AddressId = CASE WHEN ? > 0 THEN ? ELSE AddressId END,
+                PaymentMethod = ?,
+                DeliveryFees = ?,
+                TotalValue = ?,
+                CustomerName = ?,
+                CustomerPhone = ?,
+                ModifiedTime = GETDATE(),
+                DateModified = GETDATE()
+            WHERE OrderId = ?
+            """,
+            (
+                truncate(shipping_address, 1000, "بدون عنوان"),
+                addr_id,
+                addr_id,
+                int(payment_method),
+                float(delivery_fee),
+                float(total_amount),
+                truncate(customer_name, 150, "عميل"),
+                truncate(customer_phone, 200, "0"),
+                fujitsu_order_id,
+            ),
+        )
+        conn.commit()
+        _orders_bridge_update(
+            order_id,
+            {
+                "fujitsu_synced_at": utc_now_iso(),
+                "fujitsu_sync_error": None,
+            },
+        )
+        log(f"🏠 header synced for {fujitsu_order_id_str}")
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def _apply_fujitsu_driver_reassign(
+    *,
+    order_id: str,
+    fujitsu_order_id_str: str,
+    driver_name: str,
+    current_status_code: int,
+) -> bool:
+    """Update PilotNo/PilotName without changing StatusCode."""
+    name = (driver_name or "").strip()
+    if not name or not fujitsu_order_id_str:
+        return False
+    if fujitsu_order_id_str.upper() == "SKIPPED":
+        return False
+
+    fujitsu_order_id = int(fujitsu_order_id_str)
+    conn = connect_sql()
+    cursor = conn.cursor()
+    try:
+        pilot_no, pilot_name = resolve_pilot(cursor, name)
+        bridged_pilot = int(pilot_no or 0)
+        display_name = truncate(pilot_name or name, 150, name)
+        if _is_junk_person_name(display_name):
+            display_name = truncate(name, 150, STAFF_USER_NAME)
+
+        cursor.execute(
+            """
+            SELECT ISNULL(PickerNo, 0), ISNULL(PilotNo, 0),
+                   LTRIM(RTRIM(ISNULL(PilotName, N'')))
+            FROM hd_orders WHERE OrderId = ?
+            """,
+            (fujitsu_order_id,),
+        )
+        row = cursor.fetchone()
+        if not row:
+            return False
+        bridged_picker = int(row[0] or 0)
+        old_pilot = int(row[1] or 0)
+        old_name = str(row[2] or "").strip()
+
+        if old_pilot == bridged_pilot and _names_match(old_name, display_name):
+            _remember_bridged_state(
+                fujitsu_order_id_str,
+                current_status_code,
+                bridged_picker,
+                bridged_pilot,
+            )
+            return False
+
+        cursor.execute(
+            """
+            UPDATE hd_orders
+            SET PilotNo = ?,
+                PilotName = ?,
+                ModifiedTime = GETDATE(),
+                DateModified = GETDATE()
+            WHERE OrderId = ?
+            """,
+            (bridged_pilot, display_name, fujitsu_order_id),
+        )
+        conn.commit()
+        _remember_bridged_state(
+            fujitsu_order_id_str,
+            current_status_code,
+            bridged_picker,
+            bridged_pilot,
+        )
+        log(
+            f"🛵 driver reassign {fujitsu_order_id_str}: "
+            f"{old_name or old_pilot} → {display_name} (#{bridged_pilot})"
+        )
+        return True
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def _process_queue_job(job: dict[str, Any]) -> None:
+    job_id = int(job["id"])
+    order_id = str(job.get("order_id") or "")
+    action = str(job.get("action") or "").strip()
+    attempts = int(job.get("attempts") or 0) + 1
+
+    if not order_id or not action:
+        _mark_queue_job(
+            job_id,
+            status="failed",
+            attempts=attempts,
+            last_error="missing order_id/action",
+            processed=True,
+        )
+        return
+
+    _mark_queue_job(job_id, status="processing", attempts=attempts)
+    order = _fetch_order_row(order_id)
+    if order is None:
+        _mark_queue_job(
+            job_id,
+            status="failed",
+            attempts=attempts,
+            last_error="order not found",
+            processed=True,
+        )
+        return
+
+    fujitsu_id = str(order.get("fujitsu_order_id") or "").strip()
+    status_raw = str(order.get("status") or "").strip().lower()
+
+    try:
+        if action == "create":
+            if fujitsu_id and fujitsu_id.upper() != "SKIPPED":
+                # Already linked — idempotent success (Reserved1 / write-back).
+                _mark_queue_job(job_id, status="done", attempts=attempts, processed=True)
+                return
+            sync_one_order(order)
+            _mark_queue_job(job_id, status="done", attempts=attempts, processed=True)
+            return
+
+        if not fujitsu_id or fujitsu_id.upper() == "SKIPPED":
+            # Not on Fujitsu yet — re-queue create, then retry this job later.
+            if action != "create":
+                try:
+                    supabase.rpc(
+                        "enqueue_fujitsu_sync",
+                        {"p_order_id": order_id, "p_action": "create"},
+                    ).execute()
+                except Exception:
+                    pass
+            raise RuntimeError(
+                f"action={action} requires fujitsu_order_id (missing)"
+            )
+
+        if action == "update_items":
+            if order.get("is_being_edited") is True:
+                # Still editing — put back to pending without burning attempts.
+                _mark_queue_job(
+                    job_id,
+                    status="pending",
+                    attempts=max(0, attempts - 1),
+                    last_error="waiting is_being_edited=false",
+                )
+                return
+            _rebuild_fujitsu_items(
+                order_id=order_id,
+                fujitsu_order_id_str=fujitsu_id,
+                customer_no=order.get("fujitsu_customer_no"),
+                preparer_name=str(order.get("preparer_name") or ""),
+                created_at=order.get("created_at"),
+                delivery_fee=float(order.get("delivery_fee") or 0),
+            )
+            _mark_queue_job(job_id, status="done", attempts=attempts, processed=True)
+            return
+
+        if action == "update_header":
+            _apply_fujitsu_header_update(
+                order_id=order_id,
+                fujitsu_order_id_str=fujitsu_id,
+                shipping_address=str(order.get("address_details") or ""),
+                address_id=order.get("fujitsu_address_id"),
+                payment_method=payment_code(order.get("payment_method")),
+                delivery_fee=float(order.get("delivery_fee") or 0),
+                total_amount=float(order.get("total_amount") or 0),
+                customer_name=str(order.get("customer_name") or "عميل"),
+                customer_phone=normalize_phone(order.get("customer_phone"))
+                or str(order.get("customer_phone") or "0"),
+            )
+            _mark_queue_job(job_id, status="done", attempts=attempts, processed=True)
+            return
+
+        if action in ("update_status", "cancel"):
+            mapped = STATUS_MAP.get(status_raw)
+            if mapped is None and action == "cancel":
+                mapped = STATUS_CANCELLED
+            if mapped is None:
+                _mark_queue_job(
+                    job_id,
+                    status="done",
+                    attempts=attempts,
+                    processed=True,
+                    last_error=f"unmapped status {status_raw}",
+                )
+                return
+            prev = order.get("fujitsu_status_code")
+            try:
+                prev_i = int(prev) if prev is not None else STATUS_WAITING_PREP
+            except (TypeError, ValueError):
+                prev_i = STATUS_WAITING_PREP
+            cancel_reason = (
+                str(order.get("cancellation_reason") or "").strip() or None
+            )
+            _apply_fujitsu_status(
+                order_id=order_id,
+                fujitsu_order_id_str=fujitsu_id,
+                new_status=mapped,
+                old_status=prev_i,
+                created_at=order.get("created_at"),
+                cancel_reason=cancel_reason,
+                preparer_name=str(order.get("preparer_name") or ""),
+                driver_name=str(order.get("driver_name") or ""),
+            )
+            _mark_queue_job(job_id, status="done", attempts=attempts, processed=True)
+            return
+
+        if action == "assign_preparer":
+            try:
+                watermark = (
+                    int(order["fujitsu_status_code"])
+                    if order.get("fujitsu_status_code") is not None
+                    else STATUS_PREPARING
+                )
+            except (TypeError, ValueError):
+                watermark = STATUS_PREPARING
+            _apply_fujitsu_preparer_reassign(
+                order_id=order_id,
+                fujitsu_order_id_str=fujitsu_id,
+                preparer_name=str(order.get("preparer_name") or ""),
+                current_status_code=watermark,
+            )
+            _mark_queue_job(job_id, status="done", attempts=attempts, processed=True)
+            return
+
+        if action == "assign_driver":
+            try:
+                watermark = (
+                    int(order["fujitsu_status_code"])
+                    if order.get("fujitsu_status_code") is not None
+                    else 5  # جارى توصيل الطلب
+                )
+            except (TypeError, ValueError):
+                watermark = 5
+            _apply_fujitsu_driver_reassign(
+                order_id=order_id,
+                fujitsu_order_id_str=fujitsu_id,
+                driver_name=str(order.get("driver_name") or ""),
+                current_status_code=watermark,
+            )
+            _mark_queue_job(job_id, status="done", attempts=attempts, processed=True)
+            return
+
+        raise RuntimeError(f"unknown action: {action}")
+    except Exception as exc:
+        err = str(exc)[:1800]
+        if attempts >= QUEUE_MAX_ATTEMPTS:
+            _mark_queue_job(
+                job_id,
+                status="failed",
+                attempts=attempts,
+                last_error=err,
+                processed=True,
+            )
+            log(f"❌ queue job #{job_id} {action} failed permanently: {err}")
+        else:
+            _mark_queue_job(
+                job_id,
+                status="pending",
+                attempts=attempts,
+                last_error=err,
+            )
+            log(
+                f"⚠️ queue job #{job_id} {action} attempt {attempts}/"
+                f"{QUEUE_MAX_ATTEMPTS}: {err}"
+            )
+
+
+def process_fujitsu_sync_queue() -> int:
+    """Pull pending jobs oldest-first and process one-by-one."""
+    global _QUEUE_DISABLED
+    if _QUEUE_DISABLED:
+        return 0
+    try:
+        res = (
+            supabase.table("fujitsu_sync_queue")
+            .select(
+                "id, order_id, action, status, attempts, last_error, created_at"
+            )
+            .eq("status", "pending")
+            .order("id")
+            .limit(QUEUE_BATCH_SIZE)
+            .execute()
+        )
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "fujitsu_sync_queue" in msg or "does not exist" in msg:
+            _QUEUE_DISABLED = True
+            log(
+                "⚠️ fujitsu_sync_queue missing — falling back to legacy pollers "
+                "until migration 20261201140000_fujitsu_sync_queue.sql is applied"
+            )
+            return 0
+        raise
+
+    jobs = list(res.data or [])
+    if not jobs:
+        return 0
+
+    # Strict per-order ordering: process jobs sorted by id; within the batch
+    # keep order_id groups sequential by not parallelizing.
+    log(f"📬 processing {len(jobs)} fujitsu_sync_queue job(s)")
+    for job in jobs:
+        try:
+            _process_queue_job(job)
+        except Exception:
+            traceback.print_exc()
+    return len(jobs)
+
+
 def run_live_loop() -> None:
     log(
-        "🚀 sync_orders_to_fujitsu started (Trusty parity loop every "
+        "🚀 sync_orders_to_fujitsu started (Trusty parity + unified queue every "
         f"{POLL_SECONDS}s) → {SQL_SERVER}/{SQL_DATABASE}"
     )
     try:
@@ -5470,30 +5918,49 @@ def run_live_loop() -> None:
                     log(f"⚠️ staff/picker/pilot sync failed: {exc}")
                 last_staff_sync = now_ts
 
-            pending = fetch_pending_orders()
-            if pending:
-                log(f"Found {len(pending)} order(s) awaiting Fujitsu sync")
-            for order in pending:
+            # Primary path: unified queue (ordered, idempotent).
+            try:
+                process_fujitsu_sync_queue()
+            except Exception:
+                traceback.print_exc()
+
+            # Legacy safety nets while queue migrates / for orphaned rows.
+            if _QUEUE_DISABLED:
+                pending = fetch_pending_orders()
+                if pending:
+                    log(f"Found {len(pending)} order(s) awaiting Fujitsu sync")
+                for order in pending:
+                    try:
+                        sync_one_order(order)
+                    except Exception:
+                        traceback.print_exc()
                 try:
-                    sync_one_order(order)
+                    sync_edited_fujitsu_items()
                 except Exception:
                     traceback.print_exc()
-            try:
-                sync_edited_fujitsu_items()
-            except Exception:
-                traceback.print_exc()
-            try:
-                sync_substitutions()
-            except Exception:
-                traceback.print_exc()
-            try:
-                sync_status_and_cancellations()
-            except Exception:
-                traceback.print_exc()
-            try:
-                sync_preparer_reassignments()
-            except Exception:
-                traceback.print_exc()
+                try:
+                    sync_substitutions()
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    sync_status_and_cancellations()
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    sync_preparer_reassignments()
+                except Exception:
+                    traceback.print_exc()
+            else:
+                # Light catch-up for rows that never got a queue job.
+                try:
+                    sync_edited_fujitsu_items()
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    sync_substitutions()
+                except Exception:
+                    traceback.print_exc()
+
             try:
                 sync_fujitsu_status_to_supabase()
             except Exception:
