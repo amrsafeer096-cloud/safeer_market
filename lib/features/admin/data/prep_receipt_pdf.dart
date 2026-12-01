@@ -11,17 +11,17 @@ import '../domain/prep_receipt.dart';
 /// Compact thermal «إيصال تحضير طلب توصيل» PDF.
 ///
 /// Physical roll is 80mm; drivers often expose ~72mm and clip the right edge.
-/// Page = 80mm with asymmetric safety margins (L4 / R7) leaves ≈69mm; content
-/// is capped at 68mm and centered so nothing paints into the clipped zone.
+/// Heavy right / tiny left margins shift the ~64mm content column leftward so
+/// RTL first glyphs and box borders stay inside the printable area.
 abstract final class PrepReceiptPdf {
   /// Physical 80mm roll width (`PdfPageFormat.roll80`).
   static const pageWidth = 80 * PdfPageFormat.mm;
 
-  /// Drawable column inside the margined page (~68mm).
-  static const contentWidth = 68 * PdfPageFormat.mm;
+  /// Drawable column inside the margined page (~64mm).
+  static const contentWidth = 64 * PdfPageFormat.mm;
 
-  static const marginLeft = 4 * PdfPageFormat.mm;
-  static const marginRight = 7 * PdfPageFormat.mm;
+  static const marginLeft = 1 * PdfPageFormat.mm;
+  static const marginRight = 12 * PdfPageFormat.mm;
   static const marginTop = 2 * PdfPageFormat.mm;
   static const marginBottom = 4 * PdfPageFormat.mm;
 

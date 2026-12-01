@@ -335,12 +335,12 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
     final qr = r.cashierQrPayload;
     final orderNo = r.fujitsuOrderId ?? r.receiptNumber;
 
-    // Preview mirrors the thermal PDF: ~68mm content + L/R safety padding.
+    // Preview mirrors the thermal PDF: ~64mm content, shifted left (wide right pad).
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 280),
+        constraints: const BoxConstraints(maxWidth: 260),
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(14, 8, 20, 20),
+          padding: const EdgeInsets.fromLTRB(4, 8, 28, 20),
           children: [
             const Text(
               'إيصال تحضير طلب توصيل',
