@@ -713,11 +713,14 @@ Future<void> _confirmOrder(
   final messenger = ScaffoldMessenger.of(context);
   final l10n = AppLocalizations.of(context)!;
   final controller = ref.read(phoneOrderControllerProvider.notifier);
-  final current = ref.read(phoneOrderControllerProvider).paymentMethod;
+  final current = ref.read(phoneOrderControllerProvider);
+
+  // Immediate client-side lock — disables the button before any dialog await.
+  if (!current.canSubmit) return;
 
   final confirmedPayment = await showPaymentConfirmDialog(
     context,
-    current: current,
+    current: current.paymentMethod,
   );
   if (confirmedPayment == null || !context.mounted) return;
   controller.setPayment(confirmedPayment);
@@ -738,6 +741,9 @@ Future<void> _confirmOrder(
     }
   }
 
+  // Lock again right before the network call (covers double-tap after dialog).
+  if (!controller.beginSubmitLock()) return;
+
   void fail(String message) => messenger
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(
@@ -745,7 +751,7 @@ Future<void> _confirmOrder(
       content: Text(message),
     ));
   try {
-    final orderId = await controller.submit();
+    final orderId = await controller.submit(alreadyLocked: true);
     ref.invalidate(takerTodayOrdersProvider);
     messenger
       ..hideCurrentSnackBar()
@@ -755,8 +761,10 @@ Future<void> _confirmOrder(
       ));
     onPlaced?.call(orderId);
   } on PhoneOrderFailure catch (failure) {
+    controller.releaseSubmitLock();
     fail(failure.message);
   } catch (error) {
+    controller.releaseSubmitLock();
     fail(l10n.phoneOrderFailed('$error'));
   }
 }
@@ -1746,6 +1754,35 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                         ),
                       ],
                     ),
+                  ),
+                  IconButton(
+                    key: const Key('phone-order-products-refresh'),
+                    tooltip: 'تحديث أسعار ومخزون المنتجات',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      try {
+                        await ref
+                            .read(productsLocalCacheProvider)
+                            .ensureLoaded(forceRefresh: true);
+                        ref.invalidate(phoneOrderProductsProvider);
+                        if (!context.mounted) return;
+                        messenger
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(const SnackBar(
+                            content: Text('تم تحديث قائمة المنتجات'),
+                          ));
+                      } catch (error) {
+                        if (!context.mounted) return;
+                        messenger
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(SnackBar(
+                            backgroundColor: AppColors.secondary,
+                            content: Text('تعذر تحديث المنتجات: $error'),
+                          ));
+                      }
+                    },
+                    icon: const Icon(Icons.sync_rounded),
                   ),
                   IconButton(
                     key: const Key('phone-order-search-dismiss'),

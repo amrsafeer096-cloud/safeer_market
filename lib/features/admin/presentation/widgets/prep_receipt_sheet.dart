@@ -9,6 +9,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_palette.dart';
+import '../../data/invoice_lookup_service.dart';
 import '../../data/prep_receipt_pdf.dart';
 import '../../domain/prep_receipt.dart';
 
@@ -74,8 +75,13 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
       if (raw is! Map) {
         throw Exception('استجابة غير متوقعة من السيرفر');
       }
-      final receipt =
+      var receipt =
           PrepReceipt.fromJson(Map<String, dynamic>.from(raw));
+      receipt = await enrichPrepReceiptProductMeta(
+        Supabase.instance.client,
+        receipt,
+      );
+      if (!mounted) return;
       setState(() {
         _receipt = receipt;
         _loading = false;
@@ -440,42 +446,67 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
             for (final item in r.items) ...[
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 3),
-                      decoration: BoxDecoration(
-                        border: Border.all(color: palette.border, width: 1.2),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        item.quantityLabel,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w900,
-                          fontSize: 13,
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 3),
+                          decoration: BoxDecoration(
+                            border:
+                                Border.all(color: palette.border, width: 1.2),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            item.quantityLabel,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            item.productName,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 14,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          AppCurrency.of(item.lineTotal),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if ((item.barcode?.trim().isNotEmpty ?? false) ||
+                        item.stockLabel != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2, right: 2),
+                        child: Text(
+                          [
+                            if (item.barcode?.trim().isNotEmpty ?? false)
+                              item.barcode!.trim(),
+                            if (item.stockLabel != null)
+                              'المخزون: ${item.stockLabel}',
+                          ].join('  •  '),
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.grey.shade800,
+                            height: 1.2,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        item.productName,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w900,
-                          fontSize: 14,
-                          height: 1.2,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      AppCurrency.of(item.lineTotal),
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w900,
-                        fontSize: 13,
-                      ),
-                    ),
                   ],
                 ),
               ),

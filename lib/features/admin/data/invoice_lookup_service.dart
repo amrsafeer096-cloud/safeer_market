@@ -125,9 +125,14 @@ Future<PrepReceipt> loadInvoicePreview(
       if (raw is Map) {
         final receipt =
             PrepReceipt.fromJson(Map<String, dynamic>.from(raw));
-        return _withDriverNoQr(
-          receipt,
-          driverName: order['driver_name']?.toString(),
+        final enriched = await enrichPrepReceiptProductMeta(client, receipt);
+        return enriched.copyWith(
+          qrPayload: '',
+          waitingFujitsu: false,
+          driverName: (order['driver_name']?.toString().trim().isNotEmpty ??
+                  false)
+              ? order['driver_name'].toString().trim()
+              : enriched.driverName,
         );
       }
     } catch (_) {
@@ -138,42 +143,66 @@ Future<PrepReceipt> loadInvoicePreview(
   return _buildFromOrderRow(client, order);
 }
 
-PrepReceipt _withDriverNoQr(
-  PrepReceipt receipt, {
-  String? driverName,
-}) {
-  return PrepReceipt(
-    orderId: receipt.orderId,
-    receiptNumber: receipt.receiptNumber,
-    qrPayload: '',
-    storeName: receipt.storeName,
-    branchName: receipt.branchName,
-    branchCode: receipt.branchCode,
-    createdAt: receipt.createdAt,
-    deliveryFee: receipt.deliveryFee,
-    totalAmount: receipt.totalAmount,
-    items: receipt.items,
-    waitingFujitsu: false,
-    fujitsuOrderId: receipt.fujitsuOrderId,
-    fujitsuCustomerNo: receipt.fujitsuCustomerNo,
-    fujitsuAddressId: receipt.fujitsuAddressId,
-    takerName: receipt.takerName,
-    preparerName: receipt.preparerName,
-    driverName: (driverName?.trim().isNotEmpty ?? false)
-        ? driverName!.trim()
-        : receipt.driverName,
-    customerName: receipt.customerName,
-    customerPhone: receipt.customerPhone,
-    customerPhone2: receipt.customerPhone2,
-    address: receipt.address,
-    deliveryArea: receipt.deliveryArea,
-    paymentMethod: receipt.paymentMethod,
-    posCustomerId: receipt.posCustomerId,
-    fujitsuZoneId: receipt.fujitsuZoneId,
-    orderSource: receipt.orderSource,
-    commitPrices: receipt.commitPrices,
-    pilotNo: receipt.pilotNo,
+/// Fills missing [PrepReceiptItem.stockQuantity] / [PrepReceiptItem.imageUrl]
+/// from `products` (by barcode). No-op when every item already has both.
+Future<PrepReceipt> enrichPrepReceiptProductMeta(
+  SupabaseClient client,
+  PrepReceipt receipt,
+) async {
+  final needsMeta = receipt.items.any(
+    (item) =>
+        item.stockQuantity == null ||
+        (item.imageUrl == null || item.imageUrl!.trim().isEmpty),
   );
+  if (!needsMeta) return receipt;
+
+  final barcodes = <String>{
+    for (final item in receipt.items)
+      if ((item.barcode ?? '').trim().isNotEmpty) item.barcode!.trim(),
+  };
+  if (barcodes.isEmpty) return receipt;
+
+  try {
+    final rows = await client
+        .from('products')
+        .select('barcode, stock_quantity, image_url')
+        .inFilter('barcode', barcodes.toList());
+    final byBarcode = <String, Map<String, dynamic>>{};
+    for (final row in rows as List) {
+      final map = Map<String, dynamic>.from(row as Map);
+      final code = map['barcode']?.toString().trim();
+      if (code == null || code.isEmpty) continue;
+      byBarcode[code] = map;
+    }
+    if (byBarcode.isEmpty) return receipt;
+
+    final items = <PrepReceiptItem>[];
+    for (final item in receipt.items) {
+      final code = item.barcode?.trim();
+      final meta = (code == null || code.isEmpty) ? null : byBarcode[code];
+      if (meta == null) {
+        items.add(item);
+        continue;
+      }
+      final stock = switch (meta['stock_quantity']) {
+        final num n => n,
+        final String t => num.tryParse(t.trim()),
+        _ => null,
+      };
+      final image = meta['image_url']?.toString().trim();
+      items.add(
+        item.copyWith(
+          stockQuantity: item.stockQuantity ?? stock,
+          imageUrl: (item.imageUrl?.trim().isNotEmpty ?? false)
+              ? item.imageUrl
+              : (image == null || image.isEmpty ? null : image),
+        ),
+      );
+    }
+    return receipt.copyWith(items: items);
+  } catch (_) {
+    return receipt;
+  }
 }
 
 Future<PrepReceipt> _buildFromOrderRow(
@@ -198,7 +227,8 @@ Future<PrepReceipt> _buildFromOrderRow(
       .from('order_items')
       .select(
         'id, quantity, price_at_time, weight_in_grams, '
-        'products(name, barcode, price, discount_price, category)',
+        'products(name, barcode, price, discount_price, category, '
+        'stock_quantity, image_url)',
       )
       .eq('order_id', orderId);
 
@@ -218,6 +248,8 @@ Future<PrepReceipt> _buildFromOrderRow(
       'list_price': p['price'],
       'discount_price': p['discount_price'],
       'category_name': p['category'],
+      'stock_quantity': p['stock_quantity'],
+      'image_url': p['image_url'],
     }));
   }
 

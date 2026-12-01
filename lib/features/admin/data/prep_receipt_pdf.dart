@@ -174,6 +174,24 @@ abstract final class PrepReceiptPdf {
                         ),
                       ],
                     ),
+                    if ((item.barcode?.trim().isNotEmpty ?? false) ||
+                        item.stockLabel != null)
+                      pw.Padding(
+                        padding: const pw.EdgeInsets.only(top: 1, right: 2),
+                        child: pw.Text(
+                          [
+                            if (item.barcode?.trim().isNotEmpty ?? false)
+                              item.barcode!.trim(),
+                            if (item.stockLabel != null)
+                              'المخزون: ${item.stockLabel}',
+                          ].join('  •  '),
+                          style: pw.TextStyle(
+                            font: font,
+                            fontSize: 7.5,
+                            color: PdfColors.grey800,
+                          ),
+                        ),
+                      ),
                     if (item.trimmedNotes case final note?)
                       pw.Padding(
                         padding: const pw.EdgeInsets.only(top: 1, right: 2),

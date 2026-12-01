@@ -107,6 +107,7 @@ abstract class PhoneOrdersRepository {
     PhoneOrderPayment paymentMethod = PhoneOrderPayment.cash,
     PaymentReceiptImage? receipt,
     bool isSupplemental = false,
+    String? clientRequestId,
   });
 
   /// True when this customer already has a non-cancelled order created today

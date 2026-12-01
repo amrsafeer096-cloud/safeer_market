@@ -60,10 +60,12 @@ import threading
 import time
 import traceback
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, TypeVar
 
+import httpx
 import pyodbc
 from supabase import Client, create_client
+from supabase.lib.client_options import SyncClientOptions
 
 # ==========================================
 # 1. إعدادات سوبابيز (نفس sync_direct.py)
@@ -75,7 +77,113 @@ SUPABASE_KEY = (
     "InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc5MDg1ODQ4MiwiZXhwIjoyMTA2NDM0NDgyfQ."
     "mYevkOHQRX0dYIl73LMm8XI37yd5_i5paUU23uhpUVE"
 )
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+_T = TypeVar("_T")
+_supabase_tls = threading.local()
+
+
+def _is_transient_supabase_error(exc: BaseException) -> bool:
+    """WinError 10035 / HTTP/2 RemoteProtocolError — recreate the client."""
+    msg = str(exc).lower()
+    name = type(exc).__name__.lower()
+    return any(
+        token in msg or token in name
+        for token in (
+            "10035",
+            "remoteprotocolerror",
+            "server disconnected",
+            "connection reset",
+            "connection aborted",
+            "readerror",
+            "writeerror",
+            "broken pipe",
+            "temporarily unavailable",
+        )
+    )
+
+
+def _new_supabase_client() -> Client:
+    """One HTTP/1.1 client per caller — HTTP/2 multiplex is not thread-safe."""
+    http = httpx.Client(
+        http2=False,
+        timeout=httpx.Timeout(60.0, connect=15.0),
+    )
+    return create_client(
+        SUPABASE_URL,
+        SUPABASE_KEY,
+        options=SyncClientOptions(httpx_client=http),
+    )
+
+
+def _close_supabase_client(client: Optional[Client]) -> None:
+    if client is None:
+        return
+    try:
+        session = getattr(client, "postgrest", None)
+        session = getattr(session, "session", None) or getattr(
+            client, "_session", None
+        )
+        # Prefer closing the httpx client we injected.
+        http = getattr(client, "options", None)
+        http_client = getattr(http, "httpx_client", None) if http else None
+        if http_client is not None:
+            http_client.close()
+    except Exception:
+        pass
+
+
+def get_supabase() -> Client:
+    client = getattr(_supabase_tls, "client", None)
+    if client is None:
+        client = _new_supabase_client()
+        _supabase_tls.client = client
+    return client
+
+
+def reset_supabase() -> Client:
+    """Drop the thread-local client after a protocol / socket failure."""
+    old = getattr(_supabase_tls, "client", None)
+    _close_supabase_client(old)
+    client = _new_supabase_client()
+    _supabase_tls.client = client
+    return client
+
+
+def supabase_call(fn: Callable[[Client], _T], *, retries: int = 2) -> _T:
+    """Run [fn] with automatic client recreate on transient HTTP errors."""
+    last: Optional[BaseException] = None
+    for attempt in range(retries + 1):
+        try:
+            return fn(get_supabase())
+        except Exception as exc:
+            last = exc
+            if attempt >= retries or not _is_transient_supabase_error(exc):
+                raise
+            log(
+                f"⚠️ supabase transient error "
+                f"(retry {attempt + 1}/{retries}): {exc}"
+            )
+            reset_supabase()
+            time.sleep(0.25 * (attempt + 1))
+    assert last is not None
+    raise last
+
+
+class _SupabaseProxy:
+    """Module-level `supabase.table(...)` keeps working; resolves per-thread."""
+
+    def table(self, *args: Any, **kwargs: Any) -> Any:
+        return get_supabase().table(*args, **kwargs)
+
+    def rpc(self, *args: Any, **kwargs: Any) -> Any:
+        return get_supabase().rpc(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(get_supabase(), name)
+
+
+# Back-compat name used throughout this module (now thread-local + HTTP/1.1).
+supabase: Any = _SupabaseProxy()
 
 # ==========================================
 # 2. إعدادات سيستم المحل (فوجيتسو) — نفس sync_direct.py
@@ -1945,35 +2053,42 @@ def fetch_pending_orders() -> list[dict[str, Any]]:
     Syncs immediately after «إتمام وتسجيل الطلب» into إنتظار التجهيز (2)
     with empty picker — does NOT wait for a preparer.
     """
-    res = (
-        supabase.table("orders")
-        .select(
-            "id, created_at, status, preparer_name, taker_name, "
-            "customer_name, customer_phone, address_details, delivery_fee, "
-            "total_amount, payment_method, order_source, pos_customer_id, "
-            "fujitsu_order_id, fujitsu_address_id, fujitsu_synced_at"
+
+    def _run(client: Client) -> list[dict[str, Any]]:
+        res = (
+            client.table("orders")
+            .select(
+                "id, created_at, status, preparer_name, taker_name, "
+                "customer_name, customer_phone, address_details, delivery_fee, "
+                "total_amount, payment_method, order_source, pos_customer_id, "
+                "fujitsu_order_id, fujitsu_address_id, fujitsu_synced_at"
+            )
+            .is_("fujitsu_order_id", "null")
+            .neq("status", "cancelled")
+            .neq("status", "canceled")
+            .order("created_at")
+            .limit(20)
+            .execute()
         )
-        .is_("fujitsu_order_id", "null")
-        .neq("status", "cancelled")
-        .neq("status", "canceled")
-        .order("created_at")
-        .limit(20)
-        .execute()
-    )
-    return list(res.data or [])
+        return list(res.data or [])
+
+    return supabase_call(_run)
 
 
 def fetch_order_items(order_id: str) -> list[dict[str, Any]]:
-    res = (
-        supabase.table("order_items")
-        .select(
-            "id, quantity, price_at_time, weight_in_grams, notes, "
-            "products(name, barcode, price, discount_price)"
+    def _run(client: Client) -> list[dict[str, Any]]:
+        res = (
+            client.table("order_items")
+            .select(
+                "id, quantity, price_at_time, weight_in_grams, notes, "
+                "products(name, barcode, price, discount_price)"
+            )
+            .eq("order_id", order_id)
+            .execute()
         )
-        .eq("order_id", order_id)
-        .execute()
-    )
-    return res.data or []
+        return res.data or []
+
+    return supabase_call(_run)
 
 
 def insert_hd_order(
@@ -1998,8 +2113,13 @@ def insert_hd_order(
     line_count: int,
     order_source: int,
     commit_prices: int = 0,
+    reserved1: Optional[str] = None,
 ) -> float:
-    """Insert header. Persisted TotalValue = NetTotalValue (Trusty)."""
+    """Insert header. Persisted TotalValue = NetTotalValue (Trusty).
+
+    [reserved1] stores the Supabase `orders.id` so a failed write-back cannot
+    cause a second Fujitsu insert for the same app order.
+    """
     now = datetime.now()
     order_day = datetime(order_date.year, order_date.month, order_date.day)
     net_total = (
@@ -2073,10 +2193,57 @@ def insert_hd_order(
             address_id,
             commit_prices,
             APP_VERSION,
-            APP_VERSION,
+            truncate(reserved1, 100) if reserved1 else None,
         ),
     )
     return net_total
+
+
+def find_existing_fujitsu_order(
+    cursor,
+    *,
+    supabase_order_id: str,
+    customer_no: int,
+    total_value: float,
+    line_count: int,
+) -> Optional[tuple[int, int, datetime]]:
+    """Return (OrderId, OrderNo, OrderDate) if this app order was already inserted.
+
+    1) Exact match on Reserved1 = Supabase UUID (preferred).
+    2) Fallback: same CustomerNo + OrderLineCount + TotalValue within 5 minutes
+       (covers rows inserted before Reserved1 was populated).
+    """
+    sid = truncate(supabase_order_id, 100)
+    if sid:
+        cursor.execute(
+            """
+            SELECT TOP 1 OrderId, OrderNo, OrderDate
+            FROM hd_orders
+            WHERE Reserved1 = ?
+            ORDER BY CreatedTime DESC
+            """,
+            (sid,),
+        )
+        row = cursor.fetchone()
+        if row:
+            return int(row[0]), int(row[1] or 0), row[2]
+
+    cursor.execute(
+        """
+        SELECT TOP 1 OrderId, OrderNo, OrderDate
+        FROM hd_orders
+        WHERE CustomerNo = ?
+          AND OrderLineCount = ?
+          AND ABS(CAST(TotalValue AS float) - ?) < 0.51
+          AND CreatedTime >= DATEADD(minute, -5, GETDATE())
+        ORDER BY CreatedTime DESC
+        """,
+        (int(customer_no), int(line_count), float(total_value)),
+    )
+    row = cursor.fetchone()
+    if row:
+        return int(row[0]), int(row[1] or 0), row[2]
+    return None
 
 
 def insert_hd_order_item(
@@ -2297,41 +2464,18 @@ def sync_one_order(order: dict[str, Any]) -> None:
         _ = preparer  # reserved for status-3 sync only
         picker_id, picker_name = 0, ""
 
-        fujitsu_order_id, seq, working_date = allocate_daily_order_identity(cursor)
-        fujitsu_order_id_str = str(fujitsu_order_id)
-        # OrderDate must match Trusty ServerWorkingDate used in OrderId /
-        # GetPrepOrders (shift-hours business day — not calendar midnight).
-        order_date = datetime(
-            working_date.year, working_date.month, working_date.day
-        )
-
-        # Hard guard: never overwrite an existing Fujitsu order header.
-        cursor.execute(
-            "SELECT 1 FROM hd_orders WHERE OrderId = ?",
-            (fujitsu_order_id,),
-        )
-        if cursor.fetchone():
-            raise RuntimeError(
-                f"OrderId {fujitsu_order_id_str} already exists — refusing overwrite"
-            )
-
         barcodes = [
             str(product_of(it).get("barcode") or "").strip() for it in items
         ]
         discounts = fetch_active_discounts(cursor, barcodes)
 
-        # Insert lines first in memory totals, then header with NetTotalValue.
-        # Actually Trusty saves header then items; we need merchandise sum first.
-        # Compute using the same formulas without writing, then write header+items.
-        # Simpler: write header with placeholder, update after lines — but
-        # Trusty writes NetTotal in one shot. We pre-calc via a dry pass of math.
+        # Pre-calc merchandise (same formulas as insert) before allocating OrderId.
         merchandise = 0.0
         line_payloads: list[tuple[dict[str, Any], Optional[dict[str, Any]]]] = []
         for item in items:
             product = product_of(item)
             bc = str(product.get("barcode") or "").strip()
             disc = discounts.get(bc)
-            # Approximate merchandise with the same insert math (lookup retail).
             fj = lookup_item(cursor, bc) if bc else None
             qty, charged = line_qty_and_unit_price(item)
             list_price = float(product.get("price") or charged)
@@ -2350,69 +2494,118 @@ def sync_one_order(order: dict[str, Any]) -> None:
             merchandise += line_total
             line_payloads.append((item, disc))
 
-        net_total = insert_hd_order(
-            cursor,
-            order_id=fujitsu_order_id,
-            order_date=order_date,
-            order_no=seq,
-            picker_id=picker_id,
-            picker_name=picker_name,
-            taker_name=taker,
-            customer_no=customer_no,
-            customer_name=name,
-            customer_phone=phone or "0",
-            shipping_address=address or "بدون عنوان",
-            address_id=address_id,
-            payment_method=pay,
-            delivery_fees=delivery_fee,
-            merchandise_total=merchandise,
-            order_discount=0.0,
-            additional_fees=0.0,
-            line_count=len(line_payloads),
-            order_source=order_source,
-            commit_prices=0,
+        expected_net = (
+            float(merchandise) - 0.0 + float(delivery_fee) + 0.0
         )
 
-        for line_no, (item, disc) in enumerate(line_payloads):
-            insert_hd_order_item(
+        # Hard dedup: if write-back failed after a prior insert, link don't re-insert.
+        existing = find_existing_fujitsu_order(
+            cursor,
+            supabase_order_id=order_id,
+            customer_no=customer_no,
+            total_value=expected_net,
+            line_count=len(line_payloads),
+        )
+        if existing is not None:
+            fujitsu_order_id, seq, order_date_raw = existing
+            fujitsu_order_id_str = str(fujitsu_order_id)
+            if isinstance(order_date_raw, datetime):
+                order_date = order_date_raw
+            else:
+                order_date = datetime.now()
+            net_total = expected_net
+            # Persist any customer/address touch from above; no new hd_orders row.
+            conn.commit()
+            log(
+                f"↩️ relink order {order_id[:8]}… → existing Fujitsu "
+                f"{fujitsu_order_id_str} (skip insert)"
+            )
+        else:
+            fujitsu_order_id, seq, working_date = allocate_daily_order_identity(
+                cursor
+            )
+            fujitsu_order_id_str = str(fujitsu_order_id)
+            # OrderDate must match Trusty ServerWorkingDate used in OrderId /
+            # GetPrepOrders (shift-hours business day — not calendar midnight).
+            order_date = datetime(
+                working_date.year, working_date.month, working_date.day
+            )
+
+            # Hard guard: never overwrite an existing Fujitsu order header.
+            cursor.execute(
+                "SELECT 1 FROM hd_orders WHERE OrderId = ?",
+                (fujitsu_order_id,),
+            )
+            if cursor.fetchone():
+                raise RuntimeError(
+                    f"OrderId {fujitsu_order_id_str} already exists — "
+                    "refusing overwrite"
+                )
+
+            net_total = insert_hd_order(
                 cursor,
                 order_id=fujitsu_order_id,
-                order_no=seq,
                 order_date=order_date,
-                line_no=line_no,
-                customer_no=customer_no,
+                order_no=seq,
                 picker_id=picker_id,
                 picker_name=picker_name,
-                item=item,
-                discount_info=disc,
+                taker_name=taker,
+                customer_no=customer_no,
+                customer_name=name,
+                customer_phone=phone or "0",
+                shipping_address=address or "بدون عنوان",
+                address_id=address_id,
+                payment_method=pay,
+                delivery_fees=delivery_fee,
+                merchandise_total=merchandise,
+                order_discount=0.0,
+                additional_fees=0.0,
+                line_count=len(line_payloads),
+                order_source=order_source,
+                commit_prices=0,
+                reserved1=order_id,
             )
 
-        cursor.execute(
-            """
-            SELECT COUNT(*) FROM hd_order_items
-            WHERE OrderId = ? AND OrderVersion = ?
-            """,
-            (fujitsu_order_id, ORDER_VERSION),
-        )
-        inserted = int((cursor.fetchone() or [0])[0] or 0)
-        if inserted != len(line_payloads):
-            raise RuntimeError(
-                f"hd_order_items count mismatch for {fujitsu_order_id_str}: "
-                f"expected {len(line_payloads)}, got {inserted}"
+            for line_no, (item, disc) in enumerate(line_payloads):
+                insert_hd_order_item(
+                    cursor,
+                    order_id=fujitsu_order_id,
+                    order_no=seq,
+                    order_date=order_date,
+                    line_no=line_no,
+                    customer_no=customer_no,
+                    picker_id=picker_id,
+                    picker_name=picker_name,
+                    item=item,
+                    discount_info=disc,
+                )
+
+            cursor.execute(
+                """
+                SELECT COUNT(*) FROM hd_order_items
+                WHERE OrderId = ? AND OrderVersion = ?
+                """,
+                (fujitsu_order_id, ORDER_VERSION),
+            )
+            inserted = int((cursor.fetchone() or [0])[0] or 0)
+            if inserted != len(line_payloads):
+                raise RuntimeError(
+                    f"hd_order_items count mismatch for {fujitsu_order_id_str}: "
+                    f"expected {len(line_payloads)}, got {inserted}"
+                )
+
+            # EndOrder → WaitingPicking (2). Log Taking(1) → WaitingPicking(2).
+            insert_hd_order_log(
+                cursor,
+                order_id=fujitsu_order_id,
+                order_date=order_date,
+                order_no=seq,
+                old_status=1,
+                new_status=STATUS_WAITING_PREP,
+                notes="safeer_market sync",
             )
 
-        # EndOrder → WaitingPicking (2). Log Taking(1) → WaitingPicking(2).
-        insert_hd_order_log(
-            cursor,
-            order_id=fujitsu_order_id,
-            order_date=order_date,
-            order_no=seq,
-            old_status=1,
-            new_status=STATUS_WAITING_PREP,
-            notes="safeer_market sync",
-        )
-
-        conn.commit()
+            conn.commit()
 
         qr = build_qr(
             order_id=fujitsu_order_id_str,
@@ -2434,12 +2627,19 @@ def sync_one_order(order: dict[str, Any]) -> None:
             "fujitsu_status_code": STATUS_WAITING_PREP,
             "fujitsu_status_synced_at": utc_now_iso(),
         }
-        try:
-            supabase.table("orders").update(write_back).eq("id", order_id).execute()
-        except Exception:
-            write_back.pop("fujitsu_status_code", None)
-            write_back.pop("fujitsu_status_synced_at", None)
-            supabase.table("orders").update(write_back).eq("id", order_id).execute()
+
+        def _write_back(client: Client) -> None:
+            try:
+                client.table("orders").update(write_back).eq(
+                    "id", order_id
+                ).execute()
+            except Exception:
+                slim = dict(write_back)
+                slim.pop("fujitsu_status_code", None)
+                slim.pop("fujitsu_status_synced_at", None)
+                client.table("orders").update(slim).eq("id", order_id).execute()
+
+        supabase_call(_write_back)
 
         write_back_customer_link(
             pos_customer_id=pos_customer_id,
@@ -2453,16 +2653,20 @@ def sync_one_order(order: dict[str, Any]) -> None:
 
         log(
             f"✅ synced order {order_id[:8]}… → Fujitsu {fujitsu_order_id_str} "
-            f"(customer {customer_no}, address {address_id}, net={net_total:.2f}, qr={qr})"
+            f"(customer {customer_no}, address {address_id}, "
+            f"net={net_total:.2f}, qr={qr})"
         )
     except Exception as exc:
         conn.rollback()
         err = str(exc)[:500]
         log(f"❌ sync failed for {order_id}: {err}")
         try:
-            supabase.table("orders").update(
-                {"fujitsu_sync_error": err}
-            ).eq("id", order_id).execute()
+            def _err(client: Client) -> None:
+                client.table("orders").update(
+                    {"fujitsu_sync_error": err}
+                ).eq("id", order_id).execute()
+
+            supabase_call(_err, retries=1)
         except Exception:
             pass
         raise
@@ -4135,18 +4339,21 @@ def _fetch_preparing_orders_for_cashier() -> list[dict[str, Any]]:
         "fujitsu_status_code, fujitsu_invoice_code"
     )
     try:
-        res = (
-            supabase.table("orders")
-            .select(select_cols)
-            .eq("status", "preparing")
-            .is_("prep_completed_at", "null")
-            .not_.is_("fujitsu_order_id", "null")
-            .neq("fujitsu_order_id", "SKIPPED")
-            .order("created_at", desc=True)
-            .limit(60)
-            .execute()
-        )
-        return res.data or []
+        def _run(client: Client) -> list[dict[str, Any]]:
+            res = (
+                client.table("orders")
+                .select(select_cols)
+                .eq("status", "preparing")
+                .is_("prep_completed_at", "null")
+                .not_.is_("fujitsu_order_id", "null")
+                .neq("fujitsu_order_id", "SKIPPED")
+                .order("created_at", desc=True)
+                .limit(60)
+                .execute()
+            )
+            return res.data or []
+
+        return supabase_call(_run)
     except Exception as exc:
         msg = str(exc).lower()
         if "fujitsu_invoice_code" in msg:
@@ -4349,9 +4556,11 @@ _cashier_sql = _PersistentSqlConnection(label="cashier")
 
 def _cashier_fast_loop() -> None:
     """Dedicated 1.5s poller — never blocked by staff/order sync."""
+    # Own Supabase HTTP/1.1 client — never share with the main loop thread.
+    reset_supabase()
     log(
         f"⚡ cashier auto-complete thread started "
-        f"(every {CASHIER_POLL_SECONDS}s)"
+        f"(every {CASHIER_POLL_SECONDS}s, dedicated supabase client)"
     )
     while True:
         started = time.monotonic()
@@ -4365,8 +4574,12 @@ def _cashier_fast_loop() -> None:
                     )
                 )
         except Exception as exc:
-            log(f"⚠️ cashier fast loop error: {exc}")
-            traceback.print_exc()
+            if _is_transient_supabase_error(exc):
+                log(f"⚠️ cashier supabase reset after: {exc}")
+                reset_supabase()
+            else:
+                log(f"⚠️ cashier fast loop error: {exc}")
+                traceback.print_exc()
         elapsed = time.monotonic() - started
         time.sleep(max(0.05, CASHIER_POLL_SECONDS - elapsed))
 

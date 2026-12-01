@@ -250,6 +250,7 @@ class _FakePhoneOrders implements PhoneOrdersRepository {
     PhoneOrderPayment paymentMethod = PhoneOrderPayment.cash,
     PaymentReceiptImage? receipt,
     bool isSupplemental = false,
+    String? clientRequestId,
   }) async {
     if (placeFailure != null) throw placeFailure!;
     placed.add((customer: customer, lines: lines, fee: deliveryFee));

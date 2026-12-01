@@ -81,6 +81,45 @@ class PrepReceipt {
 
   final List<PrepReceiptItem> items;
 
+  PrepReceipt copyWith({
+    String? qrPayload,
+    bool? waitingFujitsu,
+    String? driverName,
+    List<PrepReceiptItem>? items,
+  }) {
+    return PrepReceipt(
+      orderId: orderId,
+      receiptNumber: receiptNumber,
+      qrPayload: qrPayload ?? this.qrPayload,
+      storeName: storeName,
+      branchName: branchName,
+      branchCode: branchCode,
+      createdAt: createdAt,
+      deliveryFee: deliveryFee,
+      totalAmount: totalAmount,
+      items: items ?? this.items,
+      waitingFujitsu: waitingFujitsu ?? this.waitingFujitsu,
+      fujitsuOrderId: fujitsuOrderId,
+      fujitsuCustomerNo: fujitsuCustomerNo,
+      fujitsuAddressId: fujitsuAddressId,
+      fujitsuSyncError: fujitsuSyncError,
+      takerName: takerName,
+      preparerName: preparerName,
+      driverName: driverName ?? this.driverName,
+      customerName: customerName,
+      customerPhone: customerPhone,
+      customerPhone2: customerPhone2,
+      address: address,
+      deliveryArea: deliveryArea,
+      paymentMethod: paymentMethod,
+      posCustomerId: posCustomerId,
+      fujitsuZoneId: fujitsuZoneId,
+      orderSource: orderSource,
+      commitPrices: commitPrices,
+      pilotNo: pilotNo,
+    );
+  }
+
   /// Piece counts + one per weighted line (matches receipt «عدد الأصناف»).
   int get itemCount => items.fold<int>(
         0,
@@ -244,6 +283,8 @@ class PrepReceiptItem {
     this.weightInGrams,
     this.notes,
     this.isWeightBased = false,
+    this.stockQuantity,
+    this.imageUrl,
   });
 
   final String productName;
@@ -269,6 +310,53 @@ class PrepReceiptItem {
   final String categoryName;
   final int? weightInGrams;
   final bool isWeightBased;
+
+  /// Live `products.stock_quantity` when available (prep receipt / share).
+  final num? stockQuantity;
+
+  /// Product photo URL for customer share cards.
+  final String? imageUrl;
+
+  /// Compact stock for receipt subtitle, e.g. `14` or `1.25`.
+  String? get stockLabel {
+    final stock = stockQuantity;
+    if (stock == null) return null;
+    if (stock == stock.roundToDouble()) return '${stock.round()}';
+    var text = stock.toStringAsFixed(3);
+    text = text.replaceFirst(RegExp(r'0+$'), '');
+    text = text.replaceFirst(RegExp(r'\.$'), '');
+    return text;
+  }
+
+  PrepReceiptItem copyWith({
+    String? productName,
+    String? barcode,
+    int? quantity,
+    double? unitPrice,
+    double? lineTotal,
+    double? listPrice,
+    String? categoryName,
+    int? weightInGrams,
+    String? notes,
+    bool? isWeightBased,
+    num? stockQuantity,
+    String? imageUrl,
+  }) {
+    return PrepReceiptItem(
+      productName: productName ?? this.productName,
+      barcode: barcode ?? this.barcode,
+      quantity: quantity ?? this.quantity,
+      unitPrice: unitPrice ?? this.unitPrice,
+      lineTotal: lineTotal ?? this.lineTotal,
+      listPrice: listPrice ?? this.listPrice,
+      categoryName: categoryName ?? this.categoryName,
+      weightInGrams: weightInGrams ?? this.weightInGrams,
+      notes: notes ?? this.notes,
+      isWeightBased: isWeightBased ?? this.isWeightBased,
+      stockQuantity: stockQuantity ?? this.stockQuantity,
+      imageUrl: imageUrl ?? this.imageUrl,
+    );
+  }
 
   /// `500 جم`, `1.3 كجم`, or `5 قطعة`.
   String get quantityLabel {
@@ -329,6 +417,14 @@ class PrepReceiptItem {
     final hasExplicitLine = json.containsKey('line_total');
     final explicitLine = money(json['line_total']);
 
+    num? stock;
+    final stockRaw = json['stock_quantity'];
+    if (stockRaw is num) {
+      stock = stockRaw;
+    } else if (stockRaw is String) {
+      stock = num.tryParse(stockRaw.trim());
+    }
+
     if (isWeight && grams != null && grams > 0) {
       final kg = grams / 1000.0;
       // RPC sends unit_price=per-kg + line_total=line. Raw order_items
@@ -357,6 +453,8 @@ class PrepReceiptItem {
         weightInGrams: grams,
         notes: text('notes'),
         isWeightBased: true,
+        stockQuantity: stock,
+        imageUrl: text('image_url'),
       );
     }
 
@@ -373,6 +471,8 @@ class PrepReceiptItem {
       weightInGrams: null,
       notes: text('notes'),
       isWeightBased: false,
+      stockQuantity: stock,
+      imageUrl: text('image_url'),
     );
   }
 }

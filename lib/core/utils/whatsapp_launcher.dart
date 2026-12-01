@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../features/auth/domain/customer_phone.dart';
+import '../../features/home/presentation/widgets/whatsapp_icon.dart';
 
 /// Opens WhatsApp chat for [phone] (`wa.me`) in a new tab / external app.
 Future<void> openWhatsAppChat(
@@ -24,7 +25,7 @@ Future<void> openWhatsAppChat(
   }
 }
 
-/// Compact green WhatsApp affordance for phone fields / order headers.
+/// Compact official WhatsApp mark for phone fields / order headers.
 class WhatsAppIconButton extends StatelessWidget {
   const WhatsAppIconButton({
     super.key,
@@ -41,24 +42,18 @@ class WhatsAppIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final markSize = size + 4;
     return IconButton(
       tooltip: tooltip,
       visualDensity: VisualDensity.compact,
       padding: EdgeInsets.zero,
       constraints: BoxConstraints(minWidth: size + 12, minHeight: size + 12),
       onPressed: onPressed,
-      icon: Container(
-        width: size + 4,
-        height: size + 4,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: onPressed == null ? Colors.grey.shade300 : green,
-          shape: BoxShape.circle,
-        ),
-        child: Icon(
-          Icons.chat_rounded,
-          size: size * 0.72,
-          color: Colors.white,
+      icon: Opacity(
+        opacity: onPressed == null ? 0.45 : 1,
+        child: WhatsAppIcon(
+          size: markSize,
+          color: onPressed == null ? Colors.grey : green,
         ),
       ),
     );

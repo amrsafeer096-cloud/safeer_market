@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -12,12 +13,13 @@ import '../../../home/domain/entities/product.dart';
 import '../../domain/phone_order.dart';
 import '../../domain/product_search_filter.dart';
 import '../../domain/repositories/phone_orders_repository.dart';
+import '../products_local_cache.dart';
 
 /// Customers and orders go through the security-definer functions in
 /// 20261111010000_phone_orders.sql (staff only; prices come from
-/// `products`); product search reads `products` directly.
+/// `products`); product search reads `products` directly (or [productsCache]).
 class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
-  const SupabasePhoneOrdersRepository(this._client);
+  SupabasePhoneOrdersRepository(this._client);
 
   static const productLimit = 40;
   static const receiptsBucket = 'payment_receipts';
@@ -246,6 +248,10 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
     }
   }
 
+  /// Optional local catalog snapshot for instant search (web IndexedDB /
+  /// SharedPreferences). When ready, search never hits PostgREST.
+  ProductsLocalCache? productsCache;
+
   @override
   Future<List<Product>> searchProducts(
     String query, {
@@ -255,6 +261,19 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty && category == null) return const [];
+
+    final cache = productsCache;
+    if (cache != null && cache.isReady) {
+      // Warm / stale-while-revalidate in the background.
+      if (cache.isStale) unawaited(cache.ensureLoaded());
+      return cache.search(
+        trimmed,
+        category: category,
+        filter: filter,
+        offersOnly: offersOnly,
+        limit: productLimit,
+      );
+    }
 
     var request = _client.from('products').select(_productColumns);
     final wantOffers =
@@ -336,6 +355,7 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
     PhoneOrderPayment paymentMethod = PhoneOrderPayment.cash,
     PaymentReceiptImage? receipt,
     bool isSupplemental = false,
+    String? clientRequestId,
   }) async {
     String? receiptUrl;
     if (paymentMethod.needsReceipt) {
@@ -345,40 +365,62 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
       receiptUrl = await _uploadReceipt(receipt);
     }
 
-    final Object? orderId;
+    final params = <String, Object?>{
+      'p_user_id': customer.userId,
+      'p_pos_customer_id': customer.posCustomerId,
+      'p_customer_name': customer.fullName,
+      'p_customer_phone': customer.phone,
+      'p_address': customer.address,
+      'p_area': customer.zone,
+      'p_items': [
+        for (final line in lines)
+          {
+            'product_id': line.product.id,
+            'quantity': line.quantity,
+            if (line.weightInGrams case final grams?)
+              'weight_in_grams': grams,
+            if (line.trimmedNotes case final note?) 'notes': note,
+          },
+      ],
+      'p_delivery_fee': deliveryFee,
+      // Cash is the function's default, so a plain order still works on a
+      // database that hasn't had the payment migration yet.
+      if (paymentMethod != PhoneOrderPayment.cash) ...{
+        'p_payment_method': paymentMethod.value,
+        'p_payment_status': paymentMethod.paymentStatus,
+        if (receiptUrl != null) 'p_receipt_url': receiptUrl,
+      },
+      if (customer.fujitsuAddressId != null)
+        'p_fujitsu_address_id': customer.fujitsuAddressId,
+      if (isSupplemental) ...{
+        'p_is_supplemental': true,
+        'p_admin_note': 'طلب ملحق',
+      },
+      if (clientRequestId != null) 'p_client_request_id': clientRequestId,
+    };
+
+    Object? orderId;
     try {
-      orderId = await _rpc('place_phone_order', {
-        'p_user_id': customer.userId,
-        'p_pos_customer_id': customer.posCustomerId,
-        'p_customer_name': customer.fullName,
-        'p_customer_phone': customer.phone,
-        'p_address': customer.address,
-        'p_area': customer.zone,
-        'p_items': [
-          for (final line in lines)
-            {
-              'product_id': line.product.id,
-              'quantity': line.quantity,
-              if (line.weightInGrams case final grams?)
-                'weight_in_grams': grams,
-              if (line.trimmedNotes case final note?) 'notes': note,
-            },
-        ],
-        'p_delivery_fee': deliveryFee,
-        // Cash is the function's default, so a plain order still works on a
-        // database that hasn't had the payment migration yet.
-        if (paymentMethod != PhoneOrderPayment.cash) ...{
-          'p_payment_method': paymentMethod.value,
-          'p_payment_status': paymentMethod.paymentStatus,
-          if (receiptUrl != null) 'p_receipt_url': receiptUrl,
-        },
-        if (customer.fujitsuAddressId != null)
-          'p_fujitsu_address_id': customer.fujitsuAddressId,
-        if (isSupplemental) ...{
-          'p_is_supplemental': true,
-          'p_admin_note': 'طلب ملحق',
-        },
-      });
+      try {
+        orderId = await _client.rpc<Object?>(
+          'place_phone_order',
+          params: params,
+        );
+      } on PostgrestException catch (error) {
+        // Older DBs without p_client_request_id — retry without the key.
+        final detail = '${error.message} ${error.details ?? ''}';
+        if (clientRequestId != null &&
+            (error.code == 'PGRST202' ||
+                detail.contains('p_client_request_id'))) {
+          params.remove('p_client_request_id');
+          orderId = await _rpc('place_phone_order', params);
+        } else {
+          debugPrint(
+            'place_phone_order failed: ${error.code} ${error.message}',
+          );
+          throw PhoneOrderFailure(_message(error));
+        }
+      }
     } catch (_) {
       if (receiptUrl != null) await _removeReceipt(receiptUrl);
       rethrow;

@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -8,14 +10,36 @@ import '../../../../core/notifications/order_push_dispatcher.dart';
 import '../../../catalog/domain/main_categories.dart';
 import '../../../cart/domain/weight_options.dart';
 import '../../../home/domain/entities/product.dart';
+import '../../data/products_local_cache.dart';
 import '../../data/repositories/supabase_phone_orders_repository.dart';
 import '../../domain/phone_order.dart';
 import '../../domain/product_search_filter.dart';
 import '../../domain/repositories/phone_orders_repository.dart';
 import 'system_admin_providers.dart';
 
+/// Shared local product catalog for «تلقي الطلبات» (instant search).
+final productsLocalCacheProvider = Provider<ProductsLocalCache>((ref) {
+  final cache = ProductsLocalCache(ref.watch(supabaseClientProvider));
+  ref.onDispose(() {});
+  return cache;
+});
+
+/// Keeps the cache warm: load on first watch, refresh every 15 minutes.
+final productsLocalCacheKeeperProvider = Provider<void>((ref) {
+  final cache = ref.watch(productsLocalCacheProvider);
+  unawaited(cache.ensureLoaded());
+  final timer = Timer.periodic(ProductsLocalCache.refreshInterval, (_) {
+    unawaited(cache.ensureLoaded(forceRefresh: true));
+  });
+  ref.onDispose(timer.cancel);
+});
+
 final phoneOrdersRepositoryProvider = Provider<PhoneOrdersRepository>((ref) {
-  return SupabasePhoneOrdersRepository(ref.watch(supabaseClientProvider));
+  final repo = SupabasePhoneOrdersRepository(ref.watch(supabaseClientProvider));
+  repo.productsCache = ref.watch(productsLocalCacheProvider);
+  // Start background keep-alive whenever phone orders are used.
+  ref.watch(productsLocalCacheKeeperProvider);
+  return repo;
 });
 
 /// Bumped by the dashboard Esc handler so the product search popup dismisses.
@@ -38,7 +62,16 @@ typedef PhoneOrderProductQuery = ({
 });
 
 final phoneOrderProductsProvider = FutureProvider.autoDispose
-    .family<List<Product>, PhoneOrderProductQuery>((ref, query) {
+    .family<List<Product>, PhoneOrderProductQuery>((ref, query) async {
+  final cache = ref.watch(productsLocalCacheProvider);
+  // Prefer local snapshot; ensureLoaded is a no-op when already warm.
+  if (!cache.isReady) {
+    try {
+      await cache.ensureLoaded();
+    } catch (error) {
+      debugPrint('products cache warm failed, falling back to network: $error');
+    }
+  }
   return ref.watch(phoneOrdersRepositoryProvider).searchProducts(
         query.text,
         category: query.category,
@@ -528,13 +561,38 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
     );
   }
 
+  /// Synchronously locks the confirm button before any await (double-tap guard).
+  bool beginSubmitLock() {
+    if (state.isReadOnly || state.customer == null || state.submitting) {
+      return false;
+    }
+    if (state.lines.isEmpty) return false;
+    state = state.copyWith(submitting: true);
+    return true;
+  }
+
+  void releaseSubmitLock() {
+    if (state.submitting) {
+      state = state.copyWith(submitting: false);
+    }
+  }
+
   /// Places the order and starts over; returns the new order's id.
-  Future<String> submit() async {
+  ///
+  /// Pass [alreadyLocked] when [beginSubmitLock] was called first (confirm UI).
+  Future<String> submit({
+    bool alreadyLocked = false,
+    String? clientRequestId,
+  }) async {
     final customer = state.customer;
-    if (state.isReadOnly || customer == null || !state.canSubmit) {
+    if (state.isReadOnly || customer == null) {
       throw StateError('Nothing to submit');
     }
-    state = state.copyWith(submitting: true);
+    if (!alreadyLocked) {
+      if (!state.canSubmit) throw StateError('Nothing to submit');
+      state = state.copyWith(submitting: true);
+    }
+    final requestId = clientRequestId ?? _newClientRequestId();
     try {
       final orderId = await ref.read(phoneOrdersRepositoryProvider).placeOrder(
             customer: customer,
@@ -543,6 +601,7 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
             paymentMethod: state.paymentMethod,
             receipt: state.receipt,
             isSupplemental: state.isSupplemental,
+            clientRequestId: requestId,
           );
       unawaited(
         ref.read(orderPushDispatcherProvider).notifyOrderCreated(orderId),
@@ -554,4 +613,14 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
       rethrow;
     }
   }
+}
+
+String _newClientRequestId() {
+  final r = Random.secure();
+  final bytes = List<int>.generate(16, (_) => r.nextInt(256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  final h = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  return '${h.substring(0, 8)}-${h.substring(8, 12)}-'
+      '${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
 }
