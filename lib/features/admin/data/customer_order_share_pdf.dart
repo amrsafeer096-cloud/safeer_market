@@ -24,9 +24,18 @@ abstract final class CustomerOrderSharePdf {
   static final border = PdfColor.fromInt(0xFFE2E8F0);
   static final zebra = PdfColor.fromInt(0xFFF8FAFC);
   static final muted = PdfColor.fromInt(0xFF64748B);
-  static final badgeBg = PdfColor.fromInt(0xFFDBEAFE);
+
+  static const thumbSize = 52.0;
+  static const thumbPad = 4.0;
 
   static String _money(num v) => v.toStringAsFixed(2);
+
+  static String fileName(PrepReceipt receipt) {
+    final stamp = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
+    final no = (receipt.fujitsuOrderId ?? receipt.receiptNumber)
+        .replaceAll(RegExp(r'[\\/:*?"<>|\s]+'), '_');
+    return 'safeer_order_$no$stamp.pdf';
+  }
 
   static Future<Map<String, pw.ImageProvider>> _loadProductImages(
     PrepReceipt receipt,
@@ -52,39 +61,56 @@ abstract final class CustomerOrderSharePdf {
   }
 
   static pw.Widget _thumb(pw.ImageProvider? image) {
+    final inner = thumbSize - (thumbPad * 2);
     return pw.Container(
-      width: 32,
-      height: 32,
+      width: thumbSize,
+      height: thumbSize,
+      padding: const pw.EdgeInsets.all(thumbPad),
       decoration: pw.BoxDecoration(
         color: PdfColors.white,
-        borderRadius: pw.BorderRadius.circular(7),
-        border: pw.Border.all(color: border, width: 0.7),
+        borderRadius: pw.BorderRadius.circular(10),
+        border: pw.Border.all(color: border, width: 0.8),
       ),
       alignment: pw.Alignment.center,
       child: image == null
           ? pw.Container(
-              width: 14,
-              height: 14,
+              width: inner * 0.42,
+              height: inner * 0.42,
               decoration: pw.BoxDecoration(
                 color: PdfColor.fromInt(0xFFE2E8F0),
-                borderRadius: pw.BorderRadius.circular(3),
+                borderRadius: pw.BorderRadius.circular(4),
               ),
             )
-          : pw.ClipRRect(
-              horizontalRadius: 6,
-              verticalRadius: 6,
+          : pw.SizedBox(
+              width: inner,
+              height: inner,
               child: pw.Image(
                 image,
-                fit: pw.BoxFit.cover,
-                width: 30,
-                height: 30,
+                fit: pw.BoxFit.contain,
+                width: inner,
+                height: inner,
               ),
             ),
     );
   }
 
+  static pw.Widget _qtyBadge(String label, pw.Font bold) {
+    return pw.Container(
+      padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: pw.BoxDecoration(
+        color: softBlue,
+        borderRadius: pw.BorderRadius.circular(12),
+      ),
+      child: pw.Text(
+        label,
+        maxLines: 1,
+        style: pw.TextStyle(font: bold, fontSize: 9, color: royal),
+        textAlign: pw.TextAlign.center,
+      ),
+    );
+  }
+
   static Future<Uint8List> buildBytes(PrepReceipt receipt) async {
-    // Tajawal has solid Arabic coverage with the legacy arabic converter.
     final font = await PdfGoogleFonts.tajawalRegular();
     final bold = await PdfGoogleFonts.tajawalBold();
     final theme = pw.ThemeData.withFont(base: font, bold: bold);
@@ -96,11 +122,10 @@ abstract final class CustomerOrderSharePdf {
     doc.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.fromLTRB(24, 22, 24, 24),
+        margin: const pw.EdgeInsets.fromLTRB(22, 20, 22, 22),
         textDirection: pw.TextDirection.rtl,
         theme: theme,
         build: (context) => [
-          // Full-width brand header (no clipping).
           pw.Container(
             width: double.infinity,
             padding: const pw.EdgeInsets.symmetric(horizontal: 18, vertical: 16),
@@ -169,11 +194,11 @@ abstract final class CustomerOrderSharePdf {
               child: pw.Table(
                 border: const pw.TableBorder(),
                 columnWidths: {
-                  0: const pw.FixedColumnWidth(28),
-                  1: const pw.FlexColumnWidth(3.4),
-                  2: const pw.FlexColumnWidth(1.35),
-                  3: const pw.FlexColumnWidth(1.15),
-                  4: const pw.FlexColumnWidth(1.15),
+                  0: const pw.FixedColumnWidth(26),
+                  1: const pw.FlexColumnWidth(3.6),
+                  2: const pw.FixedColumnWidth(88),
+                  3: const pw.FixedColumnWidth(72),
+                  4: const pw.FixedColumnWidth(72),
                 },
                 children: [
                   pw.TableRow(
@@ -183,22 +208,23 @@ abstract final class CustomerOrderSharePdf {
                         '#',
                         'الصنف',
                         'الكمية / الوزن',
-                        'سعر الوحدة',
-                        'الإجمالي',
+                        'السعر (ج.م)',
+                        'الإجمالي (ج.م)',
                       ])
                         pw.Padding(
                           padding: const pw.EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 9,
+                            horizontal: 5,
+                            vertical: 10,
                           ),
                           child: pw.Text(
                             h,
                             style: pw.TextStyle(
                               font: bold,
-                              fontSize: 9,
+                              fontSize: 8.5,
                               color: PdfColors.white,
                             ),
                             textAlign: pw.TextAlign.center,
+                            maxLines: 1,
                           ),
                         ),
                     ],
@@ -208,12 +234,13 @@ abstract final class CustomerOrderSharePdf {
                       decoration: pw.BoxDecoration(
                         color: i.isOdd ? zebra : PdfColors.white,
                       ),
+                      verticalAlignment: pw.TableCellVerticalAlignment.middle,
                       children: [
                         _cell('${i + 1}', bold, color: blue),
                         pw.Padding(
                           padding: const pw.EdgeInsets.symmetric(
                             horizontal: 6,
-                            vertical: 7,
+                            vertical: 8,
                           ),
                           child: pw.Row(
                             crossAxisAlignment: pw.CrossAxisAlignment.center,
@@ -224,11 +251,14 @@ abstract final class CustomerOrderSharePdf {
                                     ? images[receipt.items[i].imageUrl!.trim()]
                                     : null,
                               ),
-                              pw.SizedBox(width: 6),
+                              pw.SizedBox(width: 8),
                               pw.Expanded(
                                 child: pw.Text(
                                   receipt.items[i].productName,
-                                  style: pw.TextStyle(font: bold, fontSize: 9),
+                                  style: pw.TextStyle(
+                                    font: bold,
+                                    fontSize: 11,
+                                  ),
                                   textAlign: pw.TextAlign.right,
                                 ),
                               ),
@@ -238,31 +268,23 @@ abstract final class CustomerOrderSharePdf {
                         pw.Padding(
                           padding: const pw.EdgeInsets.symmetric(
                             horizontal: 4,
-                            vertical: 7,
+                            vertical: 8,
                           ),
                           child: pw.Center(
-                            child: pw.Container(
-                              padding: const pw.EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 3,
-                              ),
-                              decoration: pw.BoxDecoration(
-                                color: badgeBg,
-                                borderRadius: pw.BorderRadius.circular(99),
-                              ),
-                              child: pw.Text(
-                                receipt.items[i].quantityLabel,
-                                style: pw.TextStyle(
-                                  font: bold,
-                                  fontSize: 8,
-                                  color: royal,
-                                ),
-                              ),
+                            child: _qtyBadge(
+                              receipt.items[i].quantityLabel,
+                              bold,
                             ),
                           ),
                         ),
-                        _cell(_money(receipt.items[i].unitPrice), font),
-                        _cell(_money(receipt.items[i].lineTotal), bold),
+                        _moneyCell(
+                          _money(receipt.items[i].unitPrice),
+                          font,
+                        ),
+                        _moneyCell(
+                          _money(receipt.items[i].lineTotal),
+                          bold,
+                        ),
                       ],
                     ),
                 ],
@@ -280,14 +302,24 @@ abstract final class CustomerOrderSharePdf {
             ),
             child: pw.Column(
               children: [
-                _total('إجمالي المنتجات', _money(receipt.itemsTotal), font, bold),
-                _total('رسوم التوصيل', _money(receipt.deliveryFee), font, bold),
+                _total(
+                  'إجمالي المنتجات',
+                  '${_money(receipt.itemsTotal)} ج.م',
+                  font,
+                  bold,
+                ),
+                _total(
+                  'رسوم التوصيل',
+                  '${_money(receipt.deliveryFee)} ج.م',
+                  font,
+                  bold,
+                ),
                 pw.SizedBox(height: 4),
                 pw.Container(height: 0.8, color: blue),
                 pw.SizedBox(height: 4),
                 _total(
                   'الإجمالي النهائي',
-                  _money(receipt.totalAmount),
+                  '${_money(receipt.totalAmount)} ج.م',
                   bold,
                   bold,
                   large: true,
@@ -307,11 +339,22 @@ abstract final class CustomerOrderSharePdf {
     PdfColor? color,
   }) =>
       pw.Padding(
-        padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+        padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 10),
         child: pw.Text(
           text,
-          style: pw.TextStyle(font: font, fontSize: 8.5, color: color),
+          style: pw.TextStyle(font: font, fontSize: 9, color: color),
           textAlign: pw.TextAlign.center,
+          maxLines: 1,
+        ),
+      );
+
+  static pw.Widget _moneyCell(String text, pw.Font font) => pw.Padding(
+        padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+        child: pw.Text(
+          text,
+          style: pw.TextStyle(font: font, fontSize: 9.5),
+          textAlign: pw.TextAlign.center,
+          maxLines: 1,
         ),
       );
 
@@ -342,29 +385,31 @@ abstract final class CustomerOrderSharePdf {
                 fontSize: large ? 13 : 10,
                 color: large ? red : blue,
               ),
+              maxLines: 1,
             ),
           ],
         ),
       );
 
-  static String _name(PrepReceipt receipt) {
-    final stamp = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
-    final no = (receipt.fujitsuOrderId ?? receipt.receiptNumber)
-        .replaceAll(RegExp(r'[\\/:*?"<>|\s]+'), '_');
-    return 'safeer_order_$no$stamp.pdf';
+  static Future<void> print(PrepReceipt receipt, {Uint8List? bytes}) async {
+    final data = bytes ?? await buildBytes(receipt);
+    await Printing.layoutPdf(
+      onLayout: (_) async => data,
+      name: fileName(receipt),
+    );
   }
 
-  static Future<void> share(PrepReceipt receipt) async {
-    final bytes = await buildBytes(receipt);
-    final name = _name(receipt);
+  static Future<void> share(PrepReceipt receipt, {Uint8List? bytes}) async {
+    final data = bytes ?? await buildBytes(receipt);
+    final name = fileName(receipt);
     if (kIsWeb) {
-      await Printing.sharePdf(bytes: bytes, filename: name);
+      await Printing.sharePdf(bytes: data, filename: name);
       return;
     }
     await SharePlus.instance.share(
       ShareParams(
         files: [
-          XFile.fromData(bytes, mimeType: 'application/pdf', name: name),
+          XFile.fromData(data, mimeType: 'application/pdf', name: name),
         ],
         subject: 'طلب $brand',
         fileNameOverrides: [name],

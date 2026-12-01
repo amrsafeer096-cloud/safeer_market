@@ -2,24 +2,30 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:intl/intl.dart' hide TextDirection;
+import 'package:pasteboard/pasteboard.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
 
-import '../../../../core/constants/app_currency.dart';
+import '../../../../core/web/web_file_download.dart';
+import '../../../../core/web/web_image_clipboard.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../data/customer_order_share_pdf.dart';
 import '../../data/invoice_lookup_service.dart';
 import '../../domain/prep_receipt.dart';
 
-/// Share customer order as a polished PNG / PDF card (not thermal).
+enum _ShareMode { png, pdf }
+
+/// Share customer order — opens an in-app preview first (no auto download).
 Future<void> showCustomerOrderShareSheet(
   BuildContext context, {
   required String orderId,
 }) async {
-  final choice = await showModalBottomSheet<String>(
+  final choice = await showModalBottomSheet<_ShareMode>(
     context: context,
     builder: (ctx) => SafeArea(
       child: Column(
@@ -36,14 +42,14 @@ Future<void> showCustomerOrderShareSheet(
             leading:
                 const Icon(Icons.image_rounded, color: Color(0xFF1D4ED8)),
             title: const Text('مشاركة كصورة (PNG)'),
-            onTap: () => Navigator.pop(ctx, 'png'),
+            onTap: () => Navigator.pop(ctx, _ShareMode.png),
           ),
           ListTile(
             key: const Key('share-order-pdf'),
             leading: const Icon(Icons.picture_as_pdf_rounded,
                 color: Color(0xFFDC2626)),
             title: const Text('مشاركة كملف PDF'),
-            onTap: () => Navigator.pop(ctx, 'pdf'),
+            onTap: () => Navigator.pop(ctx, _ShareMode.pdf),
           ),
           const SizedBox(height: 8),
         ],
@@ -52,34 +58,12 @@ Future<void> showCustomerOrderShareSheet(
   );
   if (choice == null || !context.mounted) return;
 
-  if (choice == 'pdf') {
-    try {
-      final receipt = await loadInvoicePreview(
-        Supabase.instance.client,
-        orderId,
-      );
-      await CustomerOrderSharePdf.share(receipt);
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم تجهيز ملف PDF للمشاركة')),
-      );
-    } catch (error) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('تعذّر مشاركة PDF: $error'),
-          backgroundColor: Colors.red,
-        ),
-      );
-    }
-    return;
-  }
-
   await showDialog<void>(
     context: context,
+    barrierDismissible: true,
     builder: (_) => _CustomerOrderShareDialog(
       orderId: orderId,
-      autoSharePng: true,
+      mode: choice,
     ),
   );
 }
@@ -87,11 +71,11 @@ Future<void> showCustomerOrderShareSheet(
 class _CustomerOrderShareDialog extends StatefulWidget {
   const _CustomerOrderShareDialog({
     required this.orderId,
-    this.autoSharePng = false,
+    required this.mode,
   });
 
   final String orderId;
-  final bool autoSharePng;
+  final _ShareMode mode;
 
   @override
   State<_CustomerOrderShareDialog> createState() =>
@@ -101,16 +85,32 @@ class _CustomerOrderShareDialog extends StatefulWidget {
 class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
   final _cardKey = GlobalKey();
   PrepReceipt? _receipt;
+  Uint8List? _pdfBytes;
   Object? _error;
   var _loading = true;
   var _busy = false;
-  var _autoStarted = false;
   var _imagesReady = false;
+
+  bool get _isPng => widget.mode == _ShareMode.png;
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  String _pngName(PrepReceipt receipt) {
+    final stamp = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
+    final no = (receipt.fujitsuOrderId ?? receipt.receiptNumber)
+        .replaceAll(RegExp(r'[\\/:*?"<>|\s]+'), '_');
+    return 'safeer_order_${no}_$stamp.png';
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
   }
 
   Future<void> _preloadImages(PrepReceipt receipt) async {
@@ -126,9 +126,9 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
     await Future.wait(urls.map((url) async {
       try {
         final provider = ResizeImage.resizeIfNeeded(
-          ProductImageMemCache.memWidth(42, dpr),
+          ProductImageMemCache.memWidth(68, dpr),
           null,
-          CachedNetworkImageProvider(url, maxWidth: 180),
+          CachedNetworkImageProvider(url, maxWidth: 280),
         );
         await precacheImage(provider, context);
       } catch (_) {}
@@ -141,6 +141,7 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
       _loading = true;
       _error = null;
       _imagesReady = false;
+      _pdfBytes = null;
     });
     try {
       final receipt = await loadInvoicePreview(
@@ -148,21 +149,24 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
         widget.orderId,
       );
       if (!mounted) return;
+
+      if (_isPng) {
+        setState(() {
+          _receipt = receipt;
+          _loading = false;
+        });
+        await _preloadImages(receipt);
+        if (mounted) setState(() {});
+        return;
+      }
+
+      final pdf = await CustomerOrderSharePdf.buildBytes(receipt);
+      if (!mounted) return;
       setState(() {
         _receipt = receipt;
+        _pdfBytes = pdf;
         _loading = false;
       });
-      await _preloadImages(receipt);
-      if (!mounted) return;
-      setState(() {});
-      if (widget.autoSharePng && !_autoStarted) {
-        _autoStarted = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) async {
-          // Two frames so thumbnails paint after precache.
-          await Future<void>.delayed(const Duration(milliseconds: 120));
-          if (mounted) _sharePng(closeAfter: true);
-        });
-      }
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -176,51 +180,141 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
     final boundary =
         _cardKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
     if (boundary == null) return null;
-    // Wait until layout settles so the brand header is not clipped.
     await Future<void>.delayed(const Duration(milliseconds: 40));
     final image = await boundary.toImage(pixelRatio: 3.0);
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
     return bytes?.buffer.asUint8List();
   }
 
-  Future<void> _sharePng({bool closeAfter = false}) async {
+  Future<Uint8List> _requirePng() async {
+    final receipt = _receipt;
+    if (receipt == null) throw Exception('لا توجد بيانات');
+    if (!_imagesReady) await _preloadImages(receipt);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    final png = await _capturePng();
+    if (png == null || png.isEmpty) {
+      throw Exception('تعذّر التقاط الصورة');
+    }
+    return png;
+  }
+
+  Future<void> _copyPng() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final png = await _requirePng();
+      var ok = false;
+      if (kIsWeb) {
+        ok = await copyImageBlobToWebClipboard(png);
+      }
+      if (!ok) {
+        await Pasteboard.writeImage(png);
+        ok = true;
+      }
+      _toast(ok ? 'تم نسخ الصورة' : 'تعذّر نسخ الصورة');
+    } catch (error) {
+      _toast('تعذّر نسخ الصورة: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _downloadPng() async {
     final receipt = _receipt;
     if (receipt == null || _busy) return;
     setState(() => _busy = true);
     try {
-      if (!_imagesReady) await _preloadImages(receipt);
-      // Let Flutter's text engine paint Arabic correctly via RepaintBoundary.
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      final png = await _capturePng();
-      if (png == null || png.isEmpty) {
-        throw Exception('تعذّر التقاط الصورة');
+      final png = await _requirePng();
+      final name = _pngName(receipt);
+      final ok = await downloadBytesToDevice(
+        png,
+        filename: name,
+        mimeType: 'image/png',
+      );
+      if (!ok) {
+        // Fallback: share sheet / save picker.
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile.fromData(png, mimeType: 'image/png', name: name)],
+            fileNameOverrides: [name],
+          ),
+        );
       }
-      final stamp = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
-      final no = (receipt.fujitsuOrderId ?? receipt.receiptNumber)
-          .replaceAll(RegExp(r'[\\/:*?"<>|\s]+'), '_');
-      final name = 'safeer_order_${no}_$stamp.png';
+      _toast('تم تحميل الصورة');
+    } catch (error) {
+      _toast('تعذّر تحميل الصورة: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _sharePng() async {
+    final receipt = _receipt;
+    if (receipt == null || _busy) return;
+    setState(() => _busy = true);
+    try {
+      final png = await _requirePng();
+      final name = _pngName(receipt);
       await SharePlus.instance.share(
         ShareParams(
-          files: [
-            XFile.fromData(png, mimeType: 'image/png', name: name),
-          ],
+          files: [XFile.fromData(png, mimeType: 'image/png', name: name)],
           fileNameOverrides: [name],
-          text: 'طلب سفير ماركت #$no',
+          text: 'طلب سفير ماركت',
         ),
       );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم تجهيز الصورة للمشاركة')),
-      );
-      if (closeAfter && mounted) Navigator.of(context).pop();
     } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('تعذّر مشاركة الصورة: $error'),
-          backgroundColor: Colors.red,
-        ),
+      _toast('تعذّرت المشاركة: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _downloadPdf() async {
+    final receipt = _receipt;
+    final bytes = _pdfBytes;
+    if (receipt == null || bytes == null || _busy) return;
+    setState(() => _busy = true);
+    try {
+      final name = CustomerOrderSharePdf.fileName(receipt);
+      final ok = await downloadBytesToDevice(
+        bytes,
+        filename: name,
+        mimeType: 'application/pdf',
       );
+      if (!ok) {
+        await CustomerOrderSharePdf.share(receipt, bytes: bytes);
+      }
+      _toast('تم تحميل PDF');
+    } catch (error) {
+      _toast('تعذّر تحميل PDF: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _printPdf() async {
+    final receipt = _receipt;
+    final bytes = _pdfBytes;
+    if (receipt == null || bytes == null || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await CustomerOrderSharePdf.print(receipt, bytes: bytes);
+    } catch (error) {
+      _toast('تعذّرت الطباعة: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _sharePdf() async {
+    final receipt = _receipt;
+    final bytes = _pdfBytes;
+    if (receipt == null || bytes == null || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await CustomerOrderSharePdf.share(receipt, bytes: bytes);
+    } catch (error) {
+      _toast('تعذّرت المشاركة: $error');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -230,11 +324,11 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxWidth: 540,
-          maxHeight: size.height * 0.92,
+          maxWidth: _isPng ? 820 : 720,
+          maxHeight: size.height * 0.94,
         ),
         child: Column(
           children: [
@@ -242,11 +336,15 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
               padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
               child: Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      'مشاركة طلب العميل',
-                      style:
-                          TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+                      _isPng
+                          ? 'معاينة صورة الطلب'
+                          : 'معاينة ملف PDF',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                      ),
                     ),
                   ),
                   IconButton(
@@ -262,15 +360,8 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
             SafeArea(
               top: false,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                child: FilledButton.icon(
-                  key: const Key('share-order-png-again'),
-                  onPressed: (_receipt == null || _busy)
-                      ? null
-                      : () => _sharePng(),
-                  icon: const Icon(Icons.image_rounded),
-                  label: Text(_busy ? 'جاري التجهيز...' : 'مشاركة كصورة (PNG)'),
-                ),
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
+                child: _actions(),
               ),
             ),
           ],
@@ -279,8 +370,75 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
     );
   }
 
+  Widget _actions() {
+    final enabled = !_busy && _receipt != null && _error == null && !_loading;
+    if (_isPng) {
+      return Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        alignment: WrapAlignment.center,
+        children: [
+          FilledButton.icon(
+            key: const Key('share-order-copy-png'),
+            onPressed: enabled ? _copyPng : null,
+            icon: const Icon(Icons.copy_rounded),
+            label: const Text('نسخ الصورة'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('share-order-download-png'),
+            onPressed: enabled ? _downloadPng : null,
+            icon: const Icon(Icons.download_rounded),
+            label: const Text('تحميل الصورة'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('share-order-share-png'),
+            onPressed: enabled ? _sharePng : null,
+            icon: const Icon(Icons.share_rounded),
+            label: const Text('مشاركة'),
+          ),
+        ],
+      );
+    }
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      alignment: WrapAlignment.center,
+      children: [
+        FilledButton.icon(
+          key: const Key('share-order-download-pdf'),
+          onPressed: enabled && _pdfBytes != null ? _downloadPdf : null,
+          icon: const Icon(Icons.download_rounded),
+          label: const Text('تحميل PDF'),
+        ),
+        OutlinedButton.icon(
+          key: const Key('share-order-print-pdf'),
+          onPressed: enabled && _pdfBytes != null ? _printPdf : null,
+          icon: const Icon(Icons.print_rounded),
+          label: const Text('طباعة'),
+        ),
+        OutlinedButton.icon(
+          key: const Key('share-order-share-pdf'),
+          onPressed: enabled && _pdfBytes != null ? _sharePdf : null,
+          icon: const Icon(Icons.share_rounded),
+          label: const Text('مشاركة'),
+        ),
+      ],
+    );
+  }
+
   Widget _body() {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) {
+      return const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(height: 12),
+            Text('جاري تجهيز المعاينة...'),
+          ],
+        ),
+      );
+    }
     if (_error != null) {
       return Center(
         child: Padding(
@@ -300,22 +458,43 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
         ),
       );
     }
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
-      child: Center(
-        child: RepaintBoundary(
-          key: _cardKey,
-          child: _ShareOrderCard(receipt: _receipt!),
+    if (_isPng) {
+      return ColoredBox(
+        color: const Color(0xFFF8FAFC),
+        child: InteractiveViewer(
+          constrained: false,
+          minScale: 0.45,
+          maxScale: 2.8,
+          boundaryMargin: const EdgeInsets.all(80),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
+            child: RepaintBoundary(
+              key: _cardKey,
+              child: _ShareOrderCard(receipt: _receipt!),
+            ),
+          ),
         ),
+      );
+    }
+    final bytes = _pdfBytes;
+    if (bytes == null) {
+      return const Center(child: Text('لا يوجد ملف PDF'));
+    }
+    return ClipRect(
+      child: SfPdfViewer.memory(
+        bytes,
+        canShowScrollHead: true,
+        canShowPaginationDialog: false,
+        enableDoubleTapZooming: true,
       ),
     );
   }
 }
 
-/// Shared mem-cache sizing for 42px product thumbs in the share card.
+/// Shared mem-cache sizing for product thumbs in the share card.
 abstract final class ProductImageMemCache {
   static int memWidth(double logical, double dpr) =>
-      (logical * dpr).round().clamp(64, 180);
+      (logical * dpr).round().clamp(96, 280);
 }
 
 class _ShareOrderCard extends StatelessWidget {
@@ -328,6 +507,9 @@ class _ShareOrderCard extends StatelessWidget {
   static const red = Color(0xFFDC2626);
   static const zebra = Color(0xFFF8FAFC);
   static const border = Color(0xFFE2E8F0);
+  static const cardWidth = 760.0;
+
+  static String _num(num v) => v.toStringAsFixed(2);
 
   @override
   Widget build(BuildContext context) {
@@ -341,16 +523,15 @@ class _ShareOrderCard extends StatelessWidget {
         color: Colors.white,
         elevation: 0,
         child: Container(
-          width: 460,
+          width: cardWidth,
           color: Colors.white,
-          // Extra top padding so RepaintBoundary capture never clips brand.
-          padding: const EdgeInsets.fromLTRB(18, 22, 18, 18),
+          padding: const EdgeInsets.fromLTRB(22, 24, 22, 20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+                padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
                 decoration: BoxDecoration(
                   color: const Color(0xFFEFF6FF),
                   borderRadius: BorderRadius.circular(14),
@@ -362,7 +543,7 @@ class _ShareOrderCard extends StatelessWidget {
                       'سفير ماركت',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 24,
+                        fontSize: 26,
                         fontWeight: FontWeight.w900,
                         color: royal,
                         height: 1.15,
@@ -373,7 +554,7 @@ class _ShareOrderCard extends StatelessWidget {
                       'يسرنا مشاركتك الطلب الخاص بك يوم $when',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
-                        fontSize: 13,
+                        fontSize: 14,
                         fontWeight: FontWeight.w600,
                         height: 1.4,
                       ),
@@ -383,7 +564,7 @@ class _ShareOrderCard extends StatelessWidget {
                       'رقم الطلب: $orderNo',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
-                        fontSize: 14,
+                        fontSize: 15,
                         fontWeight: FontWeight.w900,
                         color: red,
                       ),
@@ -391,10 +572,10 @@ class _ShareOrderCard extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: border),
@@ -405,7 +586,7 @@ class _ShareOrderCard extends StatelessWidget {
                     Text(
                       receipt.customerName ?? 'عميل',
                       style: const TextStyle(
-                        fontSize: 15,
+                        fontSize: 16,
                         fontWeight: FontWeight.w900,
                       ),
                     ),
@@ -413,7 +594,7 @@ class _ShareOrderCard extends StatelessWidget {
                     Text(
                       receipt.address ?? '—',
                       style: TextStyle(
-                        fontSize: 13,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w600,
                         height: 1.35,
                         color: Colors.grey.shade700,
@@ -422,11 +603,11 @@ class _ShareOrderCard extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 18),
               const Text(
                 'أصناف الطلب',
                 style: TextStyle(
-                  fontSize: 14,
+                  fontSize: 15,
                   fontWeight: FontWeight.w900,
                   color: royal,
                 ),
@@ -444,64 +625,71 @@ class _ShareOrderCard extends StatelessWidget {
                       width: double.infinity,
                       color: royal,
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 10,
+                        horizontal: 12,
+                        vertical: 12,
                       ),
                       child: const Row(
                         children: [
                           SizedBox(
-                            width: 28,
+                            width: 32,
                             child: Text(
                               '#',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontWeight: FontWeight.w900,
                                 color: Colors.white,
-                                fontSize: 12,
+                                fontSize: 12.5,
                               ),
                             ),
                           ),
                           Expanded(
-                            flex: 4,
+                            flex: 5,
                             child: Text(
                               'الصنف',
                               style: TextStyle(
                                 fontWeight: FontWeight.w900,
                                 color: Colors.white,
-                                fontSize: 12,
+                                fontSize: 12.5,
                               ),
                             ),
                           ),
-                          Expanded(
+                          SizedBox(
+                            width: 110,
                             child: Text(
-                              'الكمية',
+                              'الكمية / الوزن',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontWeight: FontWeight.w900,
                                 color: Colors.white,
-                                fontSize: 12,
+                                fontSize: 12.5,
                               ),
                             ),
                           ),
-                          Expanded(
+                          SizedBox(
+                            width: 96,
                             child: Text(
-                              'السعر',
-                              textAlign: TextAlign.end,
+                              'السعر (ج.م)',
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              softWrap: false,
                               style: TextStyle(
                                 fontWeight: FontWeight.w900,
                                 color: Colors.white,
-                                fontSize: 12,
+                                fontSize: 12.5,
                               ),
                             ),
                           ),
-                          Expanded(
+                          SizedBox(
+                            width: 96,
                             child: Text(
-                              'الإجمالي',
-                              textAlign: TextAlign.end,
+                              'الإجمالي (ج.م)',
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              softWrap: false,
                               style: TextStyle(
                                 fontWeight: FontWeight.w900,
                                 color: Colors.white,
-                                fontSize: 12,
+                                fontSize: 12.5,
                               ),
                             ),
                           ),
@@ -512,85 +700,98 @@ class _ShareOrderCard extends StatelessWidget {
                       Container(
                         color: i.isOdd ? zebra : Colors.white,
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 9,
+                          horizontal: 12,
+                          vertical: 12,
                         ),
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
                             SizedBox(
-                              width: 28,
+                              width: 32,
                               child: Text(
                                 '${i + 1}',
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w900,
                                   color: blue,
+                                  fontSize: 13,
                                 ),
                               ),
                             ),
                             Expanded(
-                              flex: 4,
+                              flex: 5,
                               child: Row(
                                 children: [
                                   _ProductThumb(
                                     imageUrl: receipt.items[i].imageUrl,
                                     dpr: dpr,
                                   ),
-                                  const SizedBox(width: 8),
+                                  const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
                                       receipt.items[i].productName,
+                                      textAlign: TextAlign.right,
                                       style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 13,
-                                        height: 1.25,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 15,
+                                        height: 1.3,
                                       ),
                                     ),
                                   ),
                                 ],
                               ),
                             ),
-                            Expanded(
+                            SizedBox(
+                              width: 110,
                               child: Center(
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
+                                    horizontal: 10,
+                                    vertical: 5,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFFDBEAFE),
-                                    borderRadius: BorderRadius.circular(99),
+                                    color: const Color(0xFFEFF6FF),
+                                    borderRadius: BorderRadius.circular(12),
                                   ),
                                   child: Text(
                                     receipt.items[i].quantityLabel,
                                     textAlign: TextAlign.center,
+                                    maxLines: 1,
+                                    softWrap: false,
                                     style: const TextStyle(
                                       fontWeight: FontWeight.w800,
-                                      fontSize: 11.5,
+                                      fontSize: 12.5,
                                       color: royal,
                                     ),
                                   ),
                                 ),
                               ),
                             ),
-                            Expanded(
+                            SizedBox(
+                              width: 96,
                               child: Text(
-                                AppCurrency.of(receipt.items[i].unitPrice),
-                                textAlign: TextAlign.end,
+                                _num(receipt.items[i].unitPrice),
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.visible,
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w600,
-                                  fontSize: 12.5,
+                                  fontSize: 13.5,
                                 ),
                               ),
                             ),
-                            Expanded(
+                            SizedBox(
+                              width: 96,
                               child: Text(
-                                AppCurrency.of(receipt.items[i].lineTotal),
-                                textAlign: TextAlign.end,
+                                _num(receipt.items[i].lineTotal),
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.visible,
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w900,
-                                  fontSize: 12.5,
+                                  fontSize: 13.5,
                                 ),
                               ),
                             ),
@@ -600,10 +801,10 @@ class _ShareOrderCard extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(14),
+                padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
                   color: const Color(0xFFEFF6FF),
                   borderRadius: BorderRadius.circular(14),
@@ -611,15 +812,15 @@ class _ShareOrderCard extends StatelessWidget {
                 ),
                 child: Column(
                   children: [
-                    _sum('إجمالي المنتجات', AppCurrency.of(receipt.itemsTotal)),
-                    _sum('رسوم التوصيل', AppCurrency.of(receipt.deliveryFee)),
+                    _sum('إجمالي المنتجات', '${_num(receipt.itemsTotal)} ج.م'),
+                    _sum('رسوم التوصيل', '${_num(receipt.deliveryFee)} ج.م'),
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 6),
                       child: Divider(height: 1, color: blue),
                     ),
                     _sum(
                       'الإجمالي النهائي',
-                      AppCurrency.of(receipt.totalAmount),
+                      '${_num(receipt.totalAmount)} ج.م',
                       strong: true,
                     ),
                   ],
@@ -641,15 +842,17 @@ class _ShareOrderCard extends StatelessWidget {
                 label,
                 style: TextStyle(
                   fontWeight: strong ? FontWeight.w900 : FontWeight.w700,
-                  fontSize: strong ? 14.5 : 13,
+                  fontSize: strong ? 15 : 13.5,
                 ),
               ),
             ),
             Text(
               value,
+              maxLines: 1,
+              softWrap: false,
               style: TextStyle(
                 fontWeight: FontWeight.w900,
-                fontSize: strong ? 16 : 13.5,
+                fontSize: strong ? 17 : 14,
                 color: strong ? red : blue,
               ),
             ),
@@ -664,22 +867,24 @@ class _ProductThumb extends StatelessWidget {
   final String? imageUrl;
   final double dpr;
 
+  static const size = 68.0;
+
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 42,
-      height: 42,
+      width: size,
+      height: size,
+      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
-      clipBehavior: Clip.antiAlias,
       child: Product.isValidImageUrl(imageUrl)
           ? CachedNetworkImage(
               imageUrl: imageUrl!.trim(),
-              fit: BoxFit.cover,
-              memCacheWidth: ProductImageMemCache.memWidth(42, dpr),
+              fit: BoxFit.contain,
+              memCacheWidth: ProductImageMemCache.memWidth(size, dpr),
               fadeInDuration: Duration.zero,
               fadeOutDuration: Duration.zero,
               placeholder: (_, __) => _fallback(),
@@ -689,11 +894,10 @@ class _ProductThumb extends StatelessWidget {
     );
   }
 
-  Widget _fallback() => ColoredBox(
-        color: const Color(0xFFF1F5F9),
+  Widget _fallback() => Center(
         child: Icon(
           Icons.shopping_bag_outlined,
-          size: 20,
+          size: 26,
           color: Colors.blueGrey.shade300,
         ),
       );
