@@ -110,6 +110,26 @@ abstract class PhoneOrdersRepository {
     String? clientRequestId,
   });
 
+  /// Cashier walk-in order for delivery («أوردر خارجي»): no line items,
+  /// `order_source=external`, `fujitsu_order_id=SKIPPED`.
+  ///
+  /// With [driverName]: status `out_for_delivery`; otherwise
+  /// `ready_for_delivery` (appears in «للطيار»).
+  Future<String> placeExternalOrder({
+    required String customerName,
+    required String customerPhone,
+    String? address,
+    double invoiceTotal = 0,
+    double deliveryFee = 0,
+    bool paidInStore = false,
+    String paymentMethod = 'cash',
+    String? driverName,
+    String? adminNote,
+    String? posReceiptNumber,
+    int? posCustomerId,
+    String? userId,
+  });
+
   /// True when this customer already has a non-cancelled order created today
   /// (Africa/Cairo calendar day).
   Future<bool> hasOrderToday(PhoneOrderCustomer customer);

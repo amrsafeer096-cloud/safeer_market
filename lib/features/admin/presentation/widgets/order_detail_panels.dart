@@ -74,6 +74,7 @@ Future<void> navigateToOrder(
 /// «كاش عند الاستلام» / «فيزا عند الاستلام» / «ائتمان» / «إنستا باي».
 
 String orderPaymentLabel(String? method) => switch (method) {
+      'paid_in_store' => 'مدفوع في المحل',
       'cash' || 'cash_on_delivery' => 'كاش عند الاستلام',
       'visa_on_delivery' => 'فيزا عند الاستلام',
       'card' || 'visa' => 'ائتمان',
@@ -102,13 +103,16 @@ class PaymentMethodBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final isCredit = method == 'visa' || method == 'card';
     final isInstaPay = method == 'instapay';
+    final isPaidInStore = method == 'paid_in_store';
     final color = isCredit
         ? AppColors.success
         : isInstaPay
             ? const Color(0xFF5A2D82)
-            : method == 'visa_on_delivery'
-                ? Colors.indigo
-                : Colors.blueGrey;
+            : isPaidInStore
+                ? const Color(0xFF00695C)
+                : method == 'visa_on_delivery'
+                    ? Colors.indigo
+                    : Colors.blueGrey;
     return Container(
       key: Key('payment-method-$method'),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -455,9 +459,13 @@ class OrderInfoCard extends ConsumerWidget {
     final fee = _toDouble(order['delivery_fee']);
     final total = _toDouble(order['total_amount']);
     final created = DateTime.tryParse('${order['created_at'] ?? ''}')?.toLocal();
-    final isPhoneOrder = order['order_source'] == 'phone';
-    final receiver =
-        _text(order['taker_name']) ?? (isPhoneOrder ? null : 'التطبيق');
+    final orderSource = _text(order['order_source']);
+    final isPhoneOrder = orderSource == 'phone';
+    final isExternalOrder = orderSource == 'external';
+    final receiver = _text(order['taker_name']) ??
+        (isExternalOrder
+            ? 'أوردر خارجي'
+            : (isPhoneOrder ? null : 'التطبيق'));
     final method = _text(order['payment_method']);
     final paymentStatus = _text(order['payment_status']);
     final receiptUrl = orderReceiptUrl(order);
@@ -531,7 +539,7 @@ class OrderInfoCard extends ConsumerWidget {
               ),
             ),
             DashboardStatusBadge(status: status),
-            OrderSourceBadge(isPhoneOrder: isPhoneOrder, compact: compact),
+            OrderSourceBadge(orderSource: orderSource, compact: compact),
           ],
         );
 

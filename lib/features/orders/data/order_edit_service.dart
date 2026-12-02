@@ -94,6 +94,7 @@ class OrderEditService {
       ProductSearchFilterMode.inStock => request.inStock(),
       // «كل الأصناف»: no stock / is_active filters — show exact stock.
       ProductSearchFilterMode.allItems => request,
+      ProductSearchFilterMode.outOfStock => request.outOfStock(),
       ProductSearchFilterMode.offers => request
           .not('is_active', 'is', false)
           .not('discount_price', 'is', null)

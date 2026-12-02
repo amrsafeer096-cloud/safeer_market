@@ -1396,7 +1396,7 @@ class _OrderCard extends ConsumerWidget {
                       Padding(
                         padding: const EdgeInsetsDirectional.only(end: 6),
                         child: OrderSourceBadge(
-                          isPhoneOrder: order['order_source'] == 'phone',
+                          orderSource: order['order_source']?.toString(),
                           compact: true,
                         ),
                       ),

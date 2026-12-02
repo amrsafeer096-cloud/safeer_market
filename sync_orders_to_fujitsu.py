@@ -2097,6 +2097,7 @@ def fetch_pending_orders() -> list[dict[str, Any]]:
             .is_("fujitsu_order_id", "null")
             .neq("status", "cancelled")
             .neq("status", "canceled")
+            .neq("order_source", "external")
             .order("created_at")
             .limit(20)
             .execute()
@@ -5681,6 +5682,12 @@ def _process_queue_job(job: dict[str, Any]) -> None:
     status_raw = str(order.get("status") or "").strip().lower()
 
     try:
+        order_source = str(order.get("order_source") or "").strip().lower()
+        if order_source == "external" or fujitsu_id.upper() == "SKIPPED":
+            # Walk-in / external cashier orders never go to Fujitsu.
+            _mark_queue_job(job_id, status="done", attempts=attempts, processed=True)
+            return
+
         if action == "create":
             if fujitsu_id and fujitsu_id.upper() != "SKIPPED":
                 # Already linked — idempotent success (Reserved1 / write-back).

@@ -7,7 +7,7 @@ import '../../../home/domain/entities/product.dart';
 import '../../domain/product_search_filter.dart';
 import 'draggable_product_image.dart';
 
-/// Funnel `PopupMenuButton` for the three product-search modes.
+/// Funnel `PopupMenuButton` for product-search stock / offer modes.
 class ProductSearchFilterButton extends StatelessWidget {
   const ProductSearchFilterButton({
     super.key,

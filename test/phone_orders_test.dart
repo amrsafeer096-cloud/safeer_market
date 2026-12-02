@@ -260,6 +260,23 @@ class _FakePhoneOrders implements PhoneOrdersRepository {
   }
 
   @override
+  Future<String> placeExternalOrder({
+    required String customerName,
+    required String customerPhone,
+    String? address,
+    double invoiceTotal = 0,
+    double deliveryFee = 0,
+    bool paidInStore = false,
+    String paymentMethod = 'cash',
+    String? driverName,
+    String? adminNote,
+    String? posReceiptNumber,
+    int? posCustomerId,
+    String? userId,
+  }) async =>
+      'e1e2e3e4-0000-0000-0000-000000000000';
+
+  @override
   Future<bool> hasOrderToday(PhoneOrderCustomer customer) async => false;
 
   @override

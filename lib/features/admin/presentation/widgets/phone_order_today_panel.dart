@@ -13,6 +13,7 @@ import '../../../../core/theme/app_palette.dart';
 import '../../../../core/widgets/barcode_scan_icon.dart';
 import '../../domain/entities/order_status.dart';
 import '../providers/staff_session_providers.dart';
+import 'order_source_badge.dart';
 
 /// Today's orders for the logged-in taker (by `taker_name`).
 final takerTodayOrdersProvider =
@@ -44,12 +45,12 @@ final takerTodayOrdersProvider =
         'id, status, created_at, updated_at, prep_completed_at, '
         'customer_name, customer_phone, taker_name, driver_name, preparer_name, '
         'delivery_fee, total_amount, address_details, payment_method, '
-        'fujitsu_order_id, delivery_area';
+        'fujitsu_order_id, delivery_area, order_source';
     const withoutUpdated =
         'id, status, created_at, prep_completed_at, '
         'customer_name, customer_phone, taker_name, driver_name, preparer_name, '
         'delivery_fee, total_amount, address_details, payment_method, '
-        'fujitsu_order_id, delivery_area';
+        'fujitsu_order_id, delivery_area, order_source';
     try {
       return await query(withUpdated);
     } catch (error) {
@@ -246,6 +247,13 @@ class _TodayOrderCard extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if ('${order['order_source'] ?? ''}' == 'external') ...[
+                    const SizedBox(width: 4),
+                    OrderSourceBadge(
+                      orderSource: 'external',
+                      compact: true,
+                    ),
+                  ],
                   const Spacer(),
                   _StatusElapsedTimer(order: order),
                 ],
@@ -445,6 +453,7 @@ class _TodayOrderInspectionDialogState
         'visa_on_delivery' => 'فيزا عند الاستلام',
         'card' || 'visa' => 'ائتمان',
         'instapay' => 'إنستا باي',
+        'paid_in_store' => 'مدفوع في المحل',
         _ => (raw?.trim().isNotEmpty ?? false) ? raw!.trim() : '—',
       };
 

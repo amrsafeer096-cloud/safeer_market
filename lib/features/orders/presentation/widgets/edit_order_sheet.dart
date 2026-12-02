@@ -478,7 +478,8 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
               quantityLabel: _qtyLabel(product),
               inCart: _lineOf(product.id) != null,
               showZeroStockInRed:
-                  _filter == ProductSearchFilterMode.allItems,
+                  _filter == ProductSearchFilterMode.allItems ||
+                      _filter == ProductSearchFilterMode.outOfStock,
               openOnDoubleTap: true,
               onAdd: () => _addProduct(product),
               onRemove: () => _removeOne(product.id),

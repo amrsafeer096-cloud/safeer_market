@@ -283,6 +283,8 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
       ProductSearchFilterMode.inStock => request.inStock(),
       // «كل الأصناف»: no stock / is_active filters — show exact stock.
       ProductSearchFilterMode.allItems => request,
+      // «الغير متوفر»: stock ≤ 0 (zero or negative).
+      ProductSearchFilterMode.outOfStock => request.outOfStock(),
       // Legacy «العروض» dropdown (تعديل الطلب): active rows with a discount.
       ProductSearchFilterMode.offers => request.not('is_active', 'is', false),
     };
@@ -429,6 +431,54 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
       throw PhoneOrderFailure(L10n.current.phoneOrderFailed('$orderId'));
     }
     return orderId;
+  }
+
+  @override
+  Future<String> placeExternalOrder({
+    required String customerName,
+    required String customerPhone,
+    String? address,
+    double invoiceTotal = 0,
+    double deliveryFee = 0,
+    bool paidInStore = false,
+    String paymentMethod = 'cash',
+    String? driverName,
+    String? adminNote,
+    String? posReceiptNumber,
+    int? posCustomerId,
+    String? userId,
+  }) async {
+    try {
+      final raw = await _rpc('place_external_order', {
+        'p_customer_name': customerName.trim(),
+        'p_customer_phone': customerPhone.trim(),
+        'p_address': address?.trim(),
+        'p_invoice_total': invoiceTotal,
+        'p_delivery_fee': deliveryFee,
+        'p_paid_in_store': paidInStore,
+        'p_payment_method': paymentMethod,
+        if (driverName != null && driverName.trim().isNotEmpty)
+          'p_driver_name': driverName.trim(),
+        if (adminNote != null && adminNote.trim().isNotEmpty)
+          'p_admin_note': adminNote.trim(),
+        if (posReceiptNumber != null && posReceiptNumber.trim().isNotEmpty)
+          'p_pos_receipt_number': posReceiptNumber.trim(),
+        if (posCustomerId != null) 'p_pos_customer_id': posCustomerId,
+        if (userId != null && userId.isNotEmpty) 'p_user_id': userId,
+      });
+      final orderId = '$raw'.trim();
+      if (orderId.isEmpty || orderId == 'null') {
+        throw PhoneOrderFailure(L10n.current.phoneOrderFailed('$raw'));
+      }
+      return orderId;
+    } on PhoneOrderFailure {
+      rethrow;
+    } on PostgrestException catch (error) {
+      debugPrint(
+        'place_external_order failed: ${error.code} ${error.message}',
+      );
+      throw PhoneOrderFailure(_message(error));
+    }
   }
 
   @override

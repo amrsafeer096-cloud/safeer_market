@@ -33,6 +33,7 @@ import 'phone_order_readonly_view.dart';
 import 'phone_order_staged_review.dart';
 import 'phone_order_today_panel.dart';
 import 'product_details_dialog.dart';
+import 'external_order_dialog.dart';
 import 'same_day_order_dialog.dart';
 import 'staff_product_search_tile.dart';
 
@@ -184,6 +185,23 @@ class PhoneOrderColumn extends ConsumerWidget {
                 style: const TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
+            if (!isReadOnly) ...[
+              const SizedBox(width: 6),
+              FilledButton.icon(
+                key: const Key('phone-order-external'),
+                onPressed: () => _openExternalOrder(context, ref, onPlaced),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  backgroundColor: const Color(0xFFE65100),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                icon: const Icon(Icons.delivery_dining_rounded, size: 18),
+                label: const Text(
+                  'أوردر خارجي',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
             if (chrome != null) ...[
               const SizedBox(width: 10),
               Expanded(child: chrome),
@@ -769,6 +787,25 @@ Future<void> _confirmOrder(
   }
 }
 
+/// Opens the quick «أوردر خارجي» dialog and refreshes today's list on success.
+Future<void> _openExternalOrder(
+  BuildContext context,
+  WidgetRef ref,
+  ValueChanged<String>? onPlaced,
+) async {
+  final orderId = await showExternalOrderDialog(context);
+  if (orderId == null || orderId.isEmpty) return;
+  ref.invalidate(takerTodayOrdersProvider);
+  if (context.mounted) {
+    _showMessage(
+      context,
+      'تم تسجيل الأوردر الخارجي #${_shortId(orderId)}',
+      ok: true,
+    );
+  }
+  onPlaced?.call(orderId);
+}
+
 /// «إلغاء الطلب»: drops the active draft (asks first when it has items).
 Future<void> _cancelOrder(BuildContext context, WidgetRef ref) async {
   final controller = ref.read(phoneOrderControllerProvider.notifier);
@@ -1189,7 +1226,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   Timer? _debounce;
   String _query = '';
 
-  /// Stock scope: «المخزون الفعلي» (default) vs «كل الأصناف».
+  /// Stock scope: «المخزون الفعلي» / «كل الأصناف» / «الغير متوفر».
   var _stockScope = ProductSearchFilterMode.inStock;
 
   /// Independent «العروض» toggle (AND with stock / unit filters).
@@ -1597,7 +1634,8 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
         // +/- IconButtons keep their own handlers and do not open it.
         openOnDoubleTap: false,
         keyPrefix: 'phone-order',
-        showZeroStockInRed: _stockScope == ProductSearchFilterMode.allItems,
+        showZeroStockInRed: _stockScope == ProductSearchFilterMode.allItems ||
+            _stockScope == ProductSearchFilterMode.outOfStock,
         onAdd: () => _stageInc(product),
         onOpen: () => _openDetails(product),
         onRemove: () => _stageDec(product),
@@ -1711,6 +1749,18 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                           onTap: () {
                             setState(() => _stockScope =
                                 ProductSearchFilterMode.allItems);
+                            _restoreSearchFocus();
+                          },
+                        ),
+                        filterChip(
+                          key: const Key('phone-order-filter-out-of-stock'),
+                          label: 'الغير متوفر',
+                          selected: _stockScope ==
+                              ProductSearchFilterMode.outOfStock,
+                          selectedColor: Colors.red.shade600,
+                          onTap: () {
+                            setState(() => _stockScope =
+                                ProductSearchFilterMode.outOfStock);
                             _restoreSearchFocus();
                           },
                         ),

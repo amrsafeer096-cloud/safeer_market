@@ -257,6 +257,9 @@ class _AdminOrderSearchViewState extends ConsumerState<AdminOrderSearchView> {
                   value: OrderSearchSource.app, child: Text('التطبيق')),
               DropdownMenuItem(
                   value: OrderSearchSource.phone, child: Text('المتلقي')),
+              DropdownMenuItem(
+                  value: OrderSearchSource.external,
+                  child: Text('أوردر خارجي')),
             ],
             onChanged: (v) => setState(() => _source = v ?? OrderSearchSource.all),
           ),
@@ -502,7 +505,12 @@ class _ResultsTable extends ConsumerWidget {
         final created =
             DateTime.tryParse('${order['created_at'] ?? ''}')?.toLocal();
         final total = double.tryParse('${order['total_amount']}') ?? 0;
-        final isPhone = order['order_source'] == 'phone';
+        final source = '${order['order_source'] ?? ''}';
+        final sourceLabel = switch (source) {
+          'phone' => 'المتلقي',
+          'external' => 'أوردر خارجي',
+          _ => 'التطبيق',
+        };
         final selected = id == selectedId;
 
         return InkWell(
@@ -524,7 +532,7 @@ class _ResultsTable extends ConsumerWidget {
                             fontWeight: FontWeight.w900, fontSize: 14),
                       ),
                       Text(
-                        isPhone ? 'المتلقي' : 'التطبيق',
+                        sourceLabel,
                         style: TextStyle(fontSize: 11, color: palette.muted),
                       ),
                     ],

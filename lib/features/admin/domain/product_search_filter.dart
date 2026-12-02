@@ -6,6 +6,9 @@ enum ProductSearchFilterMode {
   /// Every product, including zero / negative stock.
   allItems,
 
+  /// Only products with zero or negative stock.
+  outOfStock,
+
   /// Only products with an active `discount_price` offer.
   /// Kept for «تعديل الطلب» dropdown; تلقي الطلبات uses [offersOnly] instead.
   offers;
@@ -13,13 +16,15 @@ enum ProductSearchFilterMode {
   String get label => switch (this) {
         inStock => 'المخزون الفعلي',
         allItems => 'كل الأصناف',
+        outOfStock => 'الغير متوفر',
         offers => 'العروض',
       };
 
   bool get isDefault => this == inStock;
 
   /// Stock scope chips (excludes the legacy combined «العروض» mode).
-  bool get isStockScope => this == inStock || this == allItems;
+  bool get isStockScope =>
+      this == inStock || this == allItems || this == outOfStock;
 }
 
 /// Normalize Arabic (and Latin) text for substring search: alef variants,

@@ -115,6 +115,8 @@ class ProductsLocalCache {
     for (final product in _products) {
       if (filter == ProductSearchFilterMode.inStock) {
         if (!product.isActive || product.stockQuantity <= 0) continue;
+      } else if (filter == ProductSearchFilterMode.outOfStock) {
+        if (product.stockQuantity > 0) continue;
       } else if (filter == ProductSearchFilterMode.offers) {
         if (!product.isActive) continue;
       }

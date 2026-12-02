@@ -16,6 +16,9 @@ extension InStockFilter<T> on PostgrestFilterBuilder<T> {
   /// active) and `stock_quantity` above zero.
   PostgrestFilterBuilder<T> inStock() =>
       not('is_active', 'is', false).gt('stock_quantity', 0);
+
+  /// «الغير متوفر»: `stock_quantity` zero or negative.
+  PostgrestFilterBuilder<T> outOfStock() => lte('stock_quantity', 0);
 }
 
 extension WithImageFilter<T> on PostgrestFilterBuilder<T> {

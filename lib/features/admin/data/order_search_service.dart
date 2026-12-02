@@ -3,7 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../domain/entities/order_status.dart';
 
 /// Where an order came from (`orders.order_source`).
-enum OrderSearchSource { all, app, phone }
+enum OrderSearchSource { all, app, phone, external }
 
 /// The filters of the advanced order search; empty ones are ignored.
 class OrderSearchQuery {
@@ -138,8 +138,12 @@ Future<List<Map<String, dynamic>>> searchOrdersInSupabase(
       break;
     case OrderSearchSource.phone:
       request = request.eq('order_source', 'phone');
+    case OrderSearchSource.external:
+      request = request.eq('order_source', 'external');
     case OrderSearchSource.app:
-      request = request.or('order_source.is.null,order_source.neq.phone');
+      request = request.or(
+        'order_source.is.null,order_source.not.in.(phone,external)',
+      );
   }
 
   if (query.date case final date?) {

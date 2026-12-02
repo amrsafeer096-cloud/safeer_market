@@ -212,6 +212,17 @@ String reportStatusName(Object? status) {
   return _statusNames[value] ?? 'غير معروف';
 }
 
+String _orderSourceLabel(Object? source) {
+  final v = '${source ?? ''}'.trim().toLowerCase();
+  return switch (v) {
+    'external' => 'أوردر خارجي',
+    'phone' || 'call' || 'call_center' => 'تليفون',
+    'app' || 'online' => 'التطبيق',
+    '' => 'التطبيق',
+    _ => v,
+  };
+}
+
 num _num(Object? value) => switch (value) {
       final num number => number,
       final String text => num.tryParse(text) ?? 0,
@@ -355,6 +366,7 @@ ReportTable _deliveryOrders(List<Map<String, dynamic>> orders, Money fmt) {
     columns: const [
       ReportColumn('رقم الطلب', width: 90),
       ReportColumn('الوقت', width: 140),
+      ReportColumn('المصدر', width: 100),
       ReportColumn('العميل', width: 150),
       ReportColumn('الهاتف', width: 120),
       ReportColumn('العنوان', width: 220),
@@ -370,11 +382,16 @@ ReportTable _deliveryOrders(List<Map<String, dynamic>> orders, Money fmt) {
         [
           _shortId(o['fujitsu_order_id'] ?? o['id']),
           _dateTime(_time(o['created_at'])),
+          _orderSourceLabel(o['order_source']),
           _text(o['customer_name']) ?? '—',
           _text(o['customer_phone']) ?? '—',
           _text(o['address_details']) ?? '—',
           _text(o['taker_name']) ??
-              (o['order_source'] == 'phone' ? '—' : 'التطبيق'),
+              (o['order_source'] == 'phone'
+                  ? '—'
+                  : o['order_source'] == 'external'
+                      ? 'أوردر خارجي'
+                      : 'التطبيق'),
           _text(o['preparer_name']) ?? '—',
           _text(o['driver_name']) ?? '—',
           reportStatusName(o['status']),
@@ -707,12 +724,16 @@ ReportTable _drivers(List<Map<String, dynamic>> orders, Money fmt) {
 
   final all = groups.values.expand((l) => l).toList();
   final delivered = all.where(_delivered).toList();
+  final externalCount =
+      all.where((o) => _text(o['order_source']) == 'external').length;
   return ReportTable(
     title: ReportKind.drivers.label,
     summary: [
       ReportStat('عدد الطيارين', '${groups.length}'),
       ReportStat('الطلبات المسندة', '${all.length}'),
       ReportStat('تم تسليمها', '${delivered.length}'),
+      if (externalCount > 0)
+        ReportStat('أوردر خارجي', '$externalCount'),
       ReportStat('إجمالي المحصّل',
           fmt(delivered.fold<double>(0, (s, o) => s + _total(o)))),
     ],
