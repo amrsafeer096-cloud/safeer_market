@@ -1549,9 +1549,16 @@ class _OrderDetailsView extends ConsumerWidget {
           error: (e, _) => Text(l10n.failedToLoadProducts),
           data: (items) {
             if (items.isEmpty) return Text(l10n.adminNoItemsInOrder);
+            final prepNote =
+                order['admin_note']?.toString().trim();
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (prepNote != null && prepNote.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: orderAdminNoteBanner(prepNote),
+                  ),
                 OrderAlternativesPanel(
                   orderId: orderId,
                   forStaff: isPhoneOrder,

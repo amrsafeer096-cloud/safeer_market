@@ -1,3 +1,5 @@
+import '../order_item_quantity_label.dart';
+
 class AdminOrder {
   const AdminOrder({
     required this.id,
@@ -68,6 +70,7 @@ class AdminOrderItem {
     this.barcode,
     this.imageUrl,
     this.unit,
+    this.pieces = 1,
     this.listPrice,
     this.weightInGrams,
     this.notes,
@@ -85,6 +88,9 @@ class AdminOrderItem {
 
   /// Product unit label from `products.unit` (قطعة / علبة / …).
   final String? unit;
+
+  /// Pack size from `products.pieces` (1 = loose unit).
+  final int pieces;
   final int quantity;
 
   /// Unit price at the time of the order (price of the chosen weight when
@@ -143,20 +149,13 @@ class AdminOrderItem {
   }
 
   /// Badge / subtitle for preparers: weight label or «1 علبة 12 قطعة».
-  String get quantityLabel {
-    if (isWeighted) {
-      final grams = weightInGrams!;
-      if (grams < 1000) return '$grams جم وزن';
-      final kilos = grams / 1000;
-      final text = kilos == kilos.truncateToDouble()
-          ? '${kilos.toInt()}'
-          : '$kilos';
-      return '$text كجم وزن';
-    }
-    final u = (unit ?? '').trim();
-    if (u.isEmpty || _looksLikeWeightUnit(u)) return '$quantity قطعة';
-    return '$quantity $u';
-  }
+  String get quantityLabel => orderItemQuantityLabel(
+        quantity: quantity,
+        isWeightBased: isWeightBased || isWeighted,
+        weightInGrams: weightInGrams,
+        unit: unit,
+        pieces: pieces,
+      );
 
   /// True when shelf price is higher than the charged price (active offer).
   bool get hasOffer {
@@ -178,14 +177,4 @@ class AdminOrderItem {
 
   /// Charged amount shown next to an optional strikethrough list price.
   double get displaySoldPrice => price;
-
-  static bool _looksLikeWeightUnit(String unit) {
-    final u = unit.toLowerCase();
-    return u.contains('كجم') ||
-        u.contains('كيلو') ||
-        u.contains('جرام') ||
-        u.contains('وزن') ||
-        u.contains('kg') ||
-        u.contains('gram');
-  }
 }

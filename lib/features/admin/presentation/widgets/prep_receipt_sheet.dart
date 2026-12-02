@@ -449,13 +449,34 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
                 height: 1.2,
               ),
             ),
+            if (r.trimmedAdminNote case final note?) ...[
+              const SizedBox(height: 4),
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade50,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: Colors.orange.shade700, width: 1.2),
+                ),
+                child: Text(
+                  'ملحوظة: $note',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 12,
+                    color: Colors.orange.shade900,
+                  ),
+                ),
+              ),
+            ],
             const Divider(height: 10),
             for (final group in r.groupedByCategory) ...[
               Container(
                 width: double.infinity,
-                margin: const EdgeInsets.only(top: 2, bottom: 2),
+                margin: const EdgeInsets.only(top: 3, bottom: 1),
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                    const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
                 decoration: BoxDecoration(
                   color: const Color(0xFFEFEFEF),
                   border: Border(
@@ -473,36 +494,20 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
               ),
               for (final item in group.value) ...[
                 Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  padding: const EdgeInsets.only(bottom: 2),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text.rich(
-                        TextSpan(
-                          children: [
-                            TextSpan(
-                              text: item.productName,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w900,
-                                fontSize: 12.5,
-                                height: 1.15,
-                              ),
-                            ),
-                            if (item.hasDiscount)
-                              TextSpan(
-                                text: ' [عرض]',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 10,
-                                  color: Colors.red.shade800,
-                                ),
-                              ),
-                          ],
-                        ),
+                      Text(
+                        item.productName,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 12.5,
+                          height: 1.15,
+                        ),
                       ),
-                      const SizedBox(height: 2),
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
@@ -540,10 +545,23 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
                               ),
                             ),
                           ),
-                          const SizedBox(width: 4),
+                          if (item.hasDiscount)
+                            Padding(
+                              padding:
+                                  const EdgeInsetsDirectional.only(end: 4),
+                              child: Text(
+                                '[عرض]',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w900,
+                                  color: Colors.red.shade800,
+                                ),
+                              ),
+                            ),
                           if (item.listLineTotal case final list?)
                             Padding(
-                              padding: const EdgeInsetsDirectional.only(end: 4),
+                              padding:
+                                  const EdgeInsetsDirectional.only(end: 4),
                               child: Text(
                                 AppCurrency.of(list),
                                 style: TextStyle(
@@ -568,7 +586,7 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
                 ),
                 if (item.trimmedNotes case final note?)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 2, right: 2),
+                    padding: const EdgeInsets.only(bottom: 1, right: 2),
                     child: Text(
                       'ملاحظة: $note',
                       style: TextStyle(
@@ -578,7 +596,7 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
                       ),
                     ),
                   ),
-                Divider(height: 5, thickness: 0.6, color: palette.border),
+                Divider(height: 4, thickness: 0.6, color: palette.border),
               ],
             ],
             const SizedBox(height: 4),

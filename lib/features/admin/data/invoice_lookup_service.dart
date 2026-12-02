@@ -154,6 +154,7 @@ Future<PrepReceipt> enrichPrepReceiptProductMeta(
         item.stockQuantity == null ||
         (item.imageUrl == null || item.imageUrl!.trim().isEmpty) ||
         (item.unit == null || item.unit!.trim().isEmpty) ||
+        item.pieces <= 1 ||
         item.sectionLabel == PrepReceipt.otherCategory,
   );
   if (!needsMeta) return receipt;
@@ -167,7 +168,10 @@ Future<PrepReceipt> enrichPrepReceiptProductMeta(
   try {
     final rows = await client
         .from('products')
-        .select('barcode, stock_quantity, image_url, category, unit, price')
+        .select(
+          'barcode, stock_quantity, image_url, category, unit, pieces, '
+          'is_weight_based, price',
+        )
         .inFilter('barcode', barcodes.toList());
     final byBarcode = <String, Map<String, dynamic>>{};
     for (final row in rows as List) {
@@ -194,11 +198,17 @@ Future<PrepReceipt> enrichPrepReceiptProductMeta(
       final image = meta['image_url']?.toString().trim();
       final category = meta['category']?.toString().trim();
       final unit = meta['unit']?.toString().trim();
+      final piecesRaw = switch (meta['pieces']) {
+        final num n => n.toInt(),
+        final String t => int.tryParse(t.trim()),
+        _ => null,
+      };
       final shelf = switch (meta['price']) {
         final num n => n.toDouble(),
         final String t => double.tryParse(t.trim()),
         _ => null,
       };
+      final productWeighted = meta['is_weight_based'] == true;
       final needsCategory = item.sectionLabel == PrepReceipt.otherCategory;
       items.add(
         item.copyWith(
@@ -209,6 +219,10 @@ Future<PrepReceipt> enrichPrepReceiptProductMeta(
           unit: (item.unit?.trim().isNotEmpty ?? false)
               ? item.unit
               : (unit == null || unit.isEmpty ? null : unit),
+          pieces: item.pieces > 1
+              ? item.pieces
+              : ((piecesRaw != null && piecesRaw > 1) ? piecesRaw : item.pieces),
+          isWeightBased: item.isWeightBased || productWeighted,
           listPrice: item.listPrice ??
               ((shelf != null && shelf > 0) ? shelf : null),
           categoryName: needsCategory &&
@@ -248,7 +262,7 @@ Future<PrepReceipt> _buildFromOrderRow(
       .select(
         'id, quantity, price_at_time, weight_in_grams, notes, '
         'products(name, barcode, price, discount_price, category, unit, '
-        'stock_quantity, image_url)',
+        'pieces, is_weight_based, stock_quantity, image_url)',
       )
       .eq('order_id', orderId);
 
@@ -263,6 +277,8 @@ Future<PrepReceipt> _buildFromOrderRow(
       'product_name': p['name'],
       'barcode': p['barcode'],
       'unit': p['unit'],
+      'pieces': p['pieces'],
+      'is_weight_based': p['is_weight_based'],
       'quantity': map['quantity'],
       'price_at_time': map['price_at_time'],
       'weight_in_grams': map['weight_in_grams'],
@@ -313,6 +329,7 @@ Future<PrepReceipt> _buildFromOrderRow(
     address: text(order['address_details']),
     deliveryArea: text(order['delivery_area']),
     paymentMethod: text(order['payment_method']),
+    adminNote: text(order['admin_note']),
     posCustomerId: text(order['pos_customer_id']?.toString()),
     fujitsuZoneId: text(order['fujitsu_zone_id']),
     orderSource: PrepReceipt.fujitsuOrderSource(text(order['order_source'])),

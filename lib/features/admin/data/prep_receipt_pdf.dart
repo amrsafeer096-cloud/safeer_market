@@ -60,32 +60,41 @@ abstract final class PrepReceiptPdf {
 
           pw.Widget priceCell(PrepReceiptItem item) {
             final list = item.listLineTotal;
-            if (list != null) {
-              return pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.end,
-                children: [
-                  pw.Text(
-                    _money(list),
-                    style: pw.TextStyle(
-                      font: font,
-                      fontSize: 7,
-                      color: PdfColors.grey600,
-                      decoration: pw.TextDecoration.lineThrough,
+            return pw.Row(
+              mainAxisSize: pw.MainAxisSize.min,
+              children: [
+                if (item.hasDiscount)
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.only(left: 3),
+                    child: pw.Text(
+                      '[عرض]',
+                      style: pw.TextStyle(
+                        font: bold,
+                        fontSize: 7,
+                        color: PdfColors.red800,
+                      ),
                     ),
-                    maxLines: 1,
                   ),
-                  pw.Text(
-                    _money(item.lineTotal),
-                    style: pw.TextStyle(font: bold, fontSize: 9),
-                    maxLines: 1,
+                if (list != null)
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.only(left: 3),
+                    child: pw.Text(
+                      _money(list),
+                      style: pw.TextStyle(
+                        font: font,
+                        fontSize: 7,
+                        color: PdfColors.grey600,
+                        decoration: pw.TextDecoration.lineThrough,
+                      ),
+                      maxLines: 1,
+                    ),
                   ),
-                ],
-              );
-            }
-            return pw.Text(
-              _money(item.lineTotal),
-              style: pw.TextStyle(font: bold, fontSize: 9),
-              maxLines: 1,
+                pw.Text(
+                  _money(item.lineTotal),
+                  style: pw.TextStyle(font: bold, fontSize: 9),
+                  maxLines: 1,
+                ),
+              ],
             );
           }
 
@@ -198,6 +207,24 @@ abstract final class PrepReceiptPdf {
               maxLines: 2,
               style: pw.TextStyle(font: bold, fontSize: 9),
             ),
+            if (receipt.trimmedAdminNote case final note?) ...[
+              pw.SizedBox(height: 2),
+              pw.Container(
+                width: double.infinity,
+                padding: const pw.EdgeInsets.symmetric(
+                  horizontal: 4,
+                  vertical: 3,
+                ),
+                decoration: pw.BoxDecoration(
+                  border: pw.Border.all(width: 1.1, color: PdfColors.orange800),
+                  borderRadius: pw.BorderRadius.circular(2),
+                ),
+                child: pw.Text(
+                  'ملحوظة: $note',
+                  style: pw.TextStyle(font: bold, fontSize: 8.5),
+                ),
+              ),
+            ],
             thinSep(),
           ];
 
@@ -208,7 +235,7 @@ abstract final class PrepReceiptPdf {
             blocks.add(
               pw.Container(
                 width: double.infinity,
-                margin: const pw.EdgeInsets.only(top: 1, bottom: 1),
+                margin: const pw.EdgeInsets.only(top: 3, bottom: 1),
                 padding: const pw.EdgeInsets.symmetric(
                   horizontal: 3,
                   vertical: 1.5,
@@ -235,33 +262,17 @@ abstract final class PrepReceiptPdf {
               ];
               blocks.add(
                 pw.Padding(
-                  padding: const pw.EdgeInsets.only(top: 1.5, bottom: 1.5),
+                  padding: const pw.EdgeInsets.only(bottom: 2),
                   child: pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.stretch,
                     children: [
-                      // Line 1: product name (+ [عرض]).
-                      pw.RichText(
+                      // Line 1: product name only (offer badge lives with price).
+                      pw.Text(
+                        item.productName,
                         maxLines: 2,
-                        text: pw.TextSpan(
-                          children: [
-                            pw.TextSpan(
-                              text: item.productName,
-                              style: pw.TextStyle(font: bold, fontSize: 9.5),
-                            ),
-                            if (item.hasDiscount)
-                              pw.TextSpan(
-                                text: ' [عرض]',
-                                style: pw.TextStyle(
-                                  font: bold,
-                                  fontSize: 7.5,
-                                  color: PdfColors.red800,
-                                ),
-                              ),
-                          ],
-                        ),
+                        style: pw.TextStyle(font: bold, fontSize: 9.5),
                       ),
-                      pw.SizedBox(height: 1),
-                      // Line 2: qty badge · barcode/stock · price.
+                      // Line 2: qty badge · barcode/stock · [عرض] + price.
                       pw.Row(
                         crossAxisAlignment: pw.CrossAxisAlignment.center,
                         children: [
@@ -300,12 +311,9 @@ abstract final class PrepReceiptPdf {
                         ],
                       ),
                       if (item.trimmedNotes case final note?)
-                        pw.Padding(
-                          padding: const pw.EdgeInsets.only(top: 1),
-                          child: pw.Text(
-                            'ملاحظة: $note',
-                            style: pw.TextStyle(font: bold, fontSize: 7.5),
-                          ),
+                        pw.Text(
+                          'ملاحظة: $note',
+                          style: pw.TextStyle(font: bold, fontSize: 7.5),
                         ),
                       pw.Divider(thickness: 0.25, color: PdfColors.grey400),
                     ],

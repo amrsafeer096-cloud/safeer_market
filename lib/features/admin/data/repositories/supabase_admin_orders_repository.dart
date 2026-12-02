@@ -59,12 +59,12 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
     const withPrepared =
         'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
         'is_prepared, '
-        'products(name, image_url, barcode, unit, price, discount_price, '
-        'is_weight_based, stock_quantity)';
+        'products(name, image_url, barcode, unit, pieces, price, '
+        'discount_price, is_weight_based, stock_quantity)';
     const withoutPrepared =
         'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
-        'products(name, image_url, barcode, unit, price, discount_price, '
-        'is_weight_based, stock_quantity)';
+        'products(name, image_url, barcode, unit, pieces, price, '
+        'discount_price, is_weight_based, stock_quantity)';
 
     List<dynamic> rows;
     try {
@@ -97,9 +97,16 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
       };
       final positiveWeight = weight != null && weight > 0 ? weight : null;
       final unit = _text(product?['unit']);
-      final weightBased = product?['is_weight_based'] == true ||
-          positiveWeight != null ||
-          _unitLooksWeighted(unit);
+      final piecesRaw = switch (product?['pieces']) {
+        final num n => n.toInt(),
+        final String t => int.tryParse(t.trim()),
+        _ => 1,
+      };
+      final pieces = (piecesRaw == null || piecesRaw < 1) ? 1 : piecesRaw;
+      final weightBased = pieces <= 1 &&
+          (product?['is_weight_based'] == true ||
+              positiveWeight != null ||
+              _unitLooksWeighted(unit));
       num? stock = switch (product?['stock_quantity']) {
         final num n => n,
         final String t => num.tryParse(t),
@@ -124,6 +131,7 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
         barcode: barcode,
         imageUrl: imageUrl == null || imageUrl.isEmpty ? null : imageUrl,
         unit: unit,
+        pieces: pieces,
         listPrice: (shelf != null && shelf > 0) ? shelf : null,
         quantity: _toNum(row['quantity']).toInt(),
         price: _toNum(row['price_at_time']).toDouble(),
@@ -190,6 +198,7 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
               barcode: item.barcode,
               imageUrl: item.imageUrl,
               unit: item.unit,
+              pieces: item.pieces,
               listPrice: item.listPrice,
               quantity: item.quantity,
               price: item.price,

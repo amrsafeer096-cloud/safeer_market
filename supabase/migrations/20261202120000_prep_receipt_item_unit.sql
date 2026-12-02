@@ -89,14 +89,18 @@ begin
       coalesce(p.name, 'منتج') as product_name,
       p.barcode,
       nullif(btrim(coalesce(p.unit, '')), '') as unit,
+      coalesce(p.pieces, 1) as pieces,
       coalesce(nullif(btrim(p.category), ''), N'أصناف أخرى') as category_name,
       p.price as list_price,
       p.discount_price,
       p.stock_quantity,
       p.image_url,
       (
-        oi.weight_in_grams is not null
-        and oi.weight_in_grams > 0
+        coalesce(p.pieces, 1) <= 1
+        and (
+          coalesce(p.is_weight_based, false)
+          or (oi.weight_in_grams is not null and oi.weight_in_grams > 0)
+        )
       ) as is_weight_based,
       oi.weight_in_grams,
       case
@@ -148,6 +152,7 @@ begin
     'address', r_order.address_details,
     'delivery_area', r_order.delivery_area,
     'payment_method', r_order.payment_method,
+    'admin_note', r_order.admin_note,
     'delivery_fee', coalesce(r_order.delivery_fee, 0),
     'total_amount', coalesce(r_order.total_amount, 0),
     'pos_customer_id', r_order.pos_customer_id,

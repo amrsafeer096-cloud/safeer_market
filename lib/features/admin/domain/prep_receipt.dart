@@ -1,4 +1,5 @@
 import '../../auth/domain/customer_phone.dart';
+import 'order_item_quantity_label.dart';
 
 /// Data for «إيصال تحضير طلب توصيل» + cashier QR (`DlvOrd,…`).
 class PrepReceipt {
@@ -27,6 +28,7 @@ class PrepReceipt {
     this.address,
     this.deliveryArea,
     this.paymentMethod,
+    this.adminNote,
     this.posCustomerId,
     this.fujitsuZoneId,
     this.orderSource = 0,
@@ -50,10 +52,18 @@ class PrepReceipt {
   final String? address;
   final String? deliveryArea;
   final String? paymentMethod;
+
+  /// Staff order note (`orders.admin_note`), e.g. delivery time window.
+  final String? adminNote;
   final double deliveryFee;
   final double totalAmount;
   final String? posCustomerId;
   final String? fujitsuZoneId;
+
+  String? get trimmedAdminNote {
+    final t = adminNote?.trim();
+    return (t == null || t.isEmpty) ? null : t;
+  }
 
   /// TrustyDelivery `OrderSource`: 0 = call center, 1 = online/app.
   final int orderSource;
@@ -85,6 +95,7 @@ class PrepReceipt {
     String? qrPayload,
     bool? waitingFujitsu,
     String? driverName,
+    String? adminNote,
     List<PrepReceiptItem>? items,
   }) {
     return PrepReceipt(
@@ -112,6 +123,7 @@ class PrepReceipt {
       address: address,
       deliveryArea: deliveryArea,
       paymentMethod: paymentMethod,
+      adminNote: adminNote ?? this.adminNote,
       posCustomerId: posCustomerId,
       fujitsuZoneId: fujitsuZoneId,
       orderSource: orderSource,
@@ -280,6 +292,7 @@ class PrepReceipt {
       address: text('address'),
       deliveryArea: text('delivery_area'),
       paymentMethod: text('payment_method'),
+      adminNote: text('admin_note'),
       deliveryFee: fee,
       totalAmount: money(json['total_amount']),
       posCustomerId: text('pos_customer_id'),
@@ -301,6 +314,7 @@ class PrepReceiptItem {
     required this.categoryName,
     this.barcode,
     this.unit,
+    this.pieces = 1,
     this.listPrice,
     this.weightInGrams,
     this.notes,
@@ -314,6 +328,9 @@ class PrepReceiptItem {
 
   /// Raw `products.unit` (قطعة / علبة 12 قطعة / …).
   final String? unit;
+
+  /// Pack size from `products.pieces` (1 = loose unit).
+  final int pieces;
   final String? notes;
 
   String? get trimmedNotes {
@@ -369,6 +386,7 @@ class PrepReceiptItem {
     String? productName,
     String? barcode,
     String? unit,
+    int? pieces,
     int? quantity,
     double? unitPrice,
     double? lineTotal,
@@ -384,6 +402,7 @@ class PrepReceiptItem {
       productName: productName ?? this.productName,
       barcode: barcode ?? this.barcode,
       unit: unit ?? this.unit,
+      pieces: pieces ?? this.pieces,
       quantity: quantity ?? this.quantity,
       unitPrice: unitPrice ?? this.unitPrice,
       lineTotal: lineTotal ?? this.lineTotal,
@@ -397,39 +416,14 @@ class PrepReceiptItem {
     );
   }
 
-  /// `250 جم وزن`, `1.3 كجم`, `1 علبة 12 قطعة`, or `5 قطعة`.
-  String get quantityLabel {
-    if (isWeightBased) {
-      final grams = weightInGrams ?? 0;
-      if (grams <= 0) return '1';
-      // Keep exact decimal kg (e.g. 1300 → 1.3 كجم, 125 → 125 جم).
-      if (grams % 1000 == 0) {
-        final kg = grams ~/ 1000;
-        return kg == 1 ? '1 كجم وزن' : '$kg كجم وزن';
-      }
-      if (grams > 1000) {
-        final kilos = grams / 1000.0;
-        var text = kilos.toStringAsFixed(3);
-        text = text.replaceFirst(RegExp(r'0+$'), '');
-        text = text.replaceFirst(RegExp(r'\.$'), '');
-        return '$text كجم وزن';
-      }
-      return '$grams جم وزن';
-    }
-    final u = (unit ?? '').trim();
-    if (u.isEmpty || _looksLikeWeightUnit(u)) return '$quantity قطعة';
-    return '$quantity $u';
-  }
-
-  static bool _looksLikeWeightUnit(String unit) {
-    final u = unit.toLowerCase();
-    return u.contains('كجم') ||
-        u.contains('كيلو') ||
-        u.contains('جرام') ||
-        u.contains('وزن') ||
-        u.contains('kg') ||
-        u.contains('gram');
-  }
+  /// `250 جم وزن`, `1 كرتونة (20)`, `1 علبة 12 قطعة`, or `5 قطعة`.
+  String get quantityLabel => orderItemQuantityLabel(
+        quantity: quantity,
+        isWeightBased: isWeightBased,
+        weightInGrams: weightInGrams,
+        unit: unit,
+        pieces: pieces,
+      );
 
   double get displayPrice =>
       (listPrice != null && listPrice! > 0) ? listPrice! : unitPrice;
@@ -470,9 +464,13 @@ class PrepReceiptItem {
         };
 
     final grams = asInt(json['weight_in_grams']);
+    final piecesRaw = asInt(json['pieces']) ?? 1;
+    final pieces = piecesRaw < 1 ? 1 : piecesRaw;
     final flaggedWeight = json['is_weight_based'] == true ||
         json['is_weight_based']?.toString().toLowerCase() == 'true';
-    final isWeight = (grams != null && grams > 0) || flaggedWeight;
+    // Packs (pieces > 1) are never weighted lines.
+    final isWeight =
+        pieces <= 1 && ((grams != null && grams > 0) || flaggedWeight);
     final qtyRaw = asInt(json['quantity']) ?? 1;
     final stored = money(json['unit_price'] ?? json['price_at_time']);
     final list = money(json['list_price']);
@@ -508,6 +506,7 @@ class PrepReceiptItem {
         productName: text('product_name') ?? 'منتج',
         barcode: text('barcode'),
         unit: text('unit'),
+        pieces: pieces,
         quantity: 1,
         unitPrice: unit,
         lineTotal: line,
@@ -530,6 +529,7 @@ class PrepReceiptItem {
       productName: text('product_name') ?? 'منتج',
       barcode: text('barcode'),
       unit: text('unit'),
+      pieces: pieces,
       quantity: qtyRaw < 1 ? 1 : qtyRaw,
       unitPrice: unit,
       lineTotal: line,

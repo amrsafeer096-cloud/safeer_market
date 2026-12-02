@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/constants/app_currency.dart';
+import '../../../../core/network/supabase_providers.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/utils/whatsapp_launcher.dart';
@@ -18,6 +19,129 @@ import '../providers/admin_providers.dart';
 import 'admin_status_chip.dart';
 import 'admin_transfer_receipt_dialog.dart';
 import 'order_source_badge.dart';
+
+/// Edit / clear `orders.admin_note` («ملحوظة للأوردر»).
+Future<String?> showOrderAdminNoteDialog(
+  BuildContext context, {
+  required String orderId,
+  String? initialNote,
+}) {
+  final controller = TextEditingController(text: initialNote ?? '');
+  return showDialog<String?>(
+    context: context,
+    builder: (ctx) {
+      final palette = ctx.palette;
+      return AlertDialog(
+        key: const Key('order-admin-note-dialog'),
+        backgroundColor: palette.card,
+        title: const Text(
+          'ملحوظة للأوردر',
+          style: TextStyle(fontWeight: FontWeight.w900),
+        ),
+        content: TextField(
+          key: const Key('order-admin-note-field'),
+          controller: controller,
+          maxLines: 4,
+          minLines: 2,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'مثال: التوصيل الساعة 9:00 — عدم التأخير عن 6 مساءً',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            key: const Key('order-admin-note-clear'),
+            onPressed: () => Navigator.pop(ctx, ''),
+            child: const Text('مسح'),
+          ),
+          TextButton(
+            key: const Key('order-admin-note-cancel'),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            key: const Key('order-admin-note-save'),
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text(
+              'حفظ',
+              style: TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      );
+    },
+  ).whenComplete(controller.dispose);
+}
+
+Future<void> saveOrderAdminNote(
+  WidgetRef ref,
+  BuildContext context, {
+  required String orderId,
+  required String? note,
+}) async {
+  final trimmed = note?.trim();
+  try {
+    await ref.read(supabaseClientProvider).from('orders').update({
+      'admin_note': (trimmed == null || trimmed.isEmpty) ? null : trimmed,
+    }).eq('id', orderId);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(
+          (trimmed == null || trimmed.isEmpty)
+              ? 'تم مسح ملحوظة الأوردر'
+              : 'تم حفظ ملحوظة الأوردر',
+        ),
+      ));
+  } catch (e) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      backgroundColor: AppColors.secondary,
+      content: Text('تعذر حفظ الملحوظة: $e'),
+    ));
+  }
+}
+
+Widget orderAdminNoteBanner(String note, {bool compact = false}) {
+  return Container(
+    key: const Key('order-admin-note-banner'),
+    width: double.infinity,
+    margin: EdgeInsets.only(top: compact ? 6 : 10),
+    padding: EdgeInsets.symmetric(
+      horizontal: compact ? 8 : 12,
+      vertical: compact ? 7 : 10,
+    ),
+    decoration: BoxDecoration(
+      color: Colors.amber.shade50,
+      borderRadius: BorderRadius.circular(compact ? 8 : 12),
+      border: Border.all(color: Colors.orange.shade600, width: 1.3),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(
+          Icons.sticky_note_2_rounded,
+          size: compact ? 16 : 18,
+          color: Colors.orange.shade800,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            'ملحوظة: $note',
+            style: TextStyle(
+              fontSize: compact ? 12.5 : 14,
+              fontWeight: FontWeight.w900,
+              color: Colors.orange.shade900,
+              height: 1.3,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
 
 // ------------------------------------------------------------ order fields
 
@@ -515,6 +639,41 @@ class OrderInfoCard extends ConsumerWidget {
     final receiptUrl = orderReceiptUrl(order);
     final cancelled = OrderStatus.normalize(status) == 'cancelled';
     final reason = order['cancellation_reason']?.toString().trim();
+    final adminNote = _text(order['admin_note']);
+
+    Future<void> editAdminNote() async {
+      final result = await showOrderAdminNoteDialog(
+        context,
+        orderId: id,
+        initialNote: adminNote,
+      );
+      if (result == null || !context.mounted) return;
+      await saveOrderAdminNote(
+        ref,
+        context,
+        orderId: id,
+        note: result,
+      );
+    }
+
+    Widget noteActionButton({bool compactBtn = false}) => IconButton(
+          key: const Key('order-admin-note-button'),
+          tooltip: adminNote == null ? 'إضافة ملحوظة' : 'تعديل الملحوظة',
+          onPressed: editAdminNote,
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: BoxConstraints(
+            minWidth: compactBtn ? 32 : 36,
+            minHeight: compactBtn ? 32 : 36,
+          ),
+          icon: Icon(
+            adminNote == null
+                ? Icons.sticky_note_2_outlined
+                : Icons.sticky_note_2_rounded,
+            size: compactBtn ? 18 : 20,
+            color: Colors.orange.shade800,
+          ),
+        );
 
     Widget cell({
       required IconData icon,
@@ -782,6 +941,7 @@ class OrderInfoCard extends ConsumerWidget {
           final headerActions = Row(
             children: [
               Expanded(child: header),
+              noteActionButton(compactBtn: true),
               if (rawPhone != null) ...[
                 WhatsAppIconButton(
                   key: const Key('order-header-whatsapp'),
@@ -850,6 +1010,11 @@ class OrderInfoCard extends ConsumerWidget {
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                   child: headerActions,
                 ),
+                if (adminNote != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                    child: orderAdminNoteBanner(adminNote, compact: true),
+                  ),
                 Divider(height: 1, thickness: 0.7, color: palette.border),
                 gridRow([
                   gridCell(
@@ -970,7 +1135,14 @@ class OrderInfoCard extends ConsumerWidget {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              header,
+              Row(
+                children: [
+                  Expanded(child: header),
+                  noteActionButton(compactBtn: true),
+                ],
+              ),
+              if (adminNote != null)
+                orderAdminNoteBanner(adminNote, compact: true),
               const SizedBox(height: 10),
               miniCell(
                 icon: Icons.person,
@@ -1083,7 +1255,13 @@ class OrderInfoCard extends ConsumerWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            header,
+            Row(
+              children: [
+                Expanded(child: header),
+                noteActionButton(),
+              ],
+            ),
+            if (adminNote != null) orderAdminNoteBanner(adminNote),
             const SizedBox(height: 14),
             Wrap(
               spacing: gap,
