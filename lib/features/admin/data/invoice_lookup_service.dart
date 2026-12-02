@@ -152,7 +152,8 @@ Future<PrepReceipt> enrichPrepReceiptProductMeta(
   final needsMeta = receipt.items.any(
     (item) =>
         item.stockQuantity == null ||
-        (item.imageUrl == null || item.imageUrl!.trim().isEmpty),
+        (item.imageUrl == null || item.imageUrl!.trim().isEmpty) ||
+        item.sectionLabel == PrepReceipt.otherCategory,
   );
   if (!needsMeta) return receipt;
 
@@ -165,7 +166,7 @@ Future<PrepReceipt> enrichPrepReceiptProductMeta(
   try {
     final rows = await client
         .from('products')
-        .select('barcode, stock_quantity, image_url')
+        .select('barcode, stock_quantity, image_url, category')
         .inFilter('barcode', barcodes.toList());
     final byBarcode = <String, Map<String, dynamic>>{};
     for (final row in rows as List) {
@@ -190,12 +191,19 @@ Future<PrepReceipt> enrichPrepReceiptProductMeta(
         _ => null,
       };
       final image = meta['image_url']?.toString().trim();
+      final category = meta['category']?.toString().trim();
+      final needsCategory = item.sectionLabel == PrepReceipt.otherCategory;
       items.add(
         item.copyWith(
           stockQuantity: item.stockQuantity ?? stock,
           imageUrl: (item.imageUrl?.trim().isNotEmpty ?? false)
               ? item.imageUrl
               : (image == null || image.isEmpty ? null : image),
+          categoryName: needsCategory &&
+                  category != null &&
+                  category.isNotEmpty
+              ? category
+              : item.categoryName,
         ),
       );
     }

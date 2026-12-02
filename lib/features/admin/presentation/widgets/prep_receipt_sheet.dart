@@ -443,86 +443,108 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
               ),
             ),
             const Divider(height: 14),
-            for (final item in r.items) ...[
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 3),
-                          decoration: BoxDecoration(
-                            border:
-                                Border.all(color: palette.border, width: 1.2),
-                            borderRadius: BorderRadius.circular(4),
+            for (final group in r.groupedByCategory) ...[
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(top: 4, bottom: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEFEFEF),
+                  border: Border(
+                    top: BorderSide(color: palette.border, width: 0.8),
+                    bottom: BorderSide(color: palette.border, width: 0.8),
+                  ),
+                ),
+                child: Text(
+                  '${group.key} (${group.value.length})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ),
+              for (final item in group.value) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 3),
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                  color: palette.border, width: 1.2),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              item.quantityLabel,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w900,
+                                fontSize: 13,
+                              ),
+                            ),
                           ),
-                          child: Text(
-                            item.quantityLabel,
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              item.productName,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w900,
+                                fontSize: 14,
+                                height: 1.2,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            AppCurrency.of(item.lineTotal),
                             style: const TextStyle(
                               fontWeight: FontWeight.w900,
                               fontSize: 13,
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
+                        ],
+                      ),
+                      if ((item.barcode?.trim().isNotEmpty ?? false) ||
+                          item.stockLabel != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2, right: 2),
                           child: Text(
-                            item.productName,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w900,
-                              fontSize: 14,
+                            [
+                              if (item.barcode?.trim().isNotEmpty ?? false)
+                                item.barcode!.trim(),
+                              if (item.stockLabel != null)
+                                'المخزون: ${item.stockLabel}',
+                            ].join('  •  '),
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.grey.shade800,
                               height: 1.2,
                             ),
                           ),
                         ),
-                        Text(
-                          AppCurrency.of(item.lineTotal),
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w900,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
-                    ),
-                    if ((item.barcode?.trim().isNotEmpty ?? false) ||
-                        item.stockLabel != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2, right: 2),
-                        child: Text(
-                          [
-                            if (item.barcode?.trim().isNotEmpty ?? false)
-                              item.barcode!.trim(),
-                            if (item.stockLabel != null)
-                              'المخزون: ${item.stockLabel}',
-                          ].join('  •  '),
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.grey.shade800,
-                            height: 1.2,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (item.trimmedNotes case final note?)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 4, right: 2),
-                  child: Text(
-                    'ملاحظة: $note',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 11.5,
-                      color: Colors.amber.shade900,
-                    ),
+                    ],
                   ),
                 ),
-              Divider(height: 8, color: palette.border),
+                if (item.trimmedNotes case final note?)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4, right: 2),
+                    child: Text(
+                      'ملاحظة: $note',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 11.5,
+                        color: Colors.amber.shade900,
+                      ),
+                    ),
+                  ),
+                Divider(height: 8, color: palette.border),
+              ],
             ],
             const SizedBox(height: 4),
             Container(

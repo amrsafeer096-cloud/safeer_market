@@ -165,77 +165,104 @@ abstract final class PrepReceiptPdf {
             thinSep(),
           ];
 
-          for (final item in receipt.items) {
+          final sectionBg = PdfColor.fromInt(0xFFEFEFEF);
+          for (final group in receipt.groupedByCategory) {
+            final section = group.key;
+            final sectionItems = group.value;
             blocks.add(
-              pw.Padding(
-                padding: const pw.EdgeInsets.only(bottom: 3),
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-                  children: [
-                    pw.Row(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Container(
-                          padding: const pw.EdgeInsets.symmetric(
-                            horizontal: 3,
-                            vertical: 2,
-                          ),
-                          decoration: pw.BoxDecoration(
-                            border: pw.Border.all(width: 0.8),
-                            borderRadius: pw.BorderRadius.circular(2),
-                          ),
-                          child: pw.Text(
-                            item.quantityLabel,
-                            style: pw.TextStyle(font: bold, fontSize: 9.5),
-                            maxLines: 1,
-                          ),
-                        ),
-                        pw.SizedBox(width: 3),
-                        pw.Expanded(
-                          child: pw.Text(
-                            item.productName,
-                            style: pw.TextStyle(font: bold, fontSize: 10.5),
-                          ),
-                        ),
-                        pw.SizedBox(width: 3),
-                        pw.Text(
-                          _money(item.lineTotal),
-                          style: pw.TextStyle(font: bold, fontSize: 9.5),
-                          maxLines: 1,
-                        ),
-                      ],
-                    ),
-                    if ((item.barcode?.trim().isNotEmpty ?? false) ||
-                        item.stockLabel != null)
-                      pw.Padding(
-                        padding: const pw.EdgeInsets.only(top: 1),
-                        child: pw.Text(
-                          [
-                            if (item.barcode?.trim().isNotEmpty ?? false)
-                              item.barcode!.trim(),
-                            if (item.stockLabel != null)
-                              'المخزون: ${item.stockLabel}',
-                          ].join('  •  '),
-                          style: pw.TextStyle(
-                            font: font,
-                            fontSize: 7.5,
-                            color: PdfColors.grey800,
-                          ),
-                        ),
-                      ),
-                    if (item.trimmedNotes case final note?)
-                      pw.Padding(
-                        padding: const pw.EdgeInsets.only(top: 1),
-                        child: pw.Text(
-                          'ملاحظة: $note',
-                          style: pw.TextStyle(font: bold, fontSize: 8),
-                        ),
-                      ),
-                    pw.Divider(thickness: 0.3, color: PdfColors.grey400),
-                  ],
+              pw.Container(
+                width: double.infinity,
+                margin: const pw.EdgeInsets.only(top: 2, bottom: 2),
+                padding: const pw.EdgeInsets.symmetric(
+                  horizontal: 4,
+                  vertical: 2.5,
+                ),
+                decoration: pw.BoxDecoration(
+                  color: sectionBg,
+                  border: const pw.Border(
+                    top: pw.BorderSide(width: 0.4, color: PdfColors.grey500),
+                    bottom: pw.BorderSide(width: 0.4, color: PdfColors.grey500),
+                  ),
+                ),
+                child: pw.Text(
+                  '$section (${sectionItems.length})',
+                  style: pw.TextStyle(font: bold, fontSize: 10),
                 ),
               ),
             );
+
+            for (final item in sectionItems) {
+              blocks.add(
+                pw.Padding(
+                  padding: const pw.EdgeInsets.only(bottom: 3),
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                    children: [
+                      pw.Row(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Container(
+                            padding: const pw.EdgeInsets.symmetric(
+                              horizontal: 3,
+                              vertical: 2,
+                            ),
+                            decoration: pw.BoxDecoration(
+                              border: pw.Border.all(width: 0.8),
+                              borderRadius: pw.BorderRadius.circular(2),
+                            ),
+                            child: pw.Text(
+                              item.quantityLabel,
+                              style: pw.TextStyle(font: bold, fontSize: 9.5),
+                              maxLines: 1,
+                            ),
+                          ),
+                          pw.SizedBox(width: 3),
+                          pw.Expanded(
+                            child: pw.Text(
+                              item.productName,
+                              style: pw.TextStyle(font: bold, fontSize: 10.5),
+                            ),
+                          ),
+                          pw.SizedBox(width: 3),
+                          pw.Text(
+                            _money(item.lineTotal),
+                            style: pw.TextStyle(font: bold, fontSize: 9.5),
+                            maxLines: 1,
+                          ),
+                        ],
+                      ),
+                      if ((item.barcode?.trim().isNotEmpty ?? false) ||
+                          item.stockLabel != null)
+                        pw.Padding(
+                          padding: const pw.EdgeInsets.only(top: 1),
+                          child: pw.Text(
+                            [
+                              if (item.barcode?.trim().isNotEmpty ?? false)
+                                item.barcode!.trim(),
+                              if (item.stockLabel != null)
+                                'المخزون: ${item.stockLabel}',
+                            ].join('  •  '),
+                            style: pw.TextStyle(
+                              font: font,
+                              fontSize: 7.5,
+                              color: PdfColors.grey800,
+                            ),
+                          ),
+                        ),
+                      if (item.trimmedNotes case final note?)
+                        pw.Padding(
+                          padding: const pw.EdgeInsets.only(top: 1),
+                          child: pw.Text(
+                            'ملاحظة: $note',
+                            style: pw.TextStyle(font: bold, fontSize: 8),
+                          ),
+                        ),
+                      pw.Divider(thickness: 0.3, color: PdfColors.grey400),
+                    ],
+                  ),
+                ),
+              );
+            }
           }
 
           blocks.addAll([

@@ -172,13 +172,34 @@ class PrepReceipt {
             : 'نقدي',
       };
 
+  static const otherCategory = 'أصناف أخرى';
+
   /// Group items under category headers like the POS receipt.
   Map<String, List<PrepReceiptItem>> get byCategory {
     final map = <String, List<PrepReceiptItem>>{};
     for (final item in items) {
-      map.putIfAbsent(item.categoryName, () => []).add(item);
+      map.putIfAbsent(item.sectionLabel, () => []).add(item);
     }
     return map;
+  }
+
+  /// Stable ordered groups for prep receipt (other category last).
+  List<MapEntry<String, List<PrepReceiptItem>>> get groupedByCategory {
+    final map = byCategory;
+    final keys = map.keys.toList()
+      ..sort((a, b) {
+        if (a == otherCategory && b != otherCategory) return 1;
+        if (b == otherCategory && a != otherCategory) return -1;
+        return a.compareTo(b);
+      });
+    return [
+      for (final key in keys)
+        MapEntry(
+          key,
+          List<PrepReceiptItem>.from(map[key]!)
+            ..sort((a, b) => a.productName.compareTo(b.productName)),
+        ),
+    ];
   }
 
   factory PrepReceipt.fromJson(Map<String, dynamic> json) {
@@ -307,7 +328,19 @@ class PrepReceiptItem {
 
   /// Shelf / list unit price (per piece or per kg) when known.
   final double? listPrice;
+
+  /// Product section label (`products.category` / subcategory).
   final String categoryName;
+
+  /// Display section for prep-receipt grouping.
+  String get sectionLabel {
+    final c = categoryName.trim();
+    if (c.isEmpty || c == 'أصناف' || c == 'اصناف') {
+      return PrepReceipt.otherCategory;
+    }
+    return c;
+  }
+
   final int? weightInGrams;
   final bool isWeightBased;
 
@@ -449,7 +482,10 @@ class PrepReceiptItem {
         unitPrice: unit,
         lineTotal: line,
         listPrice: list > 0 ? list : null,
-        categoryName: text('category_name') ?? 'أصناف',
+        categoryName: text('category_name') ??
+            text('category') ??
+            text('subcategory') ??
+            PrepReceipt.otherCategory,
         weightInGrams: grams,
         notes: text('notes'),
         isWeightBased: true,
@@ -467,7 +503,10 @@ class PrepReceiptItem {
       unitPrice: unit,
       lineTotal: line,
       listPrice: list > 0 ? list : null,
-      categoryName: text('category_name') ?? 'أصناف',
+      categoryName: text('category_name') ??
+          text('category') ??
+          text('subcategory') ??
+          PrepReceipt.otherCategory,
       weightInGrams: null,
       notes: text('notes'),
       isWeightBased: false,
