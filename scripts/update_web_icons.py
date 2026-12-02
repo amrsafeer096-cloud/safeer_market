@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Regenerates the web/PWA icons from assets/images/logo_source.*
 
-Accepts logo_source.png / .webp / .jpg. Crops to the non-background content,
-makes near-white pixels transparent, then writes square web icons.
+Accepts logo_source.png / .webp / .jpg. Crops to the logo content, centers it
+on a solid white (#FFFFFF) square — never transparent — and writes RGB PNGs.
 
 Usage (from the repo root):  python scripts/update_web_icons.py
 Requires Pillow and numpy (pip install pillow numpy).
@@ -20,10 +20,11 @@ IMAGES = ROOT / "assets" / "images"
 WEB = ROOT / "web"
 ICONS = WEB / "icons"
 
-# Near-white background threshold (all RGB channels ≥ this → transparent).
-WHITE_MIN = 245
+WHITE = (255, 255, 255)
+# Near-white used only to detect content bounds (not removed from output).
+WHITE_DETECT = 245
 # Extra padding around the detected content (fraction of the longer side).
-PAD_RATIO = 0.06
+PAD_RATIO = 0.08
 # Maskable "safe zone" scale (logo inside ~80 % of the canvas).
 MASKABLE_SCALE = 0.80
 
@@ -43,23 +44,25 @@ def resolve_source() -> Path:
     )
 
 
-def content_badge(image: Image.Image) -> Image.Image:
-    """Square RGBA crop of the logo with white background made transparent."""
+def flatten_on_white(image: Image.Image) -> Image.Image:
+    """Composite any alpha onto a solid white RGB canvas."""
     rgba = image.convert("RGBA")
-    arr = np.asarray(rgba)
-    rgb = arr[:, :, :3]
-    alpha = arr[:, :, 3]
+    bg = Image.new("RGBA", rgba.size, (*WHITE, 255))
+    return Image.alpha_composite(bg, rgba).convert("RGB")
 
-    # Treat near-white (and already-transparent) as background.
-    white = (rgb.min(axis=2) >= WHITE_MIN) | (alpha < 8)
-    content = ~white
+
+def content_badge(image: Image.Image) -> Image.Image:
+    """Square RGB crop of the logo centered on solid white."""
+    flat = flatten_on_white(image)
+    arr = np.asarray(flat)
+    # Content = not near-white (for cropping only).
+    content = arr.min(axis=2) < WHITE_DETECT
     if not content.any():
-        # Fallback: whole image as opaque square.
-        side = max(rgba.size)
-        canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
-        ox = (side - rgba.width) // 2
-        oy = (side - rgba.height) // 2
-        canvas.paste(rgba, (ox, oy))
+        side = max(flat.size)
+        canvas = Image.new("RGB", (side, side), WHITE)
+        ox = (side - flat.width) // 2
+        oy = (side - flat.height) // 2
+        canvas.paste(flat, (ox, oy))
         return canvas
 
     ys, xs = np.where(content)
@@ -68,36 +71,29 @@ def content_badge(image: Image.Image) -> Image.Image:
     pad = int(round(max(y1 - y0, x1 - x0) * PAD_RATIO))
     y0 = max(0, y0 - pad)
     x0 = max(0, x0 - pad)
-    y1 = min(rgba.height, y1 + pad)
-    x1 = min(rgba.width, x1 + pad)
+    y1 = min(flat.height, y1 + pad)
+    x1 = min(flat.width, x1 + pad)
 
-    crop = rgba.crop((x0, y0, x1, y1))
-    crop_arr = np.asarray(crop).copy()
-    bg = crop_arr[:, :, :3].min(axis=2) >= WHITE_MIN
-    crop_arr[bg, 3] = 0
-    # Soften remaining near-white fringe.
-    soft = (crop_arr[:, :, :3].min(axis=2) >= WHITE_MIN - 15) & (crop_arr[:, :, 3] > 0)
-    crop_arr[soft, 3] = (crop_arr[soft, 3].astype(np.float32) * 0.35).astype(np.uint8)
-    cropped = Image.fromarray(crop_arr, "RGBA")
-
-    side = max(cropped.size)
-    canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
-    ox = (side - cropped.width) // 2
-    oy = (side - cropped.height) // 2
-    canvas.paste(cropped, (ox, oy), cropped)
+    crop = flat.crop((x0, y0, x1, y1))
+    side = max(crop.size)
+    canvas = Image.new("RGB", (side, side), WHITE)
+    ox = (side - crop.width) // 2
+    oy = (side - crop.height) // 2
+    canvas.paste(crop, (ox, oy))
     return canvas
 
 
 def scaled(badge: Image.Image, size: int) -> Image.Image:
-    return badge.resize((size, size), Image.LANCZOS)
+    return badge.resize((size, size), Image.LANCZOS).convert("RGB")
 
 
 def maskable(badge: Image.Image, size: int) -> Image.Image:
-    """Logo inside the maskable safe zone on a transparent canvas."""
+    """Logo inside the maskable safe zone on a solid white square."""
     inner = int(round(size * MASKABLE_SCALE))
-    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    canvas = Image.new("RGB", (size, size), WHITE)
+    icon = scaled(badge, inner)
     offset = (size - inner) // 2
-    canvas.paste(scaled(badge, inner), (offset, offset), scaled(badge, inner))
+    canvas.paste(icon, (offset, offset))
     return canvas
 
 
@@ -108,25 +104,17 @@ def main() -> None:
     badge = content_badge(source)
     ICONS.mkdir(parents=True, exist_ok=True)
 
-    # Avoid double-resize in maskable().
-    def maskable_once(size: int) -> Image.Image:
-        inner = int(round(size * MASKABLE_SCALE))
-        canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        offset = (size - inner) // 2
-        icon = scaled(badge, inner)
-        canvas.paste(icon, (offset, offset), icon)
-        return canvas
-
     outputs = {
         ICONS / "Icon-512.png": scaled(badge, 512),
         ICONS / "Icon-192.png": scaled(badge, 192),
-        ICONS / "Icon-maskable-512.png": maskable_once(512),
-        ICONS / "Icon-maskable-192.png": maskable_once(192),
+        ICONS / "Icon-maskable-512.png": maskable(badge, 512),
+        ICONS / "Icon-maskable-192.png": maskable(badge, 192),
         WEB / "favicon.png": scaled(badge, 64),
     }
     for path, image in outputs.items():
-        image.save(path, optimize=True)
-        print(f"wrote {path.relative_to(ROOT)} {image.size}")
+        # Force opaque RGB PNG (no alpha channel).
+        image.convert("RGB").save(path, optimize=True)
+        print(f"wrote {path.relative_to(ROOT)} {image.size} mode={image.mode}")
 
 
 if __name__ == "__main__":
