@@ -73,7 +73,7 @@ flutter:
   # (talabat_images/, seoudi_images/, amazon_images/, …) — those folders
   # are multi‑hundred‑MB / GB and must never ship in the APK.
   assets:
-    - assets/images/logo_source.png
+    - assets/images/logo_source.webp
     - assets/images/logo.png
     - assets/images/logo1.png
     - assets/images/app_icon.png
@@ -82,20 +82,20 @@ flutter:
     - assets/images/categories/
     - assets/sounds/
 
-# One source image for every platform: replace assets/images/logo_source.png,
-# then run `dart run flutter_launcher_icons` (Android / iOS / Windows) and
-# `python scripts/update_web_icons.py` (web/icons + favicon). Keep the image
-# square, since non-square sources are stretched.
+# One source image for every platform: replace assets/images/logo_source.webp
+# (or .png), then run `dart run flutter_launcher_icons` (Android / iOS /
+# Windows) and `python scripts/update_web_icons.py` (web/icons + favicon).
+# Keep the image square, since non-square sources are stretched.
 flutter_launcher_icons:
-  image_path: "assets/images/logo_source.png"
+  image_path: "assets/images/logo_source.webp"
   android: true
   ios: true
   # The App Store rejects icons with transparency.
   remove_alpha_ios: true
   windows:
     generate: true
-    image_path: "assets/images/logo_source.png"
+    image_path: "assets/images/logo_source.webp"
     icon_size: 256
-  # The web icons are transparent circles cut by scripts/update_web_icons.py.
+  # The web icons are cut by scripts/update_web_icons.py.
   web:
     generate: false
