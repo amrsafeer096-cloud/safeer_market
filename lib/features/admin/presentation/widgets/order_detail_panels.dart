@@ -262,15 +262,43 @@ class OrderProductTile extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  item.productName,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    decoration:
-                        prepared ? TextDecoration.lineThrough : null,
-                    color: prepared ? palette.muted : palette.onSurface,
-                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        item.productName,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          decoration:
+                              prepared ? TextDecoration.lineThrough : null,
+                          color: prepared ? palette.muted : palette.onSurface,
+                        ),
+                      ),
+                    ),
+                    if (item.hasOffer) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        key: Key('order-item-offer-${item.id}'),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.red.shade300),
+                        ),
+                        child: Text(
+                          'عرض',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w900,
+                            color: Colors.red.shade800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 if (item.isWeighted)
                   Padding(
@@ -355,19 +383,35 @@ class OrderProductTile extends StatelessWidget {
                     ),
                   ),
                 const SizedBox(height: 4),
-                Text(
-                  AppCurrency.of(item.price),
-                  style: TextStyle(
-                    color: palette.accent,
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                  ),
+                Row(
+                  children: [
+                    if (item.displayListPrice case final list?) ...[
+                      Text(
+                        AppCurrency.of(list),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.grey.shade600,
+                          decoration: TextDecoration.lineThrough,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Text(
+                      AppCurrency.of(item.displaySoldPrice),
+                      style: TextStyle(
+                        color: palette.accent,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             decoration: BoxDecoration(
               color: palette.card,
               borderRadius: BorderRadius.circular(8),
@@ -375,7 +419,7 @@ class OrderProductTile extends StatelessWidget {
             child: Text(
               item.quantityLabel,
               style:
-                  const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
+                  const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
             ),
           ),
         ],

@@ -352,28 +352,28 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
               textAlign: TextAlign.center,
               style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             Center(
               child: QrImageView(
                 data: qr,
-                size: 100,
+                size: 84,
                 backgroundColor: Colors.white,
-                padding: const EdgeInsets.all(4),
+                padding: const EdgeInsets.all(3),
               ),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 3),
             if (r.isAppOrder)
               Container(
                 width: double.infinity,
                 color: Colors.black,
-                padding: const EdgeInsets.symmetric(vertical: 4),
+                padding: const EdgeInsets.symmetric(vertical: 3),
                 child: Text(
                   r.orderSourceLabel,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.w900,
-                    fontSize: 11,
+                    fontSize: 10.5,
                   ),
                 ),
               )
@@ -381,39 +381,46 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
               Text(
                 r.orderSourceLabel,
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 11),
+                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 10.5),
               ),
-            const Divider(height: 14),
+            const Divider(height: 10),
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(
-                  child: Text(
-                    orderNo,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w900,
-                      fontSize: 18,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text(
+                      orderNo,
+                      maxLines: 1,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 15,
+                      ),
                     ),
                   ),
                 ),
+                const SizedBox(width: 6),
                 Text(
                   when,
+                  maxLines: 1,
                   style: TextStyle(
                     fontWeight: FontWeight.w700,
-                    fontSize: 11,
+                    fontSize: 10,
                     color: palette.muted,
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 3),
             Row(
               children: [
                 Expanded(
                   child: Text(
                     'المتلقي: ${r.takerName ?? '—'}',
                     style: const TextStyle(
-                        fontWeight: FontWeight.w800, fontSize: 12.5),
+                        fontWeight: FontWeight.w800, fontSize: 11.5),
                   ),
                 ),
                 Expanded(
@@ -421,129 +428,157 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
                     'المحضر: ${r.preparerName ?? '—'}',
                     textAlign: TextAlign.end,
                     style: const TextStyle(
-                        fontWeight: FontWeight.w800, fontSize: 12.5),
+                        fontWeight: FontWeight.w800, fontSize: 11.5),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 3),
             Text(
               '${r.customerName ?? '—'}  •  ${r.phonesLabel}  •  ${r.paymentLabel}',
-              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 3),
             Text(
               r.address ?? '—',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
                 fontWeight: FontWeight.w900,
-                fontSize: 13.5,
-                height: 1.25,
+                fontSize: 12.5,
+                height: 1.2,
               ),
             ),
-            const Divider(height: 14),
+            const Divider(height: 10),
             for (final group in r.groupedByCategory) ...[
               Container(
                 width: double.infinity,
-                margin: const EdgeInsets.only(top: 4, bottom: 4),
+                margin: const EdgeInsets.only(top: 2, bottom: 2),
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                    const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                 decoration: BoxDecoration(
                   color: const Color(0xFFEFEFEF),
                   border: Border(
-                    top: BorderSide(color: palette.border, width: 0.8),
-                    bottom: BorderSide(color: palette.border, width: 0.8),
+                    top: BorderSide(color: palette.border, width: 0.7),
+                    bottom: BorderSide(color: palette.border, width: 0.7),
                   ),
                 ),
                 child: Text(
                   '${group.key} (${group.value.length})',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
-                    fontSize: 12.5,
+                    fontSize: 11.5,
                   ),
                 ),
               ),
               for (final item in group.value) ...[
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.symmetric(vertical: 2),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(
+                              text: item.productName,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w900,
+                                fontSize: 12.5,
+                                height: 1.15,
+                              ),
+                            ),
+                            if (item.hasDiscount)
+                              TextSpan(
+                                text: ' [عرض]',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 10,
+                                  color: Colors.red.shade800,
+                                ),
+                              ),
+                          ],
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
                       Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
                           Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 3),
+                                horizontal: 4, vertical: 1),
                             decoration: BoxDecoration(
                               border: Border.all(
-                                  color: palette.border, width: 1.2),
-                              borderRadius: BorderRadius.circular(4),
+                                  color: palette.border, width: 1),
+                              borderRadius: BorderRadius.circular(3),
                             ),
                             child: Text(
                               item.quantityLabel,
                               style: const TextStyle(
                                 fontWeight: FontWeight.w900,
-                                fontSize: 13,
+                                fontSize: 11,
                               ),
                             ),
                           ),
-                          const SizedBox(width: 6),
+                          const SizedBox(width: 4),
                           Expanded(
                             child: Text(
-                              item.productName,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w900,
-                                fontSize: 14,
-                                height: 1.2,
+                              [
+                                if (item.barcode?.trim().isNotEmpty ?? false)
+                                  item.barcode!.trim(),
+                                if (item.stockLabel != null)
+                                  'مخ:${item.stockLabel}',
+                              ].join(' • '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.grey.shade800,
                               ),
                             ),
                           ),
+                          const SizedBox(width: 4),
+                          if (item.listLineTotal case final list?)
+                            Padding(
+                              padding: const EdgeInsetsDirectional.only(end: 4),
+                              child: Text(
+                                AppCurrency.of(list),
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.grey.shade600,
+                                  decoration: TextDecoration.lineThrough,
+                                ),
+                              ),
+                            ),
                           Text(
                             AppCurrency.of(item.lineTotal),
                             style: const TextStyle(
                               fontWeight: FontWeight.w900,
-                              fontSize: 13,
+                              fontSize: 12,
                             ),
                           ),
                         ],
                       ),
-                      if ((item.barcode?.trim().isNotEmpty ?? false) ||
-                          item.stockLabel != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2, right: 2),
-                          child: Text(
-                            [
-                              if (item.barcode?.trim().isNotEmpty ?? false)
-                                item.barcode!.trim(),
-                              if (item.stockLabel != null)
-                                'المخزون: ${item.stockLabel}',
-                            ].join('  •  '),
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.grey.shade800,
-                              height: 1.2,
-                            ),
-                          ),
-                        ),
                     ],
                   ),
                 ),
                 if (item.trimmedNotes case final note?)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 4, right: 2),
+                    padding: const EdgeInsets.only(bottom: 2, right: 2),
                     child: Text(
                       'ملاحظة: $note',
                       style: TextStyle(
                         fontWeight: FontWeight.w800,
-                        fontSize: 11.5,
+                        fontSize: 10.5,
                         color: Colors.amber.shade900,
                       ),
                     ),
                   ),
-                Divider(height: 8, color: palette.border),
+                Divider(height: 5, thickness: 0.6, color: palette.border),
               ],
             ],
             const SizedBox(height: 4),

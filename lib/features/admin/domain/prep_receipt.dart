@@ -300,6 +300,7 @@ class PrepReceiptItem {
     required this.lineTotal,
     required this.categoryName,
     this.barcode,
+    this.unit,
     this.listPrice,
     this.weightInGrams,
     this.notes,
@@ -310,6 +311,9 @@ class PrepReceiptItem {
 
   final String productName;
   final String? barcode;
+
+  /// Raw `products.unit` (قطعة / علبة 12 قطعة / …).
+  final String? unit;
   final String? notes;
 
   String? get trimmedNotes {
@@ -364,6 +368,7 @@ class PrepReceiptItem {
   PrepReceiptItem copyWith({
     String? productName,
     String? barcode,
+    String? unit,
     int? quantity,
     double? unitPrice,
     double? lineTotal,
@@ -378,6 +383,7 @@ class PrepReceiptItem {
     return PrepReceiptItem(
       productName: productName ?? this.productName,
       barcode: barcode ?? this.barcode,
+      unit: unit ?? this.unit,
       quantity: quantity ?? this.quantity,
       unitPrice: unitPrice ?? this.unitPrice,
       lineTotal: lineTotal ?? this.lineTotal,
@@ -391,7 +397,7 @@ class PrepReceiptItem {
     );
   }
 
-  /// `500 جم`, `1.3 كجم`, or `5 قطعة`.
+  /// `250 جم وزن`, `1.3 كجم`, `1 علبة 12 قطعة`, or `5 قطعة`.
   String get quantityLabel {
     if (isWeightBased) {
       final grams = weightInGrams ?? 0;
@@ -399,18 +405,30 @@ class PrepReceiptItem {
       // Keep exact decimal kg (e.g. 1300 → 1.3 كجم, 125 → 125 جم).
       if (grams % 1000 == 0) {
         final kg = grams ~/ 1000;
-        return kg == 1 ? '1 كجم' : '$kg كجم';
+        return kg == 1 ? '1 كجم وزن' : '$kg كجم وزن';
       }
       if (grams > 1000) {
         final kilos = grams / 1000.0;
         var text = kilos.toStringAsFixed(3);
         text = text.replaceFirst(RegExp(r'0+$'), '');
         text = text.replaceFirst(RegExp(r'\.$'), '');
-        return '$text كجم';
+        return '$text كجم وزن';
       }
-      return '$grams جم';
+      return '$grams جم وزن';
     }
-    return '$quantity قطعة';
+    final u = (unit ?? '').trim();
+    if (u.isEmpty || _looksLikeWeightUnit(u)) return '$quantity قطعة';
+    return '$quantity $u';
+  }
+
+  static bool _looksLikeWeightUnit(String unit) {
+    final u = unit.toLowerCase();
+    return u.contains('كجم') ||
+        u.contains('كيلو') ||
+        u.contains('جرام') ||
+        u.contains('وزن') ||
+        u.contains('kg') ||
+        u.contains('gram');
   }
 
   double get displayPrice =>
@@ -419,6 +437,17 @@ class PrepReceiptItem {
   /// Real unit discount only (never treat weight fraction as a خصم).
   bool get hasDiscount =>
       listPrice != null && listPrice! > unitPrice + 0.001;
+
+  /// Strikethrough list line total when [hasDiscount].
+  double? get listLineTotal {
+    if (!hasDiscount || listPrice == null) return null;
+    if (isWeightBased) {
+      final grams = weightInGrams ?? 0;
+      if (grams <= 0) return null;
+      return listPrice! * grams / 1000.0;
+    }
+    return listPrice! * quantity;
+  }
 
   factory PrepReceiptItem.fromJson(Map<String, dynamic> json) {
     String? text(String key) {
@@ -478,6 +507,7 @@ class PrepReceiptItem {
       return PrepReceiptItem(
         productName: text('product_name') ?? 'منتج',
         barcode: text('barcode'),
+        unit: text('unit'),
         quantity: 1,
         unitPrice: unit,
         lineTotal: line,
@@ -499,6 +529,7 @@ class PrepReceiptItem {
     return PrepReceiptItem(
       productName: text('product_name') ?? 'منتج',
       barcode: text('barcode'),
+      unit: text('unit'),
       quantity: qtyRaw < 1 ? 1 : qtyRaw,
       unitPrice: unit,
       lineTotal: line,

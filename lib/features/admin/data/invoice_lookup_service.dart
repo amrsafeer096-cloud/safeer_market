@@ -153,6 +153,7 @@ Future<PrepReceipt> enrichPrepReceiptProductMeta(
     (item) =>
         item.stockQuantity == null ||
         (item.imageUrl == null || item.imageUrl!.trim().isEmpty) ||
+        (item.unit == null || item.unit!.trim().isEmpty) ||
         item.sectionLabel == PrepReceipt.otherCategory,
   );
   if (!needsMeta) return receipt;
@@ -166,7 +167,7 @@ Future<PrepReceipt> enrichPrepReceiptProductMeta(
   try {
     final rows = await client
         .from('products')
-        .select('barcode, stock_quantity, image_url, category')
+        .select('barcode, stock_quantity, image_url, category, unit, price')
         .inFilter('barcode', barcodes.toList());
     final byBarcode = <String, Map<String, dynamic>>{};
     for (final row in rows as List) {
@@ -192,6 +193,12 @@ Future<PrepReceipt> enrichPrepReceiptProductMeta(
       };
       final image = meta['image_url']?.toString().trim();
       final category = meta['category']?.toString().trim();
+      final unit = meta['unit']?.toString().trim();
+      final shelf = switch (meta['price']) {
+        final num n => n.toDouble(),
+        final String t => double.tryParse(t.trim()),
+        _ => null,
+      };
       final needsCategory = item.sectionLabel == PrepReceipt.otherCategory;
       items.add(
         item.copyWith(
@@ -199,6 +206,11 @@ Future<PrepReceipt> enrichPrepReceiptProductMeta(
           imageUrl: (item.imageUrl?.trim().isNotEmpty ?? false)
               ? item.imageUrl
               : (image == null || image.isEmpty ? null : image),
+          unit: (item.unit?.trim().isNotEmpty ?? false)
+              ? item.unit
+              : (unit == null || unit.isEmpty ? null : unit),
+          listPrice: item.listPrice ??
+              ((shelf != null && shelf > 0) ? shelf : null),
           categoryName: needsCategory &&
                   category != null &&
                   category.isNotEmpty
@@ -234,8 +246,8 @@ Future<PrepReceipt> _buildFromOrderRow(
   final rawItems = await client
       .from('order_items')
       .select(
-        'id, quantity, price_at_time, weight_in_grams, '
-        'products(name, barcode, price, discount_price, category, '
+        'id, quantity, price_at_time, weight_in_grams, notes, '
+        'products(name, barcode, price, discount_price, category, unit, '
         'stock_quantity, image_url)',
       )
       .eq('order_id', orderId);
@@ -250,6 +262,7 @@ Future<PrepReceipt> _buildFromOrderRow(
     items.add(PrepReceiptItem.fromJson({
       'product_name': p['name'],
       'barcode': p['barcode'],
+      'unit': p['unit'],
       'quantity': map['quantity'],
       'price_at_time': map['price_at_time'],
       'weight_in_grams': map['weight_in_grams'],
@@ -258,6 +271,7 @@ Future<PrepReceipt> _buildFromOrderRow(
       'category_name': p['category'],
       'stock_quantity': p['stock_quantity'],
       'image_url': p['image_url'],
+      'notes': map['notes'],
     }));
   }
 

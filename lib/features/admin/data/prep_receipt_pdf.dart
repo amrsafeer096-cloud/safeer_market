@@ -25,8 +25,8 @@ abstract final class PrepReceiptPdf {
   static const marginTop = 2 * PdfPageFormat.mm;
   static const marginBottom = 4 * PdfPageFormat.mm;
 
-  /// QR sized to stay well inside the 68mm column.
-  static const _qrSize = 88.0;
+  /// QR sized to stay well inside the content column (compact for paper).
+  static const _qrSize = 72.0;
 
   static final pageFormat = PdfPageFormat(
     pageWidth,
@@ -54,24 +54,55 @@ abstract final class PrepReceiptPdf {
         theme: theme,
         build: (context) {
           pw.Widget thinSep() => pw.Padding(
-                padding: const pw.EdgeInsets.symmetric(vertical: 3),
-                child: pw.Divider(thickness: 0.5, color: PdfColors.grey500),
+                padding: const pw.EdgeInsets.symmetric(vertical: 2),
+                child: pw.Divider(thickness: 0.4, color: PdfColors.grey500),
               );
+
+          pw.Widget priceCell(PrepReceiptItem item) {
+            final list = item.listLineTotal;
+            if (list != null) {
+              return pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.end,
+                children: [
+                  pw.Text(
+                    _money(list),
+                    style: pw.TextStyle(
+                      font: font,
+                      fontSize: 7,
+                      color: PdfColors.grey600,
+                      decoration: pw.TextDecoration.lineThrough,
+                    ),
+                    maxLines: 1,
+                  ),
+                  pw.Text(
+                    _money(item.lineTotal),
+                    style: pw.TextStyle(font: bold, fontSize: 9),
+                    maxLines: 1,
+                  ),
+                ],
+              );
+            }
+            return pw.Text(
+              _money(item.lineTotal),
+              style: pw.TextStyle(font: bold, fontSize: 9),
+              maxLines: 1,
+            );
+          }
 
           final blocks = <pw.Widget>[
             pw.Center(
               child: pw.Text(
                 'إيصال تحضير طلب توصيل',
-                style: pw.TextStyle(font: bold, fontSize: 11),
+                style: pw.TextStyle(font: bold, fontSize: 10),
               ),
             ),
             pw.Center(
               child: pw.Text(
                 receipt.storeName,
-                style: pw.TextStyle(font: bold, fontSize: 10),
+                style: pw.TextStyle(font: bold, fontSize: 9),
               ),
             ),
-            pw.SizedBox(height: 4),
+            pw.SizedBox(height: 2),
             pw.Center(
               child: pw.BarcodeWidget(
                 barcode: Barcode.qrCode(),
@@ -81,18 +112,18 @@ abstract final class PrepReceiptPdf {
                 drawText: false,
               ),
             ),
-            pw.SizedBox(height: 3),
+            pw.SizedBox(height: 2),
             if (receipt.isAppOrder)
               pw.Container(
                 width: double.infinity,
-                padding: const pw.EdgeInsets.symmetric(vertical: 3),
+                padding: const pw.EdgeInsets.symmetric(vertical: 2),
                 color: PdfColors.black,
                 child: pw.Center(
                   child: pw.Text(
                     receipt.orderSourceLabel,
                     style: pw.TextStyle(
                       font: bold,
-                      fontSize: 8.5,
+                      fontSize: 8,
                       color: PdfColors.white,
                     ),
                   ),
@@ -102,19 +133,24 @@ abstract final class PrepReceiptPdf {
               pw.Center(
                 child: pw.Text(
                   receipt.orderSourceLabel,
-                  style: pw.TextStyle(font: bold, fontSize: 8.5),
+                  style: pw.TextStyle(font: bold, fontSize: 8),
                 ),
               ),
             thinSep(),
-            // Row 1: order no + datetime
+            // Row 1: order no + datetime (order no never wraps).
             pw.Row(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              crossAxisAlignment: pw.CrossAxisAlignment.center,
               children: [
                 pw.Expanded(
                   flex: 3,
-                  child: pw.Text(
-                    orderNo,
-                    style: pw.TextStyle(font: bold, fontSize: 13),
+                  child: pw.FittedBox(
+                    fit: pw.BoxFit.scaleDown,
+                    alignment: pw.Alignment.centerRight,
+                    child: pw.Text(
+                      orderNo,
+                      maxLines: 1,
+                      style: pw.TextStyle(font: bold, fontSize: 11),
+                    ),
                   ),
                 ),
                 pw.SizedBox(width: 4),
@@ -122,45 +158,45 @@ abstract final class PrepReceiptPdf {
                   flex: 2,
                   child: pw.Text(
                     when,
-                    style: pw.TextStyle(font: font, fontSize: 7.5),
+                    style: pw.TextStyle(font: font, fontSize: 7),
                     textAlign: pw.TextAlign.left,
-                    maxLines: 2,
+                    maxLines: 1,
                   ),
                 ),
               ],
             ),
-            pw.SizedBox(height: 2),
+            pw.SizedBox(height: 1.5),
             // Row 2: taker + preparer
             pw.Row(
               children: [
                 pw.Expanded(
                   child: pw.Text(
                     'المتلقي: ${receipt.takerName ?? '—'}',
-                    style: pw.TextStyle(font: bold, fontSize: 9),
+                    style: pw.TextStyle(font: bold, fontSize: 8.5),
                   ),
                 ),
                 pw.SizedBox(width: 4),
                 pw.Expanded(
                   child: pw.Text(
                     'المحضر: ${receipt.preparerName ?? '—'}',
-                    style: pw.TextStyle(font: bold, fontSize: 9),
+                    style: pw.TextStyle(font: bold, fontSize: 8.5),
                     textAlign: pw.TextAlign.left,
                   ),
                 ),
               ],
             ),
-            pw.SizedBox(height: 2),
+            pw.SizedBox(height: 1.5),
             // Row 3: customer + phone + payment
             pw.Text(
               '${receipt.customerName ?? '—'}  •  ${receipt.phonesLabel}  •  ${receipt.paymentLabel}',
-              style: pw.TextStyle(font: bold, fontSize: 9),
+              style: pw.TextStyle(font: bold, fontSize: 8.5),
             ),
-            pw.SizedBox(height: 2),
-            // Row 4: address (max ~2 lines visually)
+            pw.SizedBox(height: 1.5),
+            // Row 4: address
             pw.Text(
               receipt.address ?? '—',
               maxLines: 2,
-              style: pw.TextStyle(font: bold, fontSize: 10),
+              style: pw.TextStyle(font: bold, fontSize: 9),
             ),
             thinSep(),
           ];
@@ -172,92 +208,106 @@ abstract final class PrepReceiptPdf {
             blocks.add(
               pw.Container(
                 width: double.infinity,
-                margin: const pw.EdgeInsets.only(top: 2, bottom: 2),
+                margin: const pw.EdgeInsets.only(top: 1, bottom: 1),
                 padding: const pw.EdgeInsets.symmetric(
-                  horizontal: 4,
-                  vertical: 2.5,
+                  horizontal: 3,
+                  vertical: 1.5,
                 ),
                 decoration: pw.BoxDecoration(
                   color: sectionBg,
                   border: const pw.Border(
-                    top: pw.BorderSide(width: 0.4, color: PdfColors.grey500),
-                    bottom: pw.BorderSide(width: 0.4, color: PdfColors.grey500),
+                    top: pw.BorderSide(width: 0.35, color: PdfColors.grey500),
+                    bottom: pw.BorderSide(width: 0.35, color: PdfColors.grey500),
                   ),
                 ),
                 child: pw.Text(
                   '$section (${sectionItems.length})',
-                  style: pw.TextStyle(font: bold, fontSize: 10),
+                  style: pw.TextStyle(font: bold, fontSize: 9),
                 ),
               ),
             );
 
             for (final item in sectionItems) {
+              final metaBits = [
+                if (item.barcode?.trim().isNotEmpty ?? false)
+                  item.barcode!.trim(),
+                if (item.stockLabel != null) 'مخ:${item.stockLabel}',
+              ];
               blocks.add(
                 pw.Padding(
-                  padding: const pw.EdgeInsets.only(bottom: 3),
+                  padding: const pw.EdgeInsets.only(top: 1.5, bottom: 1.5),
                   child: pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.stretch,
                     children: [
+                      // Line 1: product name (+ [عرض]).
+                      pw.RichText(
+                        maxLines: 2,
+                        text: pw.TextSpan(
+                          children: [
+                            pw.TextSpan(
+                              text: item.productName,
+                              style: pw.TextStyle(font: bold, fontSize: 9.5),
+                            ),
+                            if (item.hasDiscount)
+                              pw.TextSpan(
+                                text: ' [عرض]',
+                                style: pw.TextStyle(
+                                  font: bold,
+                                  fontSize: 7.5,
+                                  color: PdfColors.red800,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      pw.SizedBox(height: 1),
+                      // Line 2: qty badge · barcode/stock · price.
                       pw.Row(
-                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        crossAxisAlignment: pw.CrossAxisAlignment.center,
                         children: [
                           pw.Container(
                             padding: const pw.EdgeInsets.symmetric(
-                              horizontal: 3,
-                              vertical: 2,
+                              horizontal: 2.5,
+                              vertical: 1,
                             ),
                             decoration: pw.BoxDecoration(
-                              border: pw.Border.all(width: 0.8),
+                              border: pw.Border.all(width: 0.7),
                               borderRadius: pw.BorderRadius.circular(2),
                             ),
                             child: pw.Text(
                               item.quantityLabel,
-                              style: pw.TextStyle(font: bold, fontSize: 9.5),
+                              style: pw.TextStyle(font: bold, fontSize: 8),
                               maxLines: 1,
                             ),
                           ),
-                          pw.SizedBox(width: 3),
-                          pw.Expanded(
-                            child: pw.Text(
-                              item.productName,
-                              style: pw.TextStyle(font: bold, fontSize: 10.5),
+                          if (metaBits.isNotEmpty) ...[
+                            pw.SizedBox(width: 3),
+                            pw.Expanded(
+                              child: pw.Text(
+                                metaBits.join(' • '),
+                                style: pw.TextStyle(
+                                  font: font,
+                                  fontSize: 7,
+                                  color: PdfColors.grey800,
+                                ),
+                                maxLines: 1,
+                              ),
                             ),
-                          ),
+                          ] else
+                            pw.Spacer(),
                           pw.SizedBox(width: 3),
-                          pw.Text(
-                            _money(item.lineTotal),
-                            style: pw.TextStyle(font: bold, fontSize: 9.5),
-                            maxLines: 1,
-                          ),
+                          priceCell(item),
                         ],
                       ),
-                      if ((item.barcode?.trim().isNotEmpty ?? false) ||
-                          item.stockLabel != null)
-                        pw.Padding(
-                          padding: const pw.EdgeInsets.only(top: 1),
-                          child: pw.Text(
-                            [
-                              if (item.barcode?.trim().isNotEmpty ?? false)
-                                item.barcode!.trim(),
-                              if (item.stockLabel != null)
-                                'المخزون: ${item.stockLabel}',
-                            ].join('  •  '),
-                            style: pw.TextStyle(
-                              font: font,
-                              fontSize: 7.5,
-                              color: PdfColors.grey800,
-                            ),
-                          ),
-                        ),
                       if (item.trimmedNotes case final note?)
                         pw.Padding(
                           padding: const pw.EdgeInsets.only(top: 1),
                           child: pw.Text(
                             'ملاحظة: $note',
-                            style: pw.TextStyle(font: bold, fontSize: 8),
+                            style: pw.TextStyle(font: bold, fontSize: 7.5),
                           ),
                         ),
-                      pw.Divider(thickness: 0.3, color: PdfColors.grey400),
+                      pw.Divider(thickness: 0.25, color: PdfColors.grey400),
                     ],
                   ),
                 ),

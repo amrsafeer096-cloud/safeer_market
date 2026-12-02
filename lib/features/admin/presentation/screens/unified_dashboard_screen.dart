@@ -3141,17 +3141,28 @@ class _PrepItemCard extends StatelessWidget {
             ProductThumb(imageUrl: item.imageUrl, size: 52, iconSize: 22),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(
-                item.productName,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w900,
-                  height: 1.25,
-                  decoration: isChecked ? TextDecoration.lineThrough : null,
-                  color: isChecked ? palette.muted : palette.onSurface,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.productName,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w900,
+                      height: 1.25,
+                      decoration:
+                          isChecked ? TextDecoration.lineThrough : null,
+                      color: isChecked ? palette.muted : palette.onSurface,
+                    ),
+                  ),
+                  if (item.hasOffer)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: _offerBadge(),
+                    ),
+                ],
               ),
             ),
             const SizedBox(width: 6),
@@ -3168,14 +3179,7 @@ class _PrepItemCard extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             _stockBadge(),
-            Text(
-              AppCurrency.of(item.price),
-              style: TextStyle(
-                color: palette.accent,
-                fontSize: 14,
-                fontWeight: FontWeight.w900,
-              ),
-            ),
+            _priceRow(fontSize: 14),
           ],
         ),
         if (item.trimmedNotes case final note?) ...[
@@ -3189,6 +3193,50 @@ class _PrepItemCard extends StatelessWidget {
       ],
     );
   }
+
+  Widget _offerBadge() => Container(
+        key: Key('prep-item-offer-${item.id}'),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: Colors.red.shade50,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: Colors.red.shade300),
+        ),
+        child: Text(
+          'عرض',
+          style: TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w900,
+            color: Colors.red.shade800,
+          ),
+        ),
+      );
+
+  Widget _priceRow({required double fontSize}) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (item.displayListPrice case final list?) ...[
+            Text(
+              AppCurrency.of(list),
+              style: TextStyle(
+                fontSize: fontSize - 1.5,
+                fontWeight: FontWeight.w600,
+                color: Colors.grey.shade600,
+                decoration: TextDecoration.lineThrough,
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
+          Text(
+            AppCurrency.of(item.displaySoldPrice),
+            style: TextStyle(
+              color: palette.accent,
+              fontSize: fontSize,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ],
+      );
 
   Widget _wideBody(BuildContext context, String? barcode) {
     return Column(
@@ -3211,16 +3259,27 @@ class _PrepItemCard extends StatelessWidget {
             ProductThumb(imageUrl: item.imageUrl, size: 52, iconSize: 20),
             const SizedBox(width: 12),
             Expanded(
-              child: Text(
-                item.productName,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w800,
-                  decoration: isChecked ? TextDecoration.lineThrough : null,
-                  color: isChecked ? palette.muted : palette.onSurface,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.productName,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      decoration:
+                          isChecked ? TextDecoration.lineThrough : null,
+                      color: isChecked ? palette.muted : palette.onSurface,
+                    ),
+                  ),
+                  if (item.hasOffer)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: _offerBadge(),
+                    ),
+                ],
               ),
             ),
             const SizedBox(width: 8),
@@ -3236,14 +3295,7 @@ class _PrepItemCard extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             _stockBadge(),
-            Text(
-              AppCurrency.of(item.price),
-              style: TextStyle(
-                color: palette.accent,
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            _priceRow(fontSize: 13),
           ],
         ),
         if (item.trimmedNotes case final note?) ...[

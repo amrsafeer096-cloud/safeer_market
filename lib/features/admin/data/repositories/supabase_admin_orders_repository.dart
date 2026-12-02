@@ -59,12 +59,12 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
     const withPrepared =
         'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
         'is_prepared, '
-        'products(name, image_url, barcode, unit, is_weight_based, '
-        'stock_quantity)';
+        'products(name, image_url, barcode, unit, price, discount_price, '
+        'is_weight_based, stock_quantity)';
     const withoutPrepared =
         'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
-        'products(name, image_url, barcode, unit, is_weight_based, '
-        'stock_quantity)';
+        'products(name, image_url, barcode, unit, price, discount_price, '
+        'is_weight_based, stock_quantity)';
 
     List<dynamic> rows;
     try {
@@ -111,6 +111,11 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
           missingStockBarcodes.add(barcode);
         }
       }
+      final shelf = switch (product?['price']) {
+        final num n => n.toDouble(),
+        final String t => double.tryParse(t),
+        _ => null,
+      };
       items.add(AdminOrderItem(
         id: row['id'].toString(),
         productId: productId,
@@ -119,6 +124,7 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
         barcode: barcode,
         imageUrl: imageUrl == null || imageUrl.isEmpty ? null : imageUrl,
         unit: unit,
+        listPrice: (shelf != null && shelf > 0) ? shelf : null,
         quantity: _toNum(row['quantity']).toInt(),
         price: _toNum(row['price_at_time']).toDouble(),
         // Never keep 0 grams — non-weighted lines show quantity + unit.
@@ -184,6 +190,7 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
               barcode: item.barcode,
               imageUrl: item.imageUrl,
               unit: item.unit,
+              listPrice: item.listPrice,
               quantity: item.quantity,
               price: item.price,
               weightInGrams: item.weightInGrams,

@@ -68,6 +68,7 @@ class AdminOrderItem {
     this.barcode,
     this.imageUrl,
     this.unit,
+    this.listPrice,
     this.weightInGrams,
     this.notes,
     this.isWeightBased = false,
@@ -89,6 +90,9 @@ class AdminOrderItem {
   /// Unit price at the time of the order (price of the chosen weight when
   /// [weightInGrams] is set).
   final double price;
+
+  /// Shelf / list unit price from `products.price` (per piece or per kg).
+  final double? listPrice;
 
   /// Grams for a weight-based line; null / ≤0 for unit products.
   final int? weightInGrams;
@@ -138,21 +142,42 @@ class AdminOrderItem {
     return stock < quantity;
   }
 
-  /// Badge / subtitle for preparers: weight label or «1 قطعة».
+  /// Badge / subtitle for preparers: weight label or «1 علبة 12 قطعة».
   String get quantityLabel {
     if (isWeighted) {
       final grams = weightInGrams!;
-      if (grams < 1000) return '$grams جرام';
+      if (grams < 1000) return '$grams جم وزن';
       final kilos = grams / 1000;
       final text = kilos == kilos.truncateToDouble()
           ? '${kilos.toInt()}'
           : '$kilos';
-      return '$text كجم';
+      return '$text كجم وزن';
     }
     final u = (unit ?? '').trim();
     if (u.isEmpty || _looksLikeWeightUnit(u)) return '$quantity قطعة';
     return '$quantity $u';
   }
+
+  /// True when shelf price is higher than the charged price (active offer).
+  bool get hasOffer {
+    final list = listPrice;
+    if (list == null || list <= 0) return false;
+    if (isWeighted) {
+      final listLine = list * weightInGrams! / 1000.0;
+      return listLine > price + 0.001;
+    }
+    return list > price + 0.001;
+  }
+
+  /// List amount to strike through next to [displaySoldPrice].
+  double? get displayListPrice {
+    if (!hasOffer || listPrice == null) return null;
+    if (isWeighted) return listPrice! * weightInGrams! / 1000.0;
+    return listPrice;
+  }
+
+  /// Charged amount shown next to an optional strikethrough list price.
+  double get displaySoldPrice => price;
 
   static bool _looksLikeWeightUnit(String unit) {
     final u = unit.toLowerCase();
