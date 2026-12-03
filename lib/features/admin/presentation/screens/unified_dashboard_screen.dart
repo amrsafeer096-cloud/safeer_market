@@ -354,6 +354,8 @@ class _UnifiedDashboardScreenState
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onHardwareEscape);
     unawaited(AppSoundService.instance.stopLoop());
+    // Always reopen on the orders list — never restore a stale detail view.
+    ref.read(selectedOrderIdProvider.notifier).state = null;
     super.dispose();
   }
 
@@ -405,9 +407,11 @@ class _UnifiedDashboardScreenState
     return true;
   }
 
-  /// Step back inside the dashboard: overlays → order detail → list.
-  /// When [allowExit] is true (system / gesture back) and nothing else is
-  /// open, pop `/admin` back to the account menu. Esc never exits the route.
+  /// Shared back path for system/gesture back, AppBar ←, and Esc.
+  ///
+  /// Order: drawer → overlays → clear selected order → in-dashboard steps →
+  /// only then optionally exit `/admin` (when [allowExit] is true).
+  /// Esc never leaves the route (`allowExit: false`).
   void _handleEscape({bool allowExit = false}) {
     if (!mounted) return;
 
@@ -433,6 +437,14 @@ class _UnifiedDashboardScreenState
     final activeMenu = ref.read(adminMenuProvider);
     final selectedId = ref.read(selectedOrderIdProvider);
 
+    // Any open order detail → back to the orders list. Do NOT require
+    // activeMenu == orderStatus: the body may render details via the
+    // switch fallback while the menu provider still holds another value.
+    if (selectedId != null) {
+      ref.read(selectedOrderIdProvider.notifier).state = null;
+      return;
+    }
+
     // Dismiss product search popup on تلقي الطلبات.
     if (activeMenu == AdminMenu.receiveOrders &&
         ref.read(phoneOrderSearchOpenProvider)) {
@@ -441,12 +453,6 @@ class _UnifiedDashboardScreenState
       return;
     }
     FocusManager.instance.primaryFocus?.unfocus();
-
-    // Order status / preparer detail → orders list (do not leave dashboard).
-    if (activeMenu == AdminMenu.orderStatus && selectedId != null) {
-      ref.read(selectedOrderIdProvider.notifier).state = null;
-      return;
-    }
 
     // Locked customer with empty cart → customer lookup.
     if (activeMenu == AdminMenu.receiveOrders) {
@@ -457,9 +463,8 @@ class _UnifiedDashboardScreenState
       }
     }
 
-    if (allowExit) {
-      final nav = Navigator.of(context);
-      if (nav.canPop()) nav.pop();
+    if (allowExit && context.mounted && context.canPop()) {
+      context.pop();
     }
   }
 
@@ -627,6 +632,7 @@ class _UnifiedDashboardScreenState
     final userRole = ref.watch(userRoleProvider).value;
     final selectedId = ref.watch(selectedOrderIdProvider);
 
+
     final bool isSuperAdmin = userRole == UserRole.admin;
     // Staff session drives tabs; profile admin / PIN still unlocks sidebar tools.
     final bool showAdminFeatures =
@@ -676,13 +682,24 @@ class _UnifiedDashboardScreenState
       });
     }
 
-    return LayoutBuilder(builder: (context, constraints) {
+    // Top-level route PopScope (exact `/admin/orders` page child). canPop is
+    // always false so Android back hits onPopInvoked and clears selected
+    // order before ever leaving the dashboard.
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _handleEscape(allowExit: true);
+      },
+      child: LayoutBuilder(builder: (context, constraints) {
       final bool isDesktop = constraints.maxWidth >= 850;
       final sidebarVisible = ref.watch(adminSidebarVisibleProvider);
       final splitReceiveOrders =
           constraints.maxWidth >= receiveOrdersSplitMinWidth;
 
       // At the start edge (the right, in Arabic): ☰ first, then back.
+      // AppBar ← uses the same step-back path as the system back button.
+      final showDashboardBack = selectedId != null || context.canPop();
       final leading = <Widget>[
         if (showSystemSidebar)
           Builder(
@@ -696,14 +713,11 @@ class _UnifiedDashboardScreenState
                   : Scaffold.of(c).openDrawer(),
             ),
           ),
-        if (!isDesktop &&
-            activeMenu == AdminMenu.orderStatus &&
-            selectedId != null)
+        if (showDashboardBack)
           BackButton(
-              onPressed: () =>
-                  ref.read(selectedOrderIdProvider.notifier).state = null)
-        else if (Navigator.of(context).canPop())
-          const BackButton(),
+            key: const Key('admin-dashboard-back'),
+            onPressed: () => _handleEscape(allowExit: true),
+          ),
       ];
 
       Widget orderStatusBody() {
@@ -802,18 +816,10 @@ class _UnifiedDashboardScreenState
         _ => orderStatusBody(),
       };
 
-      return PopScope(
-        // Intercept system / gesture back so order detail clears first;
-        // only exit `/admin` when already on the orders list (see allowExit).
-        canPop: false,
-        onPopInvokedWithResult: (didPop, _) {
-          if (didPop) return;
-          _handleEscape(allowExit: true);
-        },
-        // Do NOT autofocus / steal keys from TextFields (تلقي الطلبات search).
-        // Esc is already handled by HardwareKeyboard above; this only
-        // catches bubbling Esc and ignores every other key.
-        child: Focus(
+      return Focus(
+          // Do NOT autofocus / steal keys from TextFields (تلقي الطلبات search).
+          // Esc is already handled by HardwareKeyboard above; this only
+          // catches bubbling Esc and ignores every other key.
           canRequestFocus: false,
           skipTraversal: true,
           onKeyEvent: (node, event) {
@@ -968,9 +974,9 @@ class _UnifiedDashboardScreenState
           ),
         ),
       ),
-        ),
       );
-    });
+    }),
+    );
   }
 }
 
@@ -1358,7 +1364,8 @@ class _OrderCard extends ConsumerWidget {
     return InkWell(
       onTap: () {
         ref.read(orderPrepChecklistProvider.notifier).state = {};
-        ref.read(selectedOrderIdProvider.notifier).state = order['id'];
+        ref.read(selectedOrderIdProvider.notifier).state =
+            order['id'].toString();
       },
       child: Container(
         margin: const EdgeInsets.only(bottom: 12),

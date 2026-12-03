@@ -358,12 +358,43 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.adminOrders,
         name: 'admin-orders',
-        pageBuilder: (context, state) =>
-            _smoothPage(state, const UnifiedDashboardScreen()),
+        // Use a Page with canPop: false so Android system back is handed to
+        // UnifiedDashboardScreen's PopScope (CustomTransitionPage does not
+        // forward Page.canPop).
+        pageBuilder: (context, state) => _GuardedTransitionPage<void>(
+          key: state.pageKey,
+          canPop: false,
+          child: const UnifiedDashboardScreen(),
+          transitionsBuilder: _smoothTransitions,
+        ),
       ),
     ],
   );
 });
+
+Widget _smoothTransitions(
+  BuildContext context,
+  Animation<double> animation,
+  Animation<double> secondaryAnimation,
+  Widget child,
+) {
+  final curved = CurvedAnimation(
+    parent: animation,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
+  final rtl = Directionality.of(context) == TextDirection.rtl;
+  return FadeTransition(
+    opacity: curved,
+    child: SlideTransition(
+      position: Tween<Offset>(
+        begin: Offset(rtl ? -0.05 : 0.05, 0),
+        end: Offset.zero,
+      ).animate(curved),
+      child: child,
+    ),
+  );
+}
 
 /// Combined slide + fade used for every GoRouter push/pop.
 CustomTransitionPage<void> _smoothPage(GoRouterState state, Widget child) {
@@ -372,25 +403,86 @@ CustomTransitionPage<void> _smoothPage(GoRouterState state, Widget child) {
     child: child,
     transitionDuration: const Duration(milliseconds: 280),
     reverseTransitionDuration: const Duration(milliseconds: 240),
-    transitionsBuilder: (context, animation, secondaryAnimation, child) {
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeInCubic,
-      );
-      final rtl = Directionality.of(context) == TextDirection.rtl;
-      return FadeTransition(
-        opacity: curved,
-        child: SlideTransition(
-          position: Tween<Offset>(
-            begin: Offset(rtl ? -0.05 : 0.05, 0),
-            end: Offset.zero,
-          ).animate(curved),
-          child: child,
-        ),
-      );
-    },
+    transitionsBuilder: _smoothTransitions,
   );
+}
+
+/// Like [CustomTransitionPage], but forwards [Page.canPop] so GoRouter routes
+/// can intercept Android back before the page is disposed.
+class _GuardedTransitionPage<T> extends Page<T> {
+  const _GuardedTransitionPage({
+    required this.child,
+    required this.transitionsBuilder,
+    this.transitionDuration = const Duration(milliseconds: 280),
+    this.reverseTransitionDuration = const Duration(milliseconds: 240),
+    super.key,
+    super.name,
+    super.arguments,
+    super.restorationId,
+    super.canPop,
+    super.onPopInvoked,
+  });
+
+  final Widget child;
+  final Duration transitionDuration;
+  final Duration reverseTransitionDuration;
+  final Widget Function(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) transitionsBuilder;
+
+  @override
+  Route<T> createRoute(BuildContext context) =>
+      _GuardedTransitionPageRoute<T>(this);
+}
+
+class _GuardedTransitionPageRoute<T> extends PageRoute<T> {
+  _GuardedTransitionPageRoute(_GuardedTransitionPage<T> page)
+      : super(settings: page);
+
+  _GuardedTransitionPage<T> get _page =>
+      settings as _GuardedTransitionPage<T>;
+
+  @override
+  Color? get barrierColor => null;
+
+  @override
+  String? get barrierLabel => null;
+
+  @override
+  bool get maintainState => true;
+
+  @override
+  bool get opaque => true;
+
+  @override
+  Duration get transitionDuration => _page.transitionDuration;
+
+  @override
+  Duration get reverseTransitionDuration => _page.reverseTransitionDuration;
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) =>
+      Semantics(
+        scopesRoute: true,
+        explicitChildNodes: true,
+        child: _page.child,
+      );
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) =>
+      _page.transitionsBuilder(context, animation, secondaryAnimation, child);
 }
 
 /// Post-splash / post-onboarding destination. Always the storefront — staff
