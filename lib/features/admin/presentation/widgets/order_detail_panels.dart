@@ -380,7 +380,15 @@ class OrderProductTile extends StatelessWidget {
             color: prepared ? Colors.green : palette.muted,
           ),
           const SizedBox(width: 8),
-          ProductThumb(imageUrl: item.imageUrl, size: 46, iconSize: 20),
+          ProductThumb(
+            imageUrl: item.imageUrl,
+            size: 46,
+            iconSize: 20,
+            openLightboxOnTap: true,
+            productName: item.productName,
+            barcode: item.barcode,
+            heroTag: 'prep-thumb-${item.id}',
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(

@@ -405,9 +405,10 @@ class _UnifiedDashboardScreenState
     return true;
   }
 
-  /// Close inner overlays / step back inside the dashboard only.
-  /// Never pops the `/admin` route (exit is the AppBar arrow only).
-  void _handleEscape() {
+  /// Step back inside the dashboard: overlays → order detail → list.
+  /// When [allowExit] is true (system / gesture back) and nothing else is
+  /// open, pop `/admin` back to the account menu. Esc never exits the route.
+  void _handleEscape({bool allowExit = false}) {
     if (!mounted) return;
 
     // Close the mobile drawer if open.
@@ -417,7 +418,7 @@ class _UnifiedDashboardScreenState
       return;
     }
 
-    // Pop dialogs / sheets / menus only — leave page routes alone.
+    // Pop dialogs / sheets / menus (lightbox, notes, …) first.
     final rootNav = Navigator.of(context, rootNavigator: true);
     var closedOverlay = false;
     rootNav.popUntil((route) {
@@ -441,7 +442,7 @@ class _UnifiedDashboardScreenState
     }
     FocusManager.instance.primaryFocus?.unfocus();
 
-    // Order status detail → list.
+    // Order status / preparer detail → orders list (do not leave dashboard).
     if (activeMenu == AdminMenu.orderStatus && selectedId != null) {
       ref.read(selectedOrderIdProvider.notifier).state = null;
       return;
@@ -452,9 +453,14 @@ class _UnifiedDashboardScreenState
       final order = ref.read(phoneOrderControllerProvider);
       if (order.customer != null && order.lines.isEmpty) {
         ref.read(phoneOrderControllerProvider.notifier).clear();
+        return;
       }
     }
-    // Otherwise: stay on the dashboard main screen (no route pop).
+
+    if (allowExit) {
+      final nav = Navigator.of(context);
+      if (nav.canPop()) nav.pop();
+    }
   }
 
   void _handleAlarms(List<Map<String, dynamic>> orders) {
@@ -797,11 +803,12 @@ class _UnifiedDashboardScreenState
       };
 
       return PopScope(
-        // System / gesture back must not leave لوحة التحكم والإدارة.
+        // Intercept system / gesture back so order detail clears first;
+        // only exit `/admin` when already on the orders list (see allowExit).
         canPop: false,
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) return;
-          _handleEscape();
+          _handleEscape(allowExit: true);
         },
         // Do NOT autofocus / steal keys from TextFields (تلقي الطلبات search).
         // Esc is already handled by HardwareKeyboard above; this only
@@ -3145,7 +3152,15 @@ class _PrepItemCard extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 4),
-            ProductThumb(imageUrl: item.imageUrl, size: 52, iconSize: 22),
+            ProductThumb(
+              imageUrl: item.imageUrl,
+              size: 52,
+              iconSize: 22,
+              openLightboxOnTap: true,
+              productName: item.productName,
+              barcode: item.barcode,
+              heroTag: 'prep-thumb-${item.id}',
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
@@ -3263,7 +3278,15 @@ class _PrepItemCard extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            ProductThumb(imageUrl: item.imageUrl, size: 52, iconSize: 20),
+            ProductThumb(
+              imageUrl: item.imageUrl,
+              size: 52,
+              iconSize: 20,
+              openLightboxOnTap: true,
+              productName: item.productName,
+              barcode: item.barcode,
+              heroTag: 'prep-thumb-${item.id}',
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
