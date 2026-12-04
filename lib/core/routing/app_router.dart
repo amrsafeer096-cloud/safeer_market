@@ -143,8 +143,15 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.home,
         name: 'home',
-        pageBuilder: (context, state) =>
-            _smoothPage(state, const HomeScreen()),
+        // Soft upward reveal — matches the splash → home handoff in the
+        // brand intro (400ms fade + slight rise).
+        pageBuilder: (context, state) => CustomTransitionPage<void>(
+          key: state.pageKey,
+          child: const HomeScreen(),
+          transitionDuration: SplashScreen.exitTransition,
+          reverseTransitionDuration: const Duration(milliseconds: 240),
+          transitionsBuilder: _splashExitTransitions,
+        ),
       ),
       GoRoute(
         path: AppRoutes.cart,
@@ -389,6 +396,30 @@ Widget _smoothTransitions(
     child: SlideTransition(
       position: Tween<Offset>(
         begin: Offset(rtl ? -0.05 : 0.05, 0),
+        end: Offset.zero,
+      ).animate(curved),
+      child: child,
+    ),
+  );
+}
+
+/// Splash → home: fade + subtle rise (Offset 0.06 → 0).
+Widget _splashExitTransitions(
+  BuildContext context,
+  Animation<double> animation,
+  Animation<double> secondaryAnimation,
+  Widget child,
+) {
+  final curved = CurvedAnimation(
+    parent: animation,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
+  return FadeTransition(
+    opacity: curved,
+    child: SlideTransition(
+      position: Tween<Offset>(
+        begin: const Offset(0, 0.06),
         end: Offset.zero,
       ).animate(curved),
       child: child,
