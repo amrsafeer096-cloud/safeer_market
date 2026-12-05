@@ -1,3 +1,5 @@
+import argparse
+import math
 import pyodbc
 import time
 from datetime import datetime
@@ -51,6 +53,29 @@ def normalize_ar(text):
     return t.replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا').replace('ة', 'ه')
 
 NORMALIZED_APP_MAP = {normalize_ar(c): c for c in VALID_APP_SUBCATEGORIES}
+
+
+def unit_stock_from_base(base_stock: int, pieces: int, *, is_weight_based: bool) -> int:
+    """Convert Fujitsu base-piece stock into this barcode's sellable units.
+
+    Fujitsu tracks inventory in pieces (base unit). A box/carton barcode with
+    ``pieces = 12`` must expose ``floor(base / 12)`` units — never the raw
+    piece count (otherwise 1 piece would look like 1 available box).
+
+    Rules:
+      * ``pieces <= 1`` or weight-based → return ``base_stock`` unchanged.
+      * ``pieces > 1`` and ``base_stock > 0`` → ``math.floor(base_stock / pieces)``.
+      * ``pieces > 1`` and ``base_stock <= 0`` → ``0``.
+      * ``pieces`` null/zero is treated as ``1`` (no division by zero).
+    """
+    pack = int(pieces) if pieces and pieces > 0 else 1
+    base = int(base_stock)
+    if is_weight_based or pack <= 1:
+        return base
+    if base <= 0:
+        return 0
+    return math.floor(base / pack)
+
 
 def get_exact_app_category(subcat_raw, sec_raw):
     sub = subcat_raw.strip()
@@ -414,7 +439,12 @@ def sync_active_with_categories():
                 calc_stock = int(float(row.stock_quantity)) if row.stock_quantity is not None else 0
             except (TypeError, ValueError):
                 calc_stock = 0
-            real_stock = balance_by_ean.get(itemean, calc_stock)
+            # Fujitsu balance is always in base pieces (shared across barcodes
+            # of the same ItemEan). Convert packs/cartons to whole units.
+            base_stock = balance_by_ean.get(itemean, calc_stock)
+            real_stock = unit_stock_from_base(
+                base_stock, pieces, is_weight_based=is_weighted
+            )
 
             disc = discount_by_barcode.get(barcode_val)
             promo_price = None
@@ -443,10 +473,16 @@ def sync_active_with_categories():
         data_to_upsert = list(data_to_upsert_dict.values())
         conn.close()
 
+        pack_rows = sum(
+            1
+            for row in data_to_upsert
+            if int(row.get("pieces") or 1) > 1 and not row.get("is_weight_based")
+        )
         print(
             f"[{datetime.now().strftime('%I:%M:%S %p')}] "
             f"جاري رفع أصناف Trusty ({len(data_to_upsert)}) صنف لسوبابيز "
-            f"(خصومات نشطة: {len(discount_by_barcode)})..."
+            f"(خصومات نشطة: {len(discount_by_barcode)}، "
+            f"علب/كراتين بعد قسمة القطع: {pack_rows})..."
         )
 
         batch_size = 1000
@@ -503,11 +539,42 @@ def sync_active_with_categories():
     except Exception as e:
         print(f"❌ حصل خطأ أثناء المزامنة: {e}")
 
+def _self_check_unit_stock() -> None:
+    """Sanity checks for pack conversion (25/12 → 2, 1/18 → 0)."""
+    assert unit_stock_from_base(25, 12, is_weight_based=False) == 2
+    assert unit_stock_from_base(1, 18, is_weight_based=False) == 0
+    assert unit_stock_from_base(1, 1, is_weight_based=False) == 1
+    assert unit_stock_from_base(7, 1, is_weight_based=True) == 7
+    assert unit_stock_from_base(0, 12, is_weight_based=False) == 0
+    assert unit_stock_from_base(-3, 12, is_weight_based=False) == 0
+    assert unit_stock_from_base(18, 0, is_weight_based=False) == 18  # pieces→1
+    print(
+        "✅ unit_stock checks OK "
+        "(25÷12=2, 1÷18=0, piece/weight unchanged)"
+    )
+
+
 if __name__ == "__main__":
-    print("🚀 تم تشغيل سكريبت سفير ماركت (المزامنة الشاملة وتنظيف البيانات الكامل)...")
+    parser = argparse.ArgumentParser(
+        description="Safeer Market: Fujitsu → Supabase product/stock sync"
+    )
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Run one full sync then exit (corrects all pack/carton stocks)",
+    )
+    args = parser.parse_args()
+
+    _self_check_unit_stock()
+    print(
+        "🚀 تم تشغيل سكريبت سفير ماركت "
+        "(المزامنة الشاملة + قسمة مخزون العلب/الكراتين على pieces)..."
+    )
     sync_active_with_categories()
-    
-    while True:
-        print("⏳ في انتظار 3 دقائق للمزامنة القادمة...")
-        time.sleep(180)
-        sync_active_with_categories()
+    if args.once:
+        print("✅ مزامنة واحدة اكتملت — خروج.")
+    else:
+        while True:
+            print("⏳ في انتظار 3 دقائق للمزامنة القادمة...")
+            time.sleep(180)
+            sync_active_with_categories()

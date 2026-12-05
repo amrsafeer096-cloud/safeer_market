@@ -46,6 +46,7 @@ import '../widgets/order_source_badge.dart';
 import '../widgets/order_status_widgets.dart';
 import '../widgets/phone_order_column.dart';
 import '../widgets/customer_order_share_sheet.dart';
+import '../widgets/invoice_compare_dialog.dart';
 import '../widgets/prep_receipt_sheet.dart';
 import '../widgets/send_alternatives_sheet.dart';
 import '../../../orders/domain/order_editability.dart';
@@ -1710,12 +1711,46 @@ class _OrderDetailsView extends ConsumerWidget {
       _ => 0.0,
     };
 
+    final invoiceItems = order['fujitsu_invoice_items'];
+    final invoiceCode = order['fujitsu_invoice_code']?.toString().trim();
+    final hasInvoiceSnapshot = invoiceItems is List && invoiceItems.isNotEmpty;
+    final hasInvoiceCode =
+        invoiceCode != null && invoiceCode.isNotEmpty;
+    final canCompareInvoice = hasInvoiceSnapshot || hasInvoiceCode;
+    final invoiceMismatch = order['invoice_has_mismatch'] == true;
+    final invoiceMismatchCount = switch (order['invoice_mismatch_count']) {
+      final num n => n.toInt(),
+      final String t => int.tryParse(t) ?? 0,
+      _ => 0,
+    };
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Admin may print anytime (even before a preparer). Preparers must
         // finish checking every item first. Non-admin staff still need a preparer.
         if (!isDriver && !isStaffDriver) ...[
+          if (canCompareInvoice) ...[
+            _ActionCard(
+              key: const Key('action-compare-fujitsu-invoice'),
+              title: 'مقارنة الطلب بالسيستم',
+              desc: invoiceMismatch
+                  ? 'يوجد اختلاف بين طلب العميل وفاتورة الكاشير'
+                  : 'مراجعة أصناف العميل مقابل فاتورة فوجيتسو',
+              icon: Icons.compare_arrows_rounded,
+              color: invoiceMismatch
+                  ? const Color(0xFFC2410C)
+                  : const Color(0xFF0F766E),
+              badge: invoiceMismatch && invoiceMismatchCount > 0
+                  ? 'فرق ($invoiceMismatchCount)'
+                  : (hasInvoiceSnapshot ? null : 'بانتظار اللقطة'),
+              badgeColor: invoiceMismatch
+                  ? Colors.red.shade700
+                  : Colors.orange.shade800,
+              onTap: () => showInvoiceCompareDialog(context, order: order),
+            ),
+            gap(),
+          ],
           _ActionCard(
             key: const Key('action-share-customer-order'),
             title: 'مشاركة طلب العميل',
@@ -3389,6 +3424,8 @@ class _ActionCard extends StatelessWidget {
   final Color color;
   final VoidCallback onTap;
   final bool enabled;
+  final String? badge;
+  final Color? badgeColor;
   const _ActionCard(
       {super.key,
       required this.title,
@@ -3396,10 +3433,13 @@ class _ActionCard extends StatelessWidget {
       required this.icon,
       required this.color,
       required this.onTap,
-      this.enabled = true});
+      this.enabled = true,
+      this.badge,
+      this.badgeColor});
   @override
   Widget build(BuildContext context) {
     final effective = enabled ? color : Colors.blueGrey;
+    final chipColor = badgeColor ?? Colors.red.shade700;
     return Opacity(
       opacity: enabled ? 1 : 0.55,
       child: InkWell(
@@ -3422,11 +3462,38 @@ class _ActionCard extends StatelessWidget {
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                  Text(title,
-                      style: TextStyle(
-                          fontWeight: FontWeight.w900,
-                          fontSize: 18,
-                          color: effective)),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(title,
+                            style: TextStyle(
+                                fontWeight: FontWeight.w900,
+                                fontSize: 18,
+                                color: effective)),
+                      ),
+                      if (badge != null && badge!.trim().isNotEmpty)
+                        Container(
+                          margin:
+                              const EdgeInsetsDirectional.only(start: 8),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: chipColor.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                                color: chipColor.withValues(alpha: 0.45)),
+                          ),
+                          child: Text(
+                            badge!,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 11,
+                              color: chipColor,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                   Text(desc, style: TextStyle(color: context.palette.muted))
                 ]))
           ]),

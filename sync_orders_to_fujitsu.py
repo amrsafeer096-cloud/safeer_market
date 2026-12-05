@@ -3890,6 +3890,419 @@ def _format_prep_minutes(duration_seconds: int) -> str:
     return f"{int(round(minutes))} د"
 
 
+# ---------------------------------------------------------------------------
+# Fujitsu cashier invoice snapshot («مقارنة الطلب بالسيستم»)
+# ---------------------------------------------------------------------------
+
+_WEIGHT_UNIT_CODES = {2001}  # sys_unit: كيلوجرام
+_WEIGHT_QTY_TOLERANCE_KG = 0.001  # 1 gram
+_FUJITSU_INVOICE_ITEMS_DISABLED = False
+
+
+def _fetch_sal_invoice_items(
+    cursor, inv: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Exact line items from retail.dbo.sal_invoices_items (+ Arabic name)."""
+    branch = int(inv.get("branch") or 0)
+    pos_id = int(inv.get("pos_id") or 0)
+    invoiceno = int(inv.get("invoiceno") or 0)
+    idate = inv.get("invoicedate")
+    if not branch or not invoiceno or idate is None:
+        return []
+    cursor.execute(
+        """
+        SELECT
+            LTRIM(RTRIM(CAST(i.barcode AS NVARCHAR(50)))) AS barcode,
+            LTRIM(RTRIM(CAST(i.itemean AS NVARCHAR(50)))) AS itemean,
+            i.unit,
+            ISNULL(i.peices, 1) AS peices,
+            i.qty,
+            i.unitprice,
+            i.totalvalue,
+            ISNULL(i.itemtype, 0) AS itemtype,
+            LTRIM(RTRIM(ISNULL(v.AName, N''))) AS a_name,
+            LTRIM(RTRIM(ISNULL(u.a_name, N''))) AS unit_name
+        FROM sal_invoices_items i WITH (NOLOCK)
+        LEFT JOIN v_hd_items v WITH (NOLOCK)
+          ON LTRIM(RTRIM(CAST(v.Barcode AS NVARCHAR(50))))
+           = LTRIM(RTRIM(CAST(i.barcode AS NVARCHAR(50))))
+        LEFT JOIN sys_unit u WITH (NOLOCK)
+          ON u.unit = i.unit
+        WHERE i.branch = ?
+          AND i.pos_id = ?
+          AND i.invoiceno = ?
+          AND CONVERT(date, i.invoicedate) = CONVERT(date, ?)
+        ORDER BY i.transno
+        """,
+        (branch, pos_id, invoiceno, idate),
+    )
+    out: list[dict[str, Any]] = []
+    for row in cursor.fetchall() or []:
+        barcode = str(row[0] or "").strip()
+        itemean = str(row[1] or "").strip()
+        unit_code = int(row[2] or 0)
+        try:
+            pieces = int(float(row[3] or 1))
+        except (TypeError, ValueError):
+            pieces = 1
+        if pieces < 1:
+            pieces = 1
+        try:
+            qty = float(row[4] or 0)
+        except (TypeError, ValueError):
+            qty = 0.0
+        try:
+            unit_price = float(row[5] or 0)
+        except (TypeError, ValueError):
+            unit_price = 0.0
+        try:
+            line_total = float(row[6] or 0)
+        except (TypeError, ValueError):
+            line_total = 0.0
+        itemtype = int(row[7] or 0)
+        name = str(row[8] or "").strip() or f"صنف {barcode or itemean}"
+        unit_name = str(row[9] or "").strip()
+        unit_l = unit_name.lower()
+        is_weight = (
+            unit_code in _WEIGHT_UNIT_CODES
+            or "كيلو" in unit_name
+            or "وزن" in unit_name
+            or unit_l in ("kg", "kilo")
+            or (pieces <= 1 and abs(qty - round(qty)) > 1e-6 and qty > 0)
+        )
+        # Delivery / service lines are not compared to customer order items.
+        is_service = (
+            itemtype == 1
+            or "خدمة توصيل" in name
+            or "توصيل" == name
+            or barcode.startswith("201171")
+        )
+        out.append(
+            {
+                "barcode": barcode,
+                "item_code": itemean,
+                "name": name,
+                "qty": round(qty, 4),
+                "unit": unit_name or ("وزن" if is_weight else "قطعة"),
+                "pieces": pieces,
+                "is_weight": bool(is_weight),
+                "unit_price": round(unit_price, 4),
+                "line_total": round(line_total, 4),
+                "is_service": bool(is_service),
+            }
+        )
+    return out
+
+
+def _enrich_retail_invoice_items(cursor, invoices: list[dict[str, Any]]) -> None:
+    for inv in invoices:
+        if "items" in inv:
+            continue
+        try:
+            inv["items"] = _fetch_sal_invoice_items(cursor, inv)
+        except Exception as exc:
+            log(f"⚠️ sal_invoices_items fetch failed: {exc}")
+            inv["items"] = []
+
+
+def _load_order_items_for_compare(order_id: str) -> list[dict[str, Any]]:
+    """Supabase order_items shaped like the Fujitsu invoice snapshot."""
+    try:
+        res = (
+            supabase.table("order_items")
+            .select(
+                "quantity, weight_in_grams, price_at_time, "
+                "products(barcode, name, unit, pieces, is_weight_based, "
+                "pos_item_ean)"
+            )
+            .eq("order_id", order_id)
+            .execute()
+        )
+    except Exception as exc:
+        log(f"⚠️ order_items load for compare failed: {exc}")
+        return []
+    out: list[dict[str, Any]] = []
+    for row in res.data or []:
+        product = row.get("products") or {}
+        if isinstance(product, list):
+            product = product[0] if product else {}
+        barcode = str(product.get("barcode") or "").strip()
+        item_code = str(product.get("pos_item_ean") or "").strip()
+        name = str(product.get("name") or "").strip() or "صنف"
+        try:
+            pieces = int(product.get("pieces") or 1)
+        except (TypeError, ValueError):
+            pieces = 1
+        if pieces < 1:
+            pieces = 1
+        weight = row.get("weight_in_grams")
+        try:
+            grams = int(weight) if weight is not None else 0
+        except (TypeError, ValueError):
+            grams = 0
+        flagged = product.get("is_weight_based") is True
+        is_weight = grams > 0 or (flagged and pieces <= 1)
+        try:
+            qty_pieces = int(row.get("quantity") or 0)
+        except (TypeError, ValueError):
+            qty_pieces = 0
+        try:
+            unit_price = float(row.get("price_at_time") or 0)
+        except (TypeError, ValueError):
+            unit_price = 0.0
+        if is_weight and grams > 0:
+            qty = round(grams / 1000.0, 4)  # kg — same unit as Fujitsu weight lines
+            line_total = round(unit_price, 4)  # price_at_time already line total for weight
+        else:
+            qty = float(qty_pieces)
+            line_total = round(unit_price * qty_pieces, 4)
+        unit = str(product.get("unit") or "").strip() or (
+            "وزن" if is_weight else "قطعة"
+        )
+        out.append(
+            {
+                "barcode": barcode,
+                "item_code": item_code,
+                "name": name,
+                "qty": qty,
+                "unit": unit,
+                "pieces": pieces,
+                "is_weight": is_weight,
+                "unit_price": round(unit_price, 4),
+                "line_total": line_total,
+                "weight_in_grams": grams if is_weight else None,
+            }
+        )
+    return out
+
+
+def _norm_code(value: Any) -> str:
+    return str(value or "").strip().lstrip("0") or str(value or "").strip()
+
+
+def _invoice_line_key(line: dict[str, Any]) -> tuple[str, str]:
+    return (_norm_code(line.get("barcode")), _norm_code(line.get("item_code")))
+
+
+def _qty_matches(ordered: dict[str, Any], billed: dict[str, Any]) -> bool:
+    o_w = ordered.get("is_weight") is True
+    b_w = billed.get("is_weight") is True
+    if o_w or b_w:
+        try:
+            o_kg = float(ordered.get("qty") or 0)
+            b_kg = float(billed.get("qty") or 0)
+        except (TypeError, ValueError):
+            return False
+        return abs(o_kg - b_kg) <= _WEIGHT_QTY_TOLERANCE_KG
+    try:
+        return abs(float(ordered.get("qty") or 0) - float(billed.get("qty") or 0)) < 1e-6
+    except (TypeError, ValueError):
+        return False
+
+
+def _compare_order_to_invoice(
+    order_lines: list[dict[str, Any]],
+    invoice_lines: list[dict[str, Any]],
+) -> tuple[bool, int]:
+    """Return (has_mismatch, mismatch_count)."""
+    billable = [ln for ln in invoice_lines if not ln.get("is_service")]
+    used_invoice: set[int] = set()
+    mismatches = 0
+
+    def find_invoice_match(ol: dict[str, Any]) -> Optional[int]:
+        ob = _norm_code(ol.get("barcode"))
+        oc = _norm_code(ol.get("item_code"))
+        # Prefer barcode.
+        if ob:
+            for i, il in enumerate(billable):
+                if i in used_invoice:
+                    continue
+                if _norm_code(il.get("barcode")) == ob:
+                    return i
+        if oc:
+            for i, il in enumerate(billable):
+                if i in used_invoice:
+                    continue
+                if _norm_code(il.get("item_code")) == oc:
+                    return i
+        return None
+
+    for ol in order_lines:
+        idx = find_invoice_match(ol)
+        if idx is None:
+            mismatches += 1
+            continue
+        used_invoice.add(idx)
+        if not _qty_matches(ol, billable[idx]):
+            mismatches += 1
+
+    # Extra invoice lines not in the order.
+    for i, _il in enumerate(billable):
+        if i not in used_invoice:
+            mismatches += 1
+
+    return mismatches > 0, mismatches
+
+
+def _invoice_compare_patch(
+    order: dict[str, Any],
+    retail_invoice: dict[str, Any],
+) -> dict[str, Any]:
+    """Build orders.* patch for invoice snapshot + mismatch flags."""
+    if _FUJITSU_INVOICE_ITEMS_DISABLED:
+        return {}
+    items = retail_invoice.get("items")
+    if items is None:
+        items = []
+    # Persist without internal flags.
+    snapshot = [
+        {
+            "barcode": ln.get("barcode"),
+            "item_code": ln.get("item_code"),
+            "name": ln.get("name"),
+            "qty": ln.get("qty"),
+            "unit": ln.get("unit"),
+            "pieces": ln.get("pieces"),
+            "is_weight": ln.get("is_weight"),
+            "unit_price": ln.get("unit_price"),
+            "line_total": ln.get("line_total"),
+        }
+        for ln in items
+        if not ln.get("is_service")
+    ]
+    try:
+        total = float(retail_invoice.get("totalvalue") or 0)
+    except (TypeError, ValueError):
+        total = 0.0
+    order_lines = _load_order_items_for_compare(str(order["id"]))
+    has_mm, mm_count = _compare_order_to_invoice(order_lines, items)
+    return {
+        "fujitsu_invoice_items": snapshot,
+        "fujitsu_invoice_total": round(total, 3),
+        "invoice_has_mismatch": has_mm,
+        "invoice_mismatch_count": int(mm_count),
+    }
+
+
+def _parse_invoice_code_parts(
+    code: str,
+) -> Optional[tuple[int, int, int, datetime]]:
+    """Parse `89/2/101/051226` → invoiceno, pos_id, branch, invoicedate."""
+    parts = _normalize_invoice_code(code).split("/")
+    if len(parts) != 4:
+        return None
+    try:
+        invoiceno = int(parts[0])
+        pos_id = int(parts[1])
+        branch = int(parts[2])
+        ddmmyy = parts[3].strip()
+        if len(ddmmyy) != 6:
+            return None
+        day = int(ddmmyy[0:2])
+        month = int(ddmmyy[2:4])
+        year = 2000 + int(ddmmyy[4:6])
+        return invoiceno, pos_id, branch, datetime(year, month, day)
+    except (TypeError, ValueError):
+        return None
+
+
+def backfill_fujitsu_invoice_snapshots(
+    cursor,
+    *,
+    limit: int = 40,
+) -> int:
+    """Fill fujitsu_invoice_items for orders that already have an invoice code."""
+    global _FUJITSU_INVOICE_ITEMS_DISABLED
+    if _FUJITSU_INVOICE_ITEMS_DISABLED:
+        return 0
+    try:
+        res = (
+            supabase.table("orders")
+            .select(
+                "id, fujitsu_invoice_code, total_amount, "
+                "fujitsu_invoice_items, invoice_has_mismatch"
+            )
+            .not_.is_("fujitsu_invoice_code", "null")
+            .is_("fujitsu_invoice_items", "null")
+            .order("prep_completed_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "fujitsu_invoice_items" in msg:
+            _FUJITSU_INVOICE_ITEMS_DISABLED = True
+            log(
+                "⚠️ orders.fujitsu_invoice_items missing — apply migration "
+                "20261205180000_orders_fujitsu_invoice_compare.sql"
+            )
+        else:
+            log(f"⚠️ invoice snapshot backfill poll failed: {exc}")
+        return 0
+
+    updated = 0
+    for order in res.data or []:
+        code = _normalize_invoice_code(order.get("fujitsu_invoice_code"))
+        parsed = _parse_invoice_code_parts(code)
+        if not parsed:
+            continue
+        invoiceno, pos_id, branch, idate = parsed
+        inv = {
+            "branch": branch,
+            "pos_id": pos_id,
+            "invoiceno": invoiceno,
+            "invoicedate": idate,
+            "totalvalue": None,
+        }
+        # Prefer live total from sal_invoices header when available.
+        try:
+            cursor.execute(
+                """
+                SELECT TOP 1 totalvalue, invoicedate, transdate
+                FROM sal_invoices WITH (NOLOCK)
+                WHERE branch = ? AND pos_id = ? AND invoiceno = ?
+                  AND CONVERT(date, invoicedate) = CONVERT(date, ?)
+                ORDER BY transdate DESC
+                """,
+                (branch, pos_id, invoiceno, idate),
+            )
+            hdr = cursor.fetchone()
+            if hdr:
+                inv["totalvalue"] = float(hdr[0] or 0)
+                if hdr[1] is not None:
+                    inv["invoicedate"] = hdr[1]
+        except Exception:
+            pass
+        try:
+            inv["items"] = _fetch_sal_invoice_items(cursor, inv)
+        except Exception as exc:
+            log(f"⚠️ backfill items failed for {code}: {exc}")
+            continue
+        if inv["totalvalue"] is None:
+            inv["totalvalue"] = sum(
+                float(ln.get("line_total") or 0) for ln in inv["items"]
+            )
+        patch = _invoice_compare_patch(order, inv)
+        if not patch:
+            continue
+        try:
+            _orders_bridge_update(str(order["id"]), patch)
+            updated += 1
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "fujitsu_invoice_items" in msg or "invoice_has_mismatch" in msg:
+                _FUJITSU_INVOICE_ITEMS_DISABLED = True
+                log(
+                    "⚠️ invoice compare columns missing — apply migration "
+                    "20261205180000_orders_fujitsu_invoice_compare.sql"
+                )
+                return updated
+            log(f"⚠️ invoice snapshot update failed for {order.get('id')}: {exc}")
+    if updated:
+        log(f"🧾 backfilled Fujitsu invoice snapshots on {updated} order(s)")
+    return updated
+
+
 def apply_cashier_auto_complete(
     order: dict[str, Any],
     snap: dict[str, Any],
@@ -3957,6 +4370,9 @@ def apply_cashier_auto_complete(
                     ).execute()
                 except Exception:
                     pass
+        # Snapshot cashier lines for admin audit («مقارنة الطلب بالسيستم»).
+        if not _FUJITSU_INVOICE_ITEMS_DISABLED:
+            patch.update(_invoice_compare_patch(order, retail_invoice))
 
     status_code = int(snap.get("status_code") or 0)
     # When only sal_invoices proves completion, keep watermark at least
@@ -3987,6 +4403,16 @@ def apply_cashier_auto_complete(
         if "fujitsu_invoice_code" in msg:
             drop_keys.append("fujitsu_invoice_code")
             globals()["_FUJITSU_INVOICE_CODE_DISABLED"] = True
+        if "fujitsu_invoice_items" in msg or "invoice_has_mismatch" in msg:
+            drop_keys.extend(
+                (
+                    "fujitsu_invoice_items",
+                    "fujitsu_invoice_total",
+                    "invoice_has_mismatch",
+                    "invoice_mismatch_count",
+                )
+            )
+            globals()["_FUJITSU_INVOICE_ITEMS_DISABLED"] = True
         if "prep_score" in msg or "prep_duration" in msg or "prep_item" in msg:
             drop_keys.extend(
                 ("prep_score_pct", "prep_duration_seconds", "prep_item_count")
@@ -4025,8 +4451,10 @@ def apply_cashier_auto_complete(
         else f"{score}%"
     )
     invoice_bit = f" | فاتورة: {invoice_code}" if invoice_code else ""
+    mm = int(patch.get("invoice_mismatch_count") or 0)
+    mm_bit = f" | فرق أصناف: {mm}" if mm else ""
     log(
-        f"✅ [Cashier Auto-Complete] Order #{fj}{invoice_bit} | "
+        f"✅ [Cashier Auto-Complete] Order #{fj}{invoice_bit}{mm_bit} | "
         f"محضر: {preparer} | المدة: {_format_prep_minutes(duration)} | "
         f"التقييم: {score_txt}"
     )
@@ -4492,6 +4920,16 @@ def sync_cashier_auto_complete_preparing(
             day_from=day_from,
             day_to=day_to,
         )
+        # Pull cashier line items while the SQL cursor is still open.
+        flat_for_items: list[dict[str, Any]] = []
+        for inv_list in invoices_by_customer.values():
+            flat_for_items.extend(inv_list)
+        _enrich_retail_invoice_items(local_cur, flat_for_items)
+        # Also backfill snapshots for already-completed orders missing items.
+        try:
+            backfill_fujitsu_invoice_snapshots(local_cur, limit=25)
+        except Exception as exc:
+            log(f"⚠️ invoice snapshot backfill error: {exc}")
     finally:
         if owns_conn:
             try:
@@ -6009,6 +6447,20 @@ def main(argv: Optional[list[str]] = None) -> None:
         default=200,
         help="حجم دفعة hd_orders لكل استعلام أثناء التعبئة (افتراضي 200).",
     )
+    parser.add_argument(
+        "--backfill-invoice-snapshots",
+        action="store_true",
+        help=(
+            "جلب أصناف فواتير الكاشير (sal_invoices_items) للطلبات التي لديها "
+            "fujitsu_invoice_code بدون لقطة، ثم الخروج."
+        ),
+    )
+    parser.add_argument(
+        "--invoice-limit",
+        type=int,
+        default=200,
+        help="حد أقصى لطلبات --backfill-invoice-snapshots (افتراضي 200).",
+    )
     args = parser.parse_args(argv)
 
     if args.backfill_orders:
@@ -6017,6 +6469,25 @@ def main(argv: Optional[list[str]] = None) -> None:
         print("=" * 65)
         backfill_fujitsu_orders(days=args.days, batch_size=max(1, args.batch_size))
         print("🏁 تعبئة الطلبات انتهت — خروج.")
+        return
+
+    if args.backfill_invoice_snapshots:
+        print("=" * 65)
+        print("🧾 تعبئة لقطات فواتير الكاشير → orders.fujitsu_invoice_items")
+        print("=" * 65)
+        conn = connect_sql()
+        try:
+            cur = conn.cursor()
+            n = backfill_fujitsu_invoice_snapshots(
+                cur, limit=max(1, args.invoice_limit)
+            )
+            print(f"🏁 تم تحديث {n} طلب — خروج.")
+        finally:
+            try:
+                cur.close()
+            except Exception:
+                pass
+            conn.close()
         return
 
     run_live_loop()

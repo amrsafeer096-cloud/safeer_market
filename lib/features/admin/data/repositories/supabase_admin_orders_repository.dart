@@ -59,11 +59,11 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
     const withPrepared =
         'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
         'is_prepared, '
-        'products(name, image_url, barcode, unit, pieces, price, '
+        'products(name, image_url, barcode, pos_item_ean, unit, pieces, price, '
         'discount_price, is_weight_based, stock_quantity)';
     const withoutPrepared =
         'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
-        'products(name, image_url, barcode, unit, pieces, price, '
+        'products(name, image_url, barcode, pos_item_ean, unit, pieces, price, '
         'discount_price, is_weight_based, stock_quantity)';
 
     List<dynamic> rows;
@@ -89,6 +89,7 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
       final product = _single(row['products']);
       final imageUrl = (product?['image_url'] as String?)?.trim();
       final barcode = _text(product?['barcode']);
+      final itemCode = _text(product?['pos_item_ean']);
       final productId = _text(row['product_id']);
       final weight = switch (row['weight_in_grams']) {
         final num grams when grams > 0 => grams.toInt(),
@@ -129,6 +130,7 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
         productName: (product?['name'] as String?)?.trim() ??
             L10n.current.deletedProduct,
         barcode: barcode,
+        itemCode: itemCode,
         imageUrl: imageUrl == null || imageUrl.isEmpty ? null : imageUrl,
         unit: unit,
         pieces: pieces,
@@ -196,6 +198,7 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
               productId: item.productId,
               productName: item.productName,
               barcode: item.barcode,
+              itemCode: item.itemCode,
               imageUrl: item.imageUrl,
               unit: item.unit,
               pieces: item.pieces,

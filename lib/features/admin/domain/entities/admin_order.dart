@@ -68,6 +68,7 @@ class AdminOrderItem {
     required this.price,
     this.productId,
     this.barcode,
+    this.itemCode,
     this.imageUrl,
     this.unit,
     this.pieces = 1,
@@ -84,6 +85,9 @@ class AdminOrderItem {
   final String? productId;
   final String productName;
   final String? barcode;
+
+  /// Fujitsu `products.pos_item_ean` / ItemEan when available.
+  final String? itemCode;
   final String? imageUrl;
 
   /// Product unit label from `products.unit` (قطعة / علبة / …).
