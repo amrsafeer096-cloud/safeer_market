@@ -24,6 +24,7 @@ import '../../../catalog/presentation/screens/product_image_viewer.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../../home/presentation/widgets/product_thumb.dart';
 import '../../domain/admin_permissions.dart';
+import '../../domain/business_day.dart';
 import '../widgets/admin_product_image_upload.dart';
 import '../widgets/draggable_product_image.dart';
 import '../../domain/entities/admin_order.dart';
@@ -115,51 +116,61 @@ final adminProductFilterProvider = StateProvider<int>((ref) => 0);
 final liveOrdersProvider = AsyncNotifierProvider.autoDispose<LiveOrdersNotifier,
     List<Map<String, dynamic>>>(LiveOrdersNotifier.new);
 
-/// Statuses that stay on «حالة الطلب» even when older than the recent window.
-const _liveOrderActiveStatuses = [
-  'pending',
-  'preparing',
-  'ready_for_delivery',
-  'out_for_delivery',
-  // Legacy spellings still present on some historical rows.
-  'processing',
-  'new',
-];
-
 class LiveOrdersNotifier
     extends AutoDisposeAsyncNotifier<List<Map<String, dynamic>>> {
   LiveQuery<List<Map<String, dynamic>>>? _live;
+  Timer? _businessDayTimer;
 
-  /// Lookback for delivered / cancelled (and other terminal) rows.
-  var _recentHours = 48;
+  /// Business-day start (local 06:00) used for the last successful fetch.
+  DateTime? _scopedDayStart;
 
   /// Safety cap so a huge active backlog cannot freeze the dashboard.
-  var _limit = 100;
+  var _limit = 200;
 
   var _hitLimit = false;
 
-  /// True when the last fetch filled the page and lookback can still grow.
-  bool get canLoadMore => _hitLimit && _recentHours < 24 * 30;
+  /// True when the last fetch filled the page (more rows may exist today).
+  bool get canLoadMore => _hitLimit && _limit < 500;
 
   int get pageLimit => _limit;
 
-  int get recentHours => _recentHours;
+  /// Kept for older call sites; always reflects hours since business-day start.
+  int get recentHours {
+    final start = _scopedDayStart ?? BusinessDay.start();
+    return DateTime.now().difference(start).inHours.clamp(0, 24 * 2);
+  }
 
   Future<List<Map<String, dynamic>>> _fetchScoped(SupabaseClient client) async {
-    final cutoff = DateTime.now()
-        .toUtc()
-        .subtract(Duration(hours: _recentHours))
-        .toIso8601String();
-    final statusCsv = _liveOrderActiveStatuses.join(',');
+    final dayStart = BusinessDay.start();
+    _scopedDayStart = dayStart;
+    final cutoff = dayStart.toUtc().toIso8601String();
     final rows = await client
         .from('orders')
         .select()
-        .or('status.in.($statusCsv),created_at.gte.$cutoff')
+        .gte('created_at', cutoff)
         .order('created_at', ascending: false)
         .limit(_limit);
     final list = List<Map<String, dynamic>>.from(rows);
     _hitLimit = list.length >= _limit;
     return list;
+  }
+
+  void _scheduleBusinessDayRollover() {
+    _businessDayTimer?.cancel();
+    final delay = BusinessDay.nextReset().difference(DateTime.now());
+    // Guard against zero/negative (clock skew) — recheck in a minute.
+    final wait = delay.isNegative || delay.inSeconds < 1
+        ? const Duration(minutes: 1)
+        : delay + const Duration(seconds: 2);
+    _businessDayTimer = Timer(wait, () async {
+      final previous = _scopedDayStart;
+      final next = BusinessDay.start();
+      if (previous == null || next.isAfter(previous)) {
+        _limit = 200;
+        await refresh();
+      }
+      _scheduleBusinessDayRollover();
+    });
   }
 
   @override
@@ -175,6 +186,12 @@ class LiveOrdersNotifier
         late final RealtimeChannel channel;
         Future<void> push() async {
           try {
+            // Rollover while the tab stays open past 06:00.
+            final expected = BusinessDay.start();
+            if (_scopedDayStart != null &&
+                expected.isAfter(_scopedDayStart!)) {
+              _limit = 200;
+            }
             onData(await _fetchScoped(client));
           } catch (error) {
             onError(error);
@@ -205,7 +222,10 @@ class LiveOrdersNotifier
       },
     );
     _live = live;
-    ref.onDispose(live.dispose);
+    ref.onDispose(() {
+      _businessDayTimer?.cancel();
+      live.dispose();
+    });
 
     live.addListener(() {
       if (!live.hasValue) return;
@@ -213,6 +233,7 @@ class LiveOrdersNotifier
       state = AsyncData(live.value ?? const []);
     });
 
+    _scheduleBusinessDayRollover();
     await live.start();
     if (live.hasValue) return live.value ?? const [];
     // First HTTP load failed and Realtime has not delivered yet.
@@ -221,11 +242,10 @@ class LiveOrdersNotifier
 
   Future<void> refresh() => _live?.refresh() ?? Future.value();
 
-  /// Widen the recent window and raise the page size, then refetch.
+  /// Raise the page size within today's business day, then refetch.
   Future<void> loadMore() async {
     if (!canLoadMore) return;
-    _recentHours = (_recentHours * 2).clamp(48, 24 * 30);
-    _limit = (_limit + 100).clamp(100, 500);
+    _limit = (_limit + 100).clamp(200, 500);
     await refresh();
   }
 }
@@ -1346,7 +1366,6 @@ class _OrderCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = AppLocalizations.of(context)!;
     final palette = context.palette;
     final customerName = orderCustomerOf(ref, order).name;
     final id = order['id'].toString();
@@ -1887,7 +1906,7 @@ class _OrderDetailsView extends ConsumerWidget {
                 context,
                 ref,
                 orderId,
-                currentPreparer: preparerName!,
+                currentPreparer: preparerName ?? '',
               ),
               icon: const Icon(Icons.swap_horiz_rounded, size: 20),
               label: const Text('تغيير المحضر'),

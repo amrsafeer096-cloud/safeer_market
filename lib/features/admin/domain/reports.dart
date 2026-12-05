@@ -21,10 +21,21 @@ enum ReportKind {
   /// The filters that make sense for this report; the others are hidden and
   /// ignored.
   Set<ReportFilter> get filters => switch (this) {
-        deliveryOrders ||
-        deliveryItems ||
-        followUp =>
-          ReportFilter.values.toSet(),
+        deliveryOrders || deliveryItems => {
+            ReportFilter.date,
+            ReportFilter.preparer,
+            ReportFilter.receiver,
+            ReportFilter.driver,
+            ReportFilter.status,
+            ReportFilter.orderSource,
+          },
+        followUp => {
+            ReportFilter.date,
+            ReportFilter.preparer,
+            ReportFilter.receiver,
+            ReportFilter.driver,
+            ReportFilter.status,
+          },
         receivers => {
             ReportFilter.date,
             ReportFilter.receiver,
@@ -48,12 +59,24 @@ enum ReportKind {
             ReportFilter.date,
             ReportFilter.receiver,
             ReportFilter.status,
+            ReportFilter.orderSource,
           },
         customerRatings => {ReportFilter.date},
       };
 }
 
-enum ReportFilter { date, preparer, receiver, driver, status }
+enum ReportFilter { date, preparer, receiver, driver, status, orderSource }
+
+/// `orders.order_source` filter for reports («نوع الطلب»).
+enum ReportOrderSource {
+  all('الكل'),
+  phone('تليفون'),
+  app('التطبيق'),
+  external('خارجي');
+
+  const ReportOrderSource(this.label);
+  final String label;
+}
 
 /// What to report on. Dates are whole days: [from] to [to], both included.
 class ReportFilters {
@@ -64,6 +87,7 @@ class ReportFilters {
     this.receiver = '',
     this.driver,
     this.status,
+    this.orderSource = ReportOrderSource.all,
   });
 
   factory ReportFilters.today([DateTime? now]) {
@@ -81,6 +105,9 @@ class ReportFilters {
 
   /// An [OrderStatus.value], or null for any.
   final String? status;
+
+  /// Order channel filter (phone / app / external).
+  final ReportOrderSource orderSource;
 
   /// Start of [from]'s day.
   DateTime get start => _day(from);
@@ -101,6 +128,7 @@ class ReportFilters {
     bool clearDriver = false,
     String? status,
     bool clearStatus = false,
+    ReportOrderSource? orderSource,
   }) =>
       ReportFilters(
         from: from ?? this.from,
@@ -109,6 +137,7 @@ class ReportFilters {
         receiver: receiver ?? this.receiver,
         driver: clearDriver ? null : driver ?? this.driver,
         status: clearStatus ? null : status ?? this.status,
+        orderSource: orderSource ?? this.orderSource,
       );
 
   /// Only the filters in [allowed]; the others are reset.
@@ -119,7 +148,12 @@ class ReportFilters {
         receiver: allowed.contains(ReportFilter.receiver) ? receiver : '',
         driver: allowed.contains(ReportFilter.driver) ? driver : null,
         status: allowed.contains(ReportFilter.status) ? status : null,
+        orderSource: allowed.contains(ReportFilter.orderSource)
+            ? orderSource
+            : ReportOrderSource.all,
       );
+
+  String get orderSourceLabel => orderSource.label;
 
   static DateTime _day(DateTime value) =>
       DateTime(value.year, value.month, value.day);

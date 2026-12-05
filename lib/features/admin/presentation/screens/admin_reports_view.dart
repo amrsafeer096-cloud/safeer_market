@@ -68,7 +68,12 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
   String get _periodLabel {
     final from = formatReportDate(_filters.from);
     final to = formatReportDate(_filters.to);
-    return from == to ? from : '$from → $to';
+    final range = from == to ? from : '$from → $to';
+    if (_filters.orderSource == ReportOrderSource.all ||
+        !_kind.filters.contains(ReportFilter.orderSource)) {
+      return range;
+    }
+    return '$range · نوع الطلب: ${_filters.orderSource.label}';
   }
 
   @override
@@ -367,6 +372,28 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
                 onChanged: (v) => setState(() => _filters = v == null
                     ? _filters.copyWith(clearStatus: true)
                     : _filters.copyWith(status: v)),
+              ),
+            if (visible.contains(ReportFilter.orderSource))
+              SizedBox(
+                key: const Key('report-order-source'),
+                width: 150,
+                child: DropdownButtonFormField<ReportOrderSource>(
+                  key: ValueKey('report-order-source-$_generation'),
+                  initialValue: _filters.orderSource,
+                  isExpanded: true,
+                  decoration: decoration('نوع الطلب'),
+                  items: [
+                    for (final source in ReportOrderSource.values)
+                      DropdownMenuItem(
+                        value: source,
+                        child: Text(source.label),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    if (v == null) return;
+                    setState(() => _filters = _filters.copyWith(orderSource: v));
+                  },
+                ),
               ),
             if (_kind == ReportKind.customerRatings)
               FilterChip(

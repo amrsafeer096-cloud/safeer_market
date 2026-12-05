@@ -54,6 +54,9 @@ class InvoiceCompareResult {
   bool get hasMismatch => mismatchCount > 0;
 }
 
+/// Matches `sync_orders_to_fujitsu._WEIGHT_QTY_TOLERANCE_KG` (±50g).
+const _weightToleranceGrams = 50;
+
 String _normCode(String? value) {
   final raw = (value ?? '').trim();
   if (raw.isEmpty) return '';
@@ -61,27 +64,187 @@ String _normCode(String? value) {
   return stripped.isEmpty ? raw : stripped;
 }
 
+String _normName(String? value) {
+  final text = (value ?? '').trim().replaceAll(RegExp(r'\s+'), ' ');
+  return text.toLowerCase();
+}
+
+/// Strip scale/weight suffix from PLU barcodes (same as Python `_base_barcode`).
+String _baseBarcode(String? value) {
+  final raw = (value ?? '').trim();
+  if (raw.isEmpty) return '';
+  final digits = raw.replaceAll(RegExp(r'\D'), '');
+  if (digits.length >= 12 && digits.startsWith('2')) {
+    return _normCode(digits.substring(0, 7));
+  }
+  return _normCode(digits.isEmpty ? raw : digits);
+}
+
+/// Grouping key: item_code → base barcode → normalized name.
+String _aggregateKey({
+  String? itemCode,
+  String? barcode,
+  String? name,
+  Object? fallbackId,
+}) {
+  final code = _normCode(itemCode);
+  if (code.isNotEmpty) return 'c:$code';
+  final bar = _baseBarcode(barcode);
+  if (bar.isNotEmpty) return 'b:$bar';
+  final n = _normName(name);
+  if (n.isNotEmpty) return 'n:$n';
+  return 'x:${fallbackId ?? identityHashCode(name)}';
+}
+
 String _fmtQty({
   required bool isWeight,
   required double qty,
   String? unit,
   int? grams,
+  int packCount = 1,
 }) {
+  String core;
   if (isWeight) {
     final g = grams ?? (qty * 1000).round();
-    if (g % 1000 == 0) return '${g ~/ 1000} كجم';
-    if (g > 1000) {
+    if (g % 1000 == 0) {
+      core = '${g ~/ 1000} كجم';
+    } else if (g > 1000) {
       var t = (g / 1000).toStringAsFixed(3);
       t = t.replaceFirst(RegExp(r'0+$'), '');
       t = t.replaceFirst(RegExp(r'\.$'), '');
-      return '$t كجم';
+      core = '$t كجم';
+    } else {
+      core = '$g جم';
     }
-    return '$g جم';
+  } else {
+    final u = (unit ?? '').trim();
+    final q = qty == qty.roundToDouble() ? '${qty.round()}' : qty.toString();
+    core = u.isEmpty ? q : '$q $u';
   }
-  final u = (unit ?? '').trim();
-  final q = qty == qty.roundToDouble() ? '${qty.round()}' : qty.toString();
-  if (u.isEmpty) return q;
-  return '$q $u';
+  if (packCount > 1) return '$core ($packCount عبوات)';
+  return core;
+}
+
+double _asDouble(Object? value) => switch (value) {
+      final num n => n.toDouble(),
+      final String t => double.tryParse(t) ?? 0,
+      _ => 0.0,
+    };
+
+Map<String, dynamic> _aggregateLines(List<Map<String, dynamic>> lines) {
+  final buckets = <String, Map<String, dynamic>>{};
+  final order = <String>[];
+  for (final raw in lines) {
+    if (raw['is_service'] == true) continue;
+    final key = _aggregateKey(
+      itemCode: raw['item_code']?.toString(),
+      barcode: raw['barcode']?.toString(),
+      name: raw['name']?.toString(),
+      fallbackId: raw.hashCode,
+    );
+    final qty = _asDouble(raw['qty']);
+    final total = _asDouble(raw['line_total']);
+    final isWeight = raw['is_weight'] == true;
+    final existing = buckets[key];
+    if (existing == null) {
+      order.add(key);
+      buckets[key] = {
+        'barcode': raw['barcode'],
+        'item_code': raw['item_code'],
+        'name': raw['name'],
+        'qty': qty,
+        'unit': raw['unit'],
+        'pieces': raw['pieces'] ?? 1,
+        'is_weight': isWeight,
+        'unit_price': raw['unit_price'],
+        'line_total': total,
+        'pack_count': 1,
+        '_key': key,
+      };
+      continue;
+    }
+    existing['qty'] = _asDouble(existing['qty']) + qty;
+    existing['line_total'] = _asDouble(existing['line_total']) + total;
+    existing['pack_count'] = (existing['pack_count'] as int? ?? 1) + 1;
+    existing['is_weight'] = existing['is_weight'] == true || isWeight;
+    if ((existing['name']?.toString() ?? '').trim().isEmpty &&
+        (raw['name']?.toString() ?? '').trim().isNotEmpty) {
+      existing['name'] = raw['name'];
+    }
+    if ((existing['item_code']?.toString() ?? '').trim().isEmpty &&
+        (raw['item_code']?.toString() ?? '').trim().isNotEmpty) {
+      existing['item_code'] = raw['item_code'];
+    }
+    if ((existing['barcode']?.toString() ?? '').trim().isEmpty &&
+        (raw['barcode']?.toString() ?? '').trim().isNotEmpty) {
+      existing['barcode'] = raw['barcode'];
+    }
+  }
+  return {
+    for (final key in order) key: buckets[key]!,
+  };
+}
+
+List<Map<String, dynamic>> _aggregateOrderItems(List<AdminOrderItem> items) {
+  final asMaps = <Map<String, dynamic>>[
+    for (final item in items)
+      {
+        'barcode': item.barcode,
+        'item_code': item.itemCode,
+        'name': item.productName,
+        'qty': item.isWeighted
+            ? (item.weightInGrams ?? 0) / 1000.0
+            : item.quantity.toDouble(),
+        'unit': item.unit,
+        'pieces': item.pieces,
+        'is_weight': item.isWeighted,
+        'unit_price': item.price,
+        'line_total': item.isWeighted
+            ? item.price
+            : item.price * item.quantity,
+      },
+  ];
+  final buckets = _aggregateLines(asMaps);
+  return [for (final key in buckets.keys) buckets[key]!];
+}
+
+int? _findInvoiceMatch(
+  Map<String, dynamic> ordered,
+  List<Map<String, dynamic>> billable,
+  Set<int> used,
+) {
+  final oKey = ordered['_key']?.toString() ??
+      _aggregateKey(
+        itemCode: ordered['item_code']?.toString(),
+        barcode: ordered['barcode']?.toString(),
+        name: ordered['name']?.toString(),
+      );
+  for (var i = 0; i < billable.length; i++) {
+    if (used.contains(i)) continue;
+    if (billable[i]['_key']?.toString() == oKey) return i;
+  }
+  final oc = _normCode(ordered['item_code']?.toString());
+  if (oc.isNotEmpty) {
+    for (var i = 0; i < billable.length; i++) {
+      if (used.contains(i)) continue;
+      if (_normCode(billable[i]['item_code']?.toString()) == oc) return i;
+    }
+  }
+  final ob = _baseBarcode(ordered['barcode']?.toString());
+  if (ob.isNotEmpty) {
+    for (var i = 0; i < billable.length; i++) {
+      if (used.contains(i)) continue;
+      if (_baseBarcode(billable[i]['barcode']?.toString()) == ob) return i;
+    }
+  }
+  final on = _normName(ordered['name']?.toString());
+  if (on.isNotEmpty) {
+    for (var i = 0; i < billable.length; i++) {
+      if (used.contains(i)) continue;
+      if (_normName(billable[i]['name']?.toString()) == on) return i;
+    }
+  }
+  return null;
 }
 
 InvoiceCompareResult buildInvoiceCompare({
@@ -90,10 +253,12 @@ InvoiceCompareResult buildInvoiceCompare({
   required double orderedTotal,
   required double billedTotal,
 }) {
-  const tolKg = 0.001;
+  final ordered = _aggregateOrderItems(orderItems);
+  final billableMap = _aggregateLines([
+    for (final raw in invoiceItems) Map<String, dynamic>.from(raw),
+  ]);
   final billable = <Map<String, dynamic>>[
-    for (final raw in invoiceItems)
-      if (raw['is_service'] != true) Map<String, dynamic>.from(raw),
+    for (final key in billableMap.keys) billableMap[key]!,
   ];
   final used = <int>{};
   final rows = <InvoiceCompareRow>[];
@@ -103,69 +268,53 @@ InvoiceCompareResult buildInvoiceCompare({
   var missing = 0;
   var extra = 0;
 
-  int? findMatch(AdminOrderItem item) {
-    final ob = _normCode(item.barcode);
-    if (ob.isNotEmpty) {
-      for (var i = 0; i < billable.length; i++) {
-        if (used.contains(i)) continue;
-        if (_normCode(billable[i]['barcode']?.toString()) == ob) return i;
-      }
-    }
-    final oc = _normCode(item.itemCode);
-    if (oc.isNotEmpty) {
-      for (var i = 0; i < billable.length; i++) {
-        if (used.contains(i)) continue;
-        if (_normCode(billable[i]['item_code']?.toString()) == oc) return i;
-      }
-    }
-    return null;
-  }
-
-  for (final item in orderItems) {
-    final idx = findMatch(item);
-    final orderedWeight = item.isWeighted;
+  for (final item in ordered) {
+    final isWeight = item['is_weight'] == true;
+    final qty = _asDouble(item['qty']);
+    final packs = item['pack_count'] as int? ?? 1;
     final orderedLabel = _fmtQty(
-      isWeight: orderedWeight,
-      qty: orderedWeight
-          ? (item.weightInGrams ?? 0) / 1000.0
-          : item.quantity.toDouble(),
-      unit: item.unit,
-      grams: item.weightInGrams,
+      isWeight: isWeight,
+      qty: qty,
+      unit: item['unit']?.toString(),
+      grams: isWeight ? (qty * 1000).round() : null,
+      packCount: packs,
     );
+    final idx = _findInvoiceMatch(item, billable, used);
     if (idx == null) {
       missing++;
       rows.add(InvoiceCompareRow(
         kind: InvoiceCompareKind.missing,
-        title: item.productName,
+        title: item['name']?.toString() ?? 'صنف',
         orderedLabel: orderedLabel,
         billedLabel: '—',
         deltaLabel: 'ناقص من الفاتورة',
-        barcode: item.barcode,
+        barcode: item['barcode']?.toString(),
       ));
       continue;
     }
     used.add(idx);
     final inv = billable[idx];
     final invWeight = inv['is_weight'] == true;
-    final invQty = switch (inv['qty']) {
-      final num n => n.toDouble(),
-      final String t => double.tryParse(t) ?? 0,
-      _ => 0.0,
-    };
+    final invQty = _asDouble(inv['qty']);
+    final invPacks = inv['pack_count'] as int? ?? 1;
     final billedLabel = _fmtQty(
       isWeight: invWeight,
       qty: invQty,
       unit: inv['unit']?.toString(),
       grams: invWeight ? (invQty * 1000).round() : null,
+      packCount: invPacks,
     );
-    final title = item.productName;
-    final sameWeight = orderedWeight || invWeight;
-    bool matched;
+    final title = item['name']?.toString() ??
+        inv['name']?.toString() ??
+        'صنف';
+    final sameWeight = isWeight || invWeight;
+    final bool matched;
     if (sameWeight) {
-      final oKg = (item.weightInGrams ?? 0) / 1000.0;
-      matched = (oKg - invQty).abs() <= tolKg;
+      final oG = (qty * 1000).round();
+      final bG = (invQty * 1000).round();
+      matched = (oG - bG).abs() <= _weightToleranceGrams;
     } else {
-      matched = (item.quantity.toDouble() - invQty).abs() < 1e-6;
+      matched = (qty - invQty).abs() < 1e-6;
     }
     if (matched) {
       matchCount++;
@@ -174,25 +323,24 @@ InvoiceCompareResult buildInvoiceCompare({
         title: title,
         orderedLabel: orderedLabel,
         billedLabel: billedLabel,
-        barcode: item.barcode,
+        barcode: item['barcode']?.toString(),
       ));
     } else if (sameWeight) {
       weightDiff++;
-      final oG = item.weightInGrams ?? 0;
+      final oG = (qty * 1000).round();
       final bG = (invQty * 1000).round();
       final d = bG - oG;
-      final delta = d >= 0 ? '+$d جم' : '$d جم';
       rows.add(InvoiceCompareRow(
         kind: InvoiceCompareKind.weightDiff,
         title: title,
         orderedLabel: orderedLabel,
         billedLabel: billedLabel,
-        deltaLabel: delta,
-        barcode: item.barcode,
+        deltaLabel: d >= 0 ? '+$d جم' : '$d جم',
+        barcode: item['barcode']?.toString(),
       ));
     } else {
       qtyDiff++;
-      final d = invQty - item.quantity;
+      final d = invQty - qty;
       final delta = d >= 0
           ? '+${d == d.roundToDouble() ? d.round() : d}'
           : '${d == d.roundToDouble() ? d.round() : d}';
@@ -202,7 +350,7 @@ InvoiceCompareResult buildInvoiceCompare({
         orderedLabel: orderedLabel,
         billedLabel: billedLabel,
         deltaLabel: delta,
-        barcode: item.barcode,
+        barcode: item['barcode']?.toString(),
       ));
     }
   }
@@ -212,11 +360,7 @@ InvoiceCompareResult buildInvoiceCompare({
     extra++;
     final inv = billable[i];
     final invWeight = inv['is_weight'] == true;
-    final invQty = switch (inv['qty']) {
-      final num n => n.toDouble(),
-      final String t => double.tryParse(t) ?? 0,
-      _ => 0.0,
-    };
+    final invQty = _asDouble(inv['qty']);
     rows.add(InvoiceCompareRow(
       kind: InvoiceCompareKind.extra,
       title: inv['name']?.toString() ?? 'صنف فاتورة',
@@ -226,6 +370,7 @@ InvoiceCompareResult buildInvoiceCompare({
         qty: invQty,
         unit: inv['unit']?.toString(),
         grams: invWeight ? (invQty * 1000).round() : null,
+        packCount: inv['pack_count'] as int? ?? 1,
       ),
       deltaLabel: 'صنف زيادة / غلط',
       barcode: inv['barcode']?.toString(),

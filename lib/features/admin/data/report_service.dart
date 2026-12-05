@@ -47,6 +47,19 @@ class SupabaseReportDataSource implements ReportDataSource {
       request =
           request.inFilter('status', orderStatusSpellings(filters.status!));
     }
+    switch (filters.orderSource) {
+      case ReportOrderSource.all:
+        break;
+      case ReportOrderSource.phone:
+        request = request.eq('order_source', 'phone');
+      case ReportOrderSource.external:
+        request = request.eq('order_source', 'external');
+      case ReportOrderSource.app:
+        // App / online / null (legacy rows without order_source).
+        request = request.or(
+          'order_source.is.null,order_source.not.in.(phone,external)',
+        );
+    }
 
     final rows =
         await request.order('created_at', ascending: false).limit(maxOrders);

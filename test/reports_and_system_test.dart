@@ -300,6 +300,20 @@ void main() {
       expect(ReportKind.preparerScores.filters, contains(ReportFilter.preparer));
       expect(ReportKind.preparerScores.filters, isNot(contains(ReportFilter.status)));
     });
+
+    test('delivery + customer reports expose نوع الطلب filter', () {
+      for (final kind in [
+        ReportKind.deliveryOrders,
+        ReportKind.deliveryItems,
+        ReportKind.customers,
+      ]) {
+        expect(kind.filters, contains(ReportFilter.orderSource));
+      }
+      expect(
+        ReportKind.drivers.filters,
+        isNot(contains(ReportFilter.orderSource)),
+      );
+    });
   });
 
   group('buildReport', () {
@@ -505,19 +519,21 @@ void main() {
       expect(find.byKey(const Key('report-run')), findsOneWidget);
       expect(find.text('عرض التقرير'), findsOneWidget);
 
-      // طلبات التوصيل: every filter.
+      // طلبات التوصيل: staff + status + نوع الطلب.
       expect(find.byKey(const Key('report-preparer')), findsOneWidget);
       expect(find.byKey(const Key('report-receiver')), findsOneWidget);
       expect(find.byKey(const Key('report-driver')), findsOneWidget);
       expect(find.byKey(const Key('report-status')), findsOneWidget);
+      expect(find.byKey(const Key('report-order-source')), findsOneWidget);
       expect(find.byKey(const Key('report-from')), findsOneWidget);
 
-      // إنتاجية الطيارين: date, driver, status only.
-      await tester.tap(find.byKey(const Key('report-menu-4')));
+      // إنتاجية الطيارين (menu index 5): date, driver, status only.
+      await tester.tap(find.byKey(const Key('report-menu-5')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('report-driver')), findsOneWidget);
       expect(find.byKey(const Key('report-preparer')), findsNothing);
       expect(find.byKey(const Key('report-receiver')), findsNothing);
+      expect(find.byKey(const Key('report-order-source')), findsNothing);
     });
 
     testWidgets('«عرض التقرير» renders the summary and table', (tester) async {

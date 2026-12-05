@@ -3895,7 +3895,8 @@ def _format_prep_minutes(duration_seconds: int) -> str:
 # ---------------------------------------------------------------------------
 
 _WEIGHT_UNIT_CODES = {2001}  # sys_unit: كيلوجرام
-_WEIGHT_QTY_TOLERANCE_KG = 0.001  # 1 gram
+# ±50g on weight lines (scale pack variance). Piece/box stay exact.
+_WEIGHT_QTY_TOLERANCE_KG = 0.050
 _FUJITSU_INVOICE_ITEMS_DISABLED = False
 
 
@@ -4080,54 +4081,145 @@ def _norm_code(value: Any) -> str:
     return str(value or "").strip().lstrip("0") or str(value or "").strip()
 
 
-def _invoice_line_key(line: dict[str, Any]) -> tuple[str, str]:
-    return (_norm_code(line.get("barcode")), _norm_code(line.get("item_code")))
+def _norm_name(value: Any) -> str:
+    text = " ".join(str(value or "").strip().split())
+    return text.casefold()
+
+
+def _base_barcode(value: Any) -> str:
+    """Strip scale/weight suffix from PLU barcodes (2… + weight digits)."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    # EAN-13 scale: 2 + PLU(5) + weight(5) + check → keep PLU prefix.
+    if len(digits) >= 12 and digits.startswith("2"):
+        return _norm_code(digits[:7])
+    return _norm_code(digits or raw)
+
+
+def _aggregate_key(line: dict[str, Any]) -> str:
+    """Grouping key: item_code → base barcode → normalized name."""
+    code = _norm_code(line.get("item_code"))
+    if code:
+        return f"c:{code}"
+    bar = _base_barcode(line.get("barcode"))
+    if bar:
+        return f"b:{bar}"
+    name = _norm_name(line.get("name"))
+    if name:
+        return f"n:{name}"
+    return f"x:{id(line)}"
+
+
+def _as_float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value if value is not None else default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _aggregate_compare_lines(
+    lines: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge split packs of the same product (sum qty / line_total)."""
+    buckets: dict[str, dict[str, Any]] = {}
+    order_keys: list[str] = []
+    for ln in lines:
+        if ln.get("is_service"):
+            continue
+        key = _aggregate_key(ln)
+        qty = _as_float(ln.get("qty"))
+        total = _as_float(ln.get("line_total"))
+        is_weight = ln.get("is_weight") is True
+        if key not in buckets:
+            order_keys.append(key)
+            buckets[key] = {
+                "barcode": ln.get("barcode"),
+                "item_code": ln.get("item_code"),
+                "name": ln.get("name"),
+                "qty": qty,
+                "unit": ln.get("unit"),
+                "pieces": ln.get("pieces") or 1,
+                "is_weight": is_weight,
+                "unit_price": ln.get("unit_price"),
+                "line_total": total,
+                "pack_count": 1,
+                "_key": key,
+            }
+            continue
+        bucket = buckets[key]
+        bucket["qty"] = _as_float(bucket.get("qty")) + qty
+        bucket["line_total"] = _as_float(bucket.get("line_total")) + total
+        bucket["pack_count"] = int(bucket.get("pack_count") or 1) + 1
+        bucket["is_weight"] = bool(bucket.get("is_weight") or is_weight)
+        if not bucket.get("name") and ln.get("name"):
+            bucket["name"] = ln.get("name")
+        if not bucket.get("item_code") and ln.get("item_code"):
+            bucket["item_code"] = ln.get("item_code")
+        if not bucket.get("barcode") and ln.get("barcode"):
+            bucket["barcode"] = ln.get("barcode")
+    out: list[dict[str, Any]] = []
+    for key in order_keys:
+        bucket = buckets[key]
+        bucket["qty"] = round(_as_float(bucket.get("qty")), 4)
+        bucket["line_total"] = round(_as_float(bucket.get("line_total")), 4)
+        out.append(bucket)
+    return out
 
 
 def _qty_matches(ordered: dict[str, Any], billed: dict[str, Any]) -> bool:
     o_w = ordered.get("is_weight") is True
     b_w = billed.get("is_weight") is True
     if o_w or b_w:
-        try:
-            o_kg = float(ordered.get("qty") or 0)
-            b_kg = float(billed.get("qty") or 0)
-        except (TypeError, ValueError):
-            return False
+        o_kg = _as_float(ordered.get("qty"))
+        b_kg = _as_float(billed.get("qty"))
         return abs(o_kg - b_kg) <= _WEIGHT_QTY_TOLERANCE_KG
-    try:
-        return abs(float(ordered.get("qty") or 0) - float(billed.get("qty") or 0)) < 1e-6
-    except (TypeError, ValueError):
-        return False
+    return abs(_as_float(ordered.get("qty")) - _as_float(billed.get("qty"))) < 1e-6
 
 
 def _compare_order_to_invoice(
     order_lines: list[dict[str, Any]],
     invoice_lines: list[dict[str, Any]],
 ) -> tuple[bool, int]:
-    """Return (has_mismatch, mismatch_count)."""
-    billable = [ln for ln in invoice_lines if not ln.get("is_service")]
+    """Return (has_mismatch, mismatch_count) after aggregating split packs."""
+    ordered = _aggregate_compare_lines(order_lines)
+    billable = _aggregate_compare_lines(invoice_lines)
     used_invoice: set[int] = set()
     mismatches = 0
 
     def find_invoice_match(ol: dict[str, Any]) -> Optional[int]:
-        ob = _norm_code(ol.get("barcode"))
+        o_key = ol.get("_key") or _aggregate_key(ol)
+        for i, il in enumerate(billable):
+            if i in used_invoice:
+                continue
+            if (il.get("_key") or _aggregate_key(il)) == o_key:
+                return i
+        # Cross-fallback: item_code / barcode / name when keys differ slightly.
         oc = _norm_code(ol.get("item_code"))
-        # Prefer barcode.
-        if ob:
-            for i, il in enumerate(billable):
-                if i in used_invoice:
-                    continue
-                if _norm_code(il.get("barcode")) == ob:
-                    return i
         if oc:
             for i, il in enumerate(billable):
                 if i in used_invoice:
                     continue
                 if _norm_code(il.get("item_code")) == oc:
                     return i
+        ob = _base_barcode(ol.get("barcode"))
+        if ob:
+            for i, il in enumerate(billable):
+                if i in used_invoice:
+                    continue
+                if _base_barcode(il.get("barcode")) == ob:
+                    return i
+        on = _norm_name(ol.get("name"))
+        if on:
+            for i, il in enumerate(billable):
+                if i in used_invoice:
+                    continue
+                if _norm_name(il.get("name")) == on:
+                    return i
         return None
 
-    for ol in order_lines:
+    for ol in ordered:
         idx = find_invoice_match(ol)
         if idx is None:
             mismatches += 1
@@ -4136,7 +4228,6 @@ def _compare_order_to_invoice(
         if not _qty_matches(ol, billable[idx]):
             mismatches += 1
 
-    # Extra invoice lines not in the order.
     for i, _il in enumerate(billable):
         if i not in used_invoice:
             mismatches += 1
