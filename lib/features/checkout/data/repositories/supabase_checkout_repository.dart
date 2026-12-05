@@ -59,6 +59,7 @@ class SupabaseCheckoutRepository implements CheckoutRepository {
     String paymentStatus = 'unpaid',
     String? paymentMethodOverride,
     String? receiptUrl,
+    int pointsToRedeem = 0,
   }) async {
     if (items.isEmpty) {
       throw CheckoutFailure(L10n.current.cartEmpty);
@@ -76,6 +77,7 @@ class SupabaseCheckoutRepository implements CheckoutRepository {
 
     final itemsTotal = items.fold<double>(0, (sum, item) => sum + item.total);
     final name = customerName?.trim();
+    final redeemPts = pointsToRedeem < 0 ? 0 : pointsToRedeem;
 
     try {
       final order = await _client
@@ -116,6 +118,25 @@ class SupabaseCheckoutRepository implements CheckoutRepository {
       } catch (_) {
         await _deleteOrder(orderId);
         rethrow;
+      }
+
+      if (redeemPts > 0) {
+        try {
+          await _client.rpc(
+            'apply_order_loyalty_redeem',
+            params: {
+              'p_order_id': orderId,
+              'p_points': redeemPts,
+            },
+          );
+        } catch (e) {
+          await _deleteOrder(orderId);
+          throw CheckoutFailure(
+            e is PostgrestException
+                ? _redeemErrorMessage(e)
+                : 'تعذر استخدام نقاط الولاء',
+          );
+        }
       }
 
       // Persist for auto-fill on every future checkout.
@@ -195,5 +216,16 @@ class SupabaseCheckoutRepository implements CheckoutRepository {
     try {
       await _client.from('orders').delete().eq('id', orderId);
     } catch (_) {}
+  }
+
+  static String _redeemErrorMessage(PostgrestException e) {
+    final msg = e.message.toLowerCase();
+    if (msg.contains('insufficient') || msg.contains('p0001')) {
+      return 'رصيد النقاط غير كافٍ';
+    }
+    if (msg.contains('below_min') || msg.contains('min_redeem')) {
+      return 'الحد الأدنى للاستبدال 2500 نقطة';
+    }
+    return e.message;
   }
 }

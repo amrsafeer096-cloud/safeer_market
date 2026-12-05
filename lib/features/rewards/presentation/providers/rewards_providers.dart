@@ -9,6 +9,7 @@ import '../../../../core/network/supabase_providers.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../data/repositories/supabase_loyalty_redemption_repository.dart';
 import '../../data/repositories/supabase_loyalty_repository.dart';
+import '../../domain/loyalty_redemption.dart';
 import '../../domain/repositories/loyalty_redemption_repository.dart';
 import '../../domain/repositories/loyalty_repository.dart';
 import '../widgets/customer_code_camera.dart';
@@ -21,6 +22,20 @@ final loyaltyRepositoryProvider = Provider<LoyaltyRepository>((ref) {
 final loyaltyRedemptionRepositoryProvider =
     Provider<LoyaltyRedemptionRepository>((ref) {
   return SupabaseLoyaltyRedemptionRepository(ref.watch(supabaseClientProvider));
+});
+
+/// Cached `loyalty_settings` row (earn/redeem rates + min redeem).
+final loyaltySettingsProvider =
+    FutureProvider.autoDispose<LoyaltySettings>((ref) {
+  return ref.watch(loyaltyRepositoryProvider).fetchSettings();
+});
+
+/// Recent ledger history for the signed-in user.
+final loyaltyTransactionsProvider =
+    FutureProvider.autoDispose<List<LoyaltyTransaction>>((ref) async {
+  final user = ref.watch(currentUserProvider);
+  if (user == null) return const [];
+  return ref.watch(loyaltyRepositoryProvider).fetchTransactions(user.id);
 });
 
 /// The camera view the cashier scans customer codes with; calls `onScan`

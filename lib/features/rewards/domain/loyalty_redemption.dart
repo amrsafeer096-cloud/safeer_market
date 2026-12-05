@@ -1,7 +1,7 @@
 import 'dart:convert';
 
-/// What a balance is worth at the till: every [pointsPerEgp] points take
-/// 1 EGP off. Only whole pounds are redeemed; the rest stays on the account.
+/// What a balance is worth: every [pointsPerEgp] points = 1 EGP off.
+/// Official rate: 100 points = 1 EGP; minimum redeem [minRedeemPoints].
 class RedemptionQuote {
   const RedemptionQuote._({
     required this.points,
@@ -10,28 +10,70 @@ class RedemptionQuote {
     required this.remainingPoints,
   });
 
-  factory RedemptionQuote.forPoints(int points) {
+  factory RedemptionQuote.forPoints(
+    int points, {
+    int pointsPerEgp = RedemptionQuote.pointsPerEgp,
+    int minRedeemPoints = RedemptionQuote.minRedeemPoints,
+  }) {
     final balance = points < 0 ? 0 : points;
-    final discountEgp = balance ~/ pointsPerEgp;
+    final rate = pointsPerEgp < 1 ? 100 : pointsPerEgp;
+    final minPts = minRedeemPoints < 1 ? 2500 : minRedeemPoints;
+    if (balance < minPts) {
+      return RedemptionQuote._(
+        points: balance,
+        discountEgp: 0,
+        pointsToDeduct: 0,
+        remainingPoints: balance,
+      );
+    }
+    final discountEgp = balance ~/ rate;
     return RedemptionQuote._(
       points: balance,
       discountEgp: discountEgp,
-      pointsToDeduct: discountEgp * pointsPerEgp,
-      remainingPoints: balance % pointsPerEgp,
+      pointsToDeduct: discountEgp * rate,
+      remainingPoints: balance % rate,
     );
   }
 
-  static const pointsPerEgp = 50;
+  /// Points deducted per 1 EGP discount (1% cashback).
+  static const pointsPerEgp = 100;
+
+  /// Minimum balance required before any redemption (25 EGP).
+  static const minRedeemPoints = 2500;
 
   final int points;
   final int discountEgp;
   final int pointsToDeduct;
   final int remainingPoints;
 
-  bool get canRedeem => discountEgp >= 1;
+  bool get canRedeem =>
+      discountEgp >= 1 && pointsToDeduct >= minRedeemPoints;
 
-  /// What the POS reads off the cashier's screen, e.g. SAFEER-003.
+  /// What the POS reads off the cashier's screen, e.g. SAFEER-025.
   String get barcodeData => 'SAFEER-${discountEgp.toString().padLeft(3, '0')}';
+}
+
+/// Official rates + helpers shared by wallet / checkout / admin.
+abstract final class LoyaltyRates {
+  static const pointsPerEgpEarn = 1;
+  static const pointsPerEgpRedeem = RedemptionQuote.pointsPerEgp;
+  static const minRedeemPoints = RedemptionQuote.minRedeemPoints;
+
+  static double egpValueOf(int points) => points / pointsPerEgpRedeem;
+
+  static int earnPreview(double eligibleItemsTotal) {
+    if (eligibleItemsTotal <= 0) return 0;
+    return eligibleItemsTotal.floor() * pointsPerEgpEarn;
+  }
+
+  static int maxRedeemablePoints(int balance, double itemsSubtotal) {
+    if (balance < minRedeemPoints || itemsSubtotal <= 0) return 0;
+    final maxByItems =
+        (itemsSubtotal * pointsPerEgpRedeem).floor();
+    final capped = balance < maxByItems ? balance : maxByItems;
+    final stepped = (capped ~/ pointsPerEgpRedeem) * pointsPerEgpRedeem;
+    return stepped < minRedeemPoints ? 0 : stepped;
+  }
 }
 
 /// The customer's QR payload: {"user_id": ...}.
@@ -84,4 +126,29 @@ class LoyaltyRedemption {
   final int pointsRedeemed;
   final int discountEgp;
   final int remainingPoints;
+}
+
+/// One ledger row from `loyalty_transactions`.
+class LoyaltyTransaction {
+  const LoyaltyTransaction({
+    required this.id,
+    required this.type,
+    required this.points,
+    required this.createdAt,
+    this.egpValue,
+    this.note,
+    this.expiresAt,
+    this.orderId,
+  });
+
+  final String id;
+  final String type;
+  final int points;
+  final double? egpValue;
+  final String? note;
+  final DateTime createdAt;
+  final DateTime? expiresAt;
+  final String? orderId;
+
+  bool get isCredit => points > 0;
 }

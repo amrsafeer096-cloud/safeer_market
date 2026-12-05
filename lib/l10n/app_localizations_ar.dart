@@ -2820,7 +2820,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get redeemQrSubtitle =>
-      'كل 50 نقطة = 1 جنيه خصم. يُغلق الكود تلقائياً بعد تطبيق الخصم.';
+      'كل 100 نقطة = 1 جنيه خصم (الحد الأدنى 2500 نقطة). يُغلق الكود تلقائياً بعد تطبيق الخصم.';
 
   @override
   String get redeemSuccess => 'تم تطبيق الخصم بنجاح';

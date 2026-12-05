@@ -25,6 +25,8 @@ import '../../domain/delivery_phone.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../cart/presentation/providers/cart_providers.dart';
 import '../../../home/presentation/providers/home_providers.dart';
+import '../../../rewards/domain/loyalty_redemption.dart';
+import '../../../rewards/presentation/providers/rewards_providers.dart';
 import '../../../wallet/domain/entities/saved_card.dart';
 import '../../../wallet/presentation/providers/wallet_providers.dart';
 import '../../data/whatsapp_otp_service.dart';
@@ -1458,6 +1460,8 @@ class _OrderSummary extends ConsumerWidget {
     final count = ref.watch(cartItemCountProvider);
     final itemsTotal = ref.watch(cartTotalProvider);
     final total = ref.watch(checkoutTotalProvider);
+    final discount = ref.watch(checkoutLoyaltyDiscountProvider);
+    final earnPreview = ref.watch(checkoutLoyaltyEarnPreviewProvider);
     final (feeLabel, feeValue, feePending) =
         switch (ref.watch(deliveryQuoteProvider)) {
       DeliveryAvailable(:final distanceKm, :final fee) => (
@@ -1502,6 +1506,30 @@ class _OrderSummary extends ConsumerWidget {
             value: feeValue,
             highlight: feePending,
           ),
+          const SizedBox(height: 12),
+          const _CheckoutLoyaltyRedeem(),
+          if (discount > 0) ...[
+            const SizedBox(height: 8),
+            _SummaryRow(
+              label: 'خصم نقاط الولاء',
+              value: '- ${AppCurrency.of(discount)}',
+              highlight: true,
+            ),
+          ],
+          if (earnPreview > 0) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Text(
+                'ستكسب $earnPreview نقطة عند إتمام الطلب',
+                style: TextStyle(
+                  color: palette.muted,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 12),
             child: Divider(height: 1),
@@ -1528,6 +1556,108 @@ class _OrderSummary extends ConsumerWidget {
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CheckoutLoyaltyRedeem extends ConsumerWidget {
+  const _CheckoutLoyaltyRedeem();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = context.palette;
+    final balance = ref.watch(loyaltyPointsProvider).valueOrNull ?? 0;
+    final maxRedeem = ref.watch(checkoutMaxLoyaltyRedeemProvider);
+    final selected = ref.watch(checkoutLoyaltyRedeemPointsProvider);
+    final canRedeem = maxRedeem >= LoyaltyRates.minRedeemPoints;
+    final remain =
+        (LoyaltyRates.minRedeemPoints - balance).clamp(0, LoyaltyRates.minRedeemPoints);
+
+    if (!canRedeem) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: palette.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: palette.border),
+        ),
+        child: Text(
+          balance <= 0
+              ? 'أكمل طلبك لتجمع نقاط الولاء'
+              : 'متبقي $remain نقطة لفتح استخدام النقاط (الحد الأدنى ${LoyaltyRates.minRedeemPoints})',
+          style: TextStyle(
+            color: palette.muted,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      );
+    }
+
+    final enabled = selected > 0;
+    return Container(
+      key: const Key('checkout-loyalty-redeem'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: enabled
+              ? const Color(0xFF0F766E).withValues(alpha: 0.45)
+              : palette.border,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text(
+              'استخدام نقاط الولاء',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+            ),
+            subtitle: Text(
+              'رصيدك $balance نقطة (= ${AppCurrency.of(balance / LoyaltyRates.pointsPerEgpRedeem)})',
+              style: TextStyle(color: palette.muted, fontSize: 12),
+            ),
+            value: enabled,
+            onChanged: (on) {
+              ref.read(checkoutLoyaltyRedeemPointsProvider.notifier).state =
+                  on ? maxRedeem : 0;
+            },
+          ),
+          if (enabled) ...[
+            Slider(
+              value: selected.toDouble().clamp(0, maxRedeem.toDouble()),
+              min: LoyaltyRates.minRedeemPoints.toDouble(),
+              max: maxRedeem.toDouble(),
+              divisions: ((maxRedeem - LoyaltyRates.minRedeemPoints) /
+                          LoyaltyRates.pointsPerEgpRedeem)
+                      .round()
+                      .clamp(1, 500),
+              label: '$selected نقطة',
+              onChanged: (v) {
+                final stepped = (v / LoyaltyRates.pointsPerEgpRedeem).round() *
+                    LoyaltyRates.pointsPerEgpRedeem;
+                ref.read(checkoutLoyaltyRedeemPointsProvider.notifier).state =
+                    stepped.clamp(LoyaltyRates.minRedeemPoints, maxRedeem);
+              },
+            ),
+            Text(
+              'خصم ${AppCurrency.of(selected / LoyaltyRates.pointsPerEgpRedeem)} ($selected نقطة)',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 13,
+                color: Color(0xFF0F766E),
+              ),
+            ),
+          ],
         ],
       ),
     );

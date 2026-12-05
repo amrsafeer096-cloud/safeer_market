@@ -314,6 +314,13 @@ abstract final class CustomerOrderSharePdf {
                   font,
                   bold,
                 ),
+                if (receipt.pointsDiscount > 0)
+                  _total(
+                    'خصم نقاط الولاء',
+                    '- ${_money(receipt.pointsDiscount)} ج.م',
+                    font,
+                    bold,
+                  ),
                 pw.SizedBox(height: 4),
                 pw.Container(height: 0.8, color: blue),
                 pw.SizedBox(height: 4),

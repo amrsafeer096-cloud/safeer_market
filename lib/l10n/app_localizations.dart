@@ -5197,7 +5197,7 @@ abstract class AppLocalizations {
   /// No description provided for @redeemQrSubtitle.
   ///
   /// In ar, this message translates to:
-  /// **'كل 50 نقطة = 1 جنيه خصم. يُغلق الكود تلقائياً بعد تطبيق الخصم.'**
+  /// **'كل 100 نقطة = 1 جنيه خصم (الحد الأدنى 2500 نقطة). يُغلق الكود تلقائياً بعد تطبيق الخصم.'**
   String get redeemQrSubtitle;
 
   /// No description provided for @redeemSuccess.

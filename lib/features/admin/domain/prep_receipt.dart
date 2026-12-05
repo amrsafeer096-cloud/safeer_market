@@ -14,6 +14,8 @@ class PrepReceipt {
     required this.deliveryFee,
     required this.totalAmount,
     required this.items,
+    this.pointsDiscount = 0,
+    this.pointsRedeemed = 0,
     this.waitingFujitsu = false,
     this.fujitsuOrderId,
     this.fujitsuCustomerNo,
@@ -57,6 +59,12 @@ class PrepReceipt {
   final String? adminNote;
   final double deliveryFee;
   final double totalAmount;
+
+  /// Loyalty EGP discount applied on this order (`orders.points_discount`).
+  final double pointsDiscount;
+
+  /// Loyalty points deducted (`orders.points_redeemed`).
+  final int pointsRedeemed;
   final String? posCustomerId;
   final String? fujitsuZoneId;
 
@@ -108,6 +116,8 @@ class PrepReceipt {
       createdAt: createdAt,
       deliveryFee: deliveryFee,
       totalAmount: totalAmount,
+      pointsDiscount: pointsDiscount,
+      pointsRedeemed: pointsRedeemed,
       items: items ?? this.items,
       waitingFujitsu: waitingFujitsu ?? this.waitingFujitsu,
       fujitsuOrderId: fujitsuOrderId,
@@ -295,6 +305,12 @@ class PrepReceipt {
       adminNote: text('admin_note'),
       deliveryFee: fee,
       totalAmount: money(json['total_amount']),
+      pointsDiscount: money(json['points_discount']),
+      pointsRedeemed: switch (json['points_redeemed']) {
+        final num n => n.toInt(),
+        final String t => int.tryParse(t) ?? 0,
+        _ => 0,
+      },
       posCustomerId: text('pos_customer_id'),
       fujitsuZoneId: text('fujitsu_zone_id'),
       orderSource: orderSource,

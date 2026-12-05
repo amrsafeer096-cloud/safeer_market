@@ -814,6 +814,11 @@ class _ShareOrderCard extends StatelessWidget {
                   children: [
                     _sum('إجمالي المنتجات', '${_num(receipt.itemsTotal)} ج.م'),
                     _sum('رسوم التوصيل', '${_num(receipt.deliveryFee)} ج.م'),
+                    if (receipt.pointsDiscount > 0)
+                      _sum(
+                        'خصم نقاط الولاء (${receipt.pointsRedeemed} نقطة)',
+                        '- ${_num(receipt.pointsDiscount)} ج.م',
+                      ),
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 6),
                       child: Divider(height: 1, color: blue),

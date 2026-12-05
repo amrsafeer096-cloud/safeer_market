@@ -890,7 +890,7 @@
   "subscriptionContinueShopping": "Continue shopping",
   "redeemPoints": "Redeem points",
   "redeemQrTitle": "Show this code to the cashier",
-  "redeemQrSubtitle": "Every 50 points = EGP 1 off. This closes by itself once the discount is applied.",
+  "redeemQrSubtitle": "Every 100 points = EGP 1 off (min 2500 points). This closes by itself once the discount is applied.",
   "redeemSuccess": "Discount applied successfully",
   "scanCustomerCode": "Scan customer code",
   "scanCustomerHint": "Point the camera at the customer's code",

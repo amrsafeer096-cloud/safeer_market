@@ -21,7 +21,7 @@ import 'test_helpers.dart';
 const _customerId = '6f1c2a9e-3b7d-4e21-9a55-0c8d7e6f5a41';
 
 class _FakeRedemptions implements LoyaltyRedemptionRepository {
-  _FakeRedemptions({this.customerPoints = 175, this.failure});
+  _FakeRedemptions({this.customerPoints = 2750, this.failure});
 
   int customerPoints;
   final LoyaltyFailure? failure;
@@ -82,26 +82,27 @@ Future<void> _openRewards(WidgetTester tester) async {
 
 void main() {
   group('RedemptionQuote', () {
-    test('every 50 points is 1 EGP; the rest stays', () {
-      final quote = RedemptionQuote.forPoints(175);
-      expect(quote.discountEgp, 3);
-      expect(quote.pointsToDeduct, 150);
-      expect(quote.remainingPoints, 25);
+    test('every 100 points is 1 EGP; needs min 2500', () {
+      final quote = RedemptionQuote.forPoints(2750);
+      expect(quote.discountEgp, 27);
+      expect(quote.pointsToDeduct, 2700);
+      expect(quote.remainingPoints, 50);
       expect(quote.canRedeem, isTrue);
-      expect(quote.barcodeData, 'SAFEER-003');
+      expect(quote.barcodeData, 'SAFEER-027');
     });
 
-    test('under 50 points is not enough', () {
-      for (final points in [0, 1, 49, -5]) {
+    test('under 2500 points is not enough', () {
+      for (final points in [0, 1, 49, 175, 2499, -5]) {
         expect(RedemptionQuote.forPoints(points).canRedeem, isFalse,
             reason: '$points');
       }
-      expect(RedemptionQuote.forPoints(50).barcodeData, 'SAFEER-001');
+      expect(RedemptionQuote.forPoints(2500).barcodeData, 'SAFEER-025');
+      expect(RedemptionQuote.forPoints(2500).canRedeem, isTrue);
     });
 
     test('the barcode pads to three digits and never truncates', () {
-      expect(RedemptionQuote.forPoints(12345).barcodeData, 'SAFEER-246');
-      expect(RedemptionQuote.forPoints(50000).barcodeData, 'SAFEER-1000');
+      expect(RedemptionQuote.forPoints(12345).barcodeData, 'SAFEER-123');
+      expect(RedemptionQuote.forPoints(50000).barcodeData, 'SAFEER-500');
     });
   });
 
@@ -145,7 +146,7 @@ void main() {
       await pumpApp(
         tester,
         authRepository: FakeAuthRepository(user: testUser),
-        loyaltyRepository: FakeLoyaltyRepository(points: 175),
+        loyaltyRepository: FakeLoyaltyRepository(points: 2750),
         overrides: [
           loyaltyRedemptionRepositoryProvider.overrideWithValue(redemptions),
           redemptionPollIntervalProvider
@@ -171,7 +172,7 @@ void main() {
     testWidgets('without the Realtime event, a lower balance closes it too', (
       tester,
     ) async {
-      final loyalty = FakeLoyaltyRepository(points: 175);
+      final loyalty = FakeLoyaltyRepository(points: 2750);
       await pumpApp(
         tester,
         authRepository: FakeAuthRepository(user: testUser),
@@ -192,7 +193,7 @@ void main() {
       expect(find.byType(RedeemPointsDialog), findsOneWidget,
           reason: 'same balance: still waiting');
 
-      loyalty.points = 25;
+      loyalty.points = 50;
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
       expect(find.byType(RedeemPointsDialog), findsNothing);
@@ -215,7 +216,7 @@ void main() {
   group('cashier', () {
     Future<_FakeRedemptions> openScanner(
       WidgetTester tester, {
-      int customerPoints = 175,
+      int customerPoints = 2750,
       List<String>? codes,
       LoyaltyFailure? failure,
     }) async {
@@ -240,7 +241,7 @@ void main() {
       return redemptions;
     }
 
-    testWidgets('scan, show SAFEER-003 for 175 points, confirm', (
+    testWidgets('scan, show SAFEER-027 for 2750 points, confirm', (
       tester,
     ) async {
       final redemptions = await openScanner(tester);
@@ -254,10 +255,10 @@ void main() {
         tester
             .widget<Text>(find.byKey(const Key('cashier-points-to-deduct')))
             .data,
-        '150 نقطة',
+        '2700 نقطة',
       );
       final barcode = tester.widget<BarcodeWidget>(find.byType(BarcodeWidget));
-      expect(String.fromCharCodes(barcode.data), 'SAFEER-003');
+      expect(String.fromCharCodes(barcode.data), 'SAFEER-027');
       expect(barcode.barcode, isA<Barcode>());
       expect(barcode.barcode.name, Barcode.code128().name);
       expect(barcode.backgroundColor, Colors.white);
@@ -270,11 +271,11 @@ void main() {
       await tester.tap(confirm);
       await tester.pumpAndSettle();
 
-      expect(redemptions.redeemed, [(userId: _customerId, discountEgp: 3)]);
+      expect(redemptions.redeemed, [(userId: _customerId, discountEgp: 27)]);
       expect(find.byType(CashierRedemptionScreen), findsNothing);
       expect(find.byType(CashierScanScreen), findsOneWidget,
           reason: 'ready for the next customer');
-      expect(find.textContaining('150'), findsWidgets);
+      expect(find.textContaining('2700'), findsWidgets);
     });
 
     testWidgets('a refused confirmation stays on screen and says why', (
@@ -296,8 +297,8 @@ void main() {
       expect(find.text('الرصيد لا يكفي لخصم 1 جنيه'), findsOneWidget);
     });
 
-    testWidgets('under 50 points says the balance is too low', (tester) async {
-      final redemptions = await openScanner(tester, customerPoints: 49);
+    testWidgets('under 2500 points says the balance is too low', (tester) async {
+      final redemptions = await openScanner(tester, customerPoints: 2499);
 
       await tester.tap(find.byKey(const Key('fake-scan-0')));
       await tester.pumpAndSettle();

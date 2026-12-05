@@ -5,6 +5,7 @@ import '../../domain/admin_permissions.dart';
 import '../providers/system_admin_providers.dart';
 import '../widgets/admin_section_widgets.dart';
 import 'admin_customers_section.dart';
+import 'admin_loyalty_settings_section.dart';
 import 'admin_permissions_section.dart';
 import 'admin_staff_section.dart';
 import 'admin_users_section.dart';
@@ -25,6 +26,7 @@ enum _SystemSection {
   drivers('الطيارين', Icons.motorcycle_rounded, AdminPermission.manageDrivers),
   users('المستخدمين', Icons.badge_rounded, AdminPermission.manageUsers),
   zones('المناطق', Icons.map_rounded, AdminPermission.manageZones),
+  loyalty('نقاط الولاء', Icons.stars_rounded, AdminPermission.manageSystem),
   permissions('الصلاحيات', Icons.admin_panel_settings_rounded, null);
 
   const _SystemSection(this.label, this.icon, this.permission);
@@ -77,6 +79,7 @@ class _AdminSystemViewState extends ConsumerState<AdminSystemView> {
           _SystemSection.drivers => const AdminStaffSection(role: 'driver'),
           _SystemSection.users => const AdminUsersSection(),
           _SystemSection.zones => const AdminZonesSection(),
+          _SystemSection.loyalty => const AdminLoyaltySettingsSection(),
           _SystemSection.permissions => const AdminPermissionsSection(),
         },
       ),

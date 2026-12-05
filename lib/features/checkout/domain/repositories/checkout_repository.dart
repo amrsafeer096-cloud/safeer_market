@@ -27,6 +27,9 @@ abstract class CheckoutRepository {
 
     /// Public URL of an InstaPay transfer screenshot (`orders.receipt_url`).
     String? receiptUrl,
+
+    /// Loyalty points to redeem at checkout (multiples of 100, ≥ 2500).
+    int pointsToRedeem = 0,
   });
 
   /// Best phone to prefill at checkout: `profiles.phone`, else last order.

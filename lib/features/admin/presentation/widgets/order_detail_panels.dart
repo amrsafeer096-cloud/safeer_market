@@ -634,6 +634,17 @@ class OrderInfoCard extends ConsumerWidget {
         l10n.adminAddressNotSet;
     final fee = _toDouble(order['delivery_fee']);
     final total = _toDouble(order['total_amount']);
+    final pointsRedeemed = switch (order['points_redeemed']) {
+      final num n => n.toInt(),
+      final String t => int.tryParse(t) ?? 0,
+      _ => 0,
+    };
+    final pointsDiscount = _toDouble(order['points_discount']);
+    final pointsEarned = switch (order['points_earned']) {
+      final num n => n.toInt(),
+      final String t => int.tryParse(t) ?? 0,
+      _ => 0,
+    };
     final created = DateTime.tryParse('${order['created_at'] ?? ''}')?.toLocal();
     final orderSource = _text(order['order_source']);
     final isPhoneOrder = orderSource == 'phone';
@@ -1046,6 +1057,44 @@ class OrderInfoCard extends ConsumerWidget {
                         key: const Key('order-delivery-fee')),
                   ),
                 ]),
+                if (pointsRedeemed > 0 || pointsDiscount > 0) ...[
+                  Divider(height: 1, thickness: 0.7, color: palette.border),
+                  gridRow([
+                    gridCell(
+                      title: 'نقاط مستبدلة',
+                      child: valueText(
+                        '$pointsRedeemed نقطة',
+                        key: const Key('order-points-redeemed'),
+                        color: const Color(0xFFC2410C),
+                      ),
+                    ),
+                    gridCell(
+                      title: 'خصم النقاط',
+                      showEndBorder: false,
+                      child: valueText(
+                        AppCurrency.of(pointsDiscount),
+                        key: const Key('order-points-discount'),
+                        color: const Color(0xFFC2410C),
+                      ),
+                    ),
+                  ]),
+                ],
+                if (pointsEarned > 0) ...[
+                  Divider(height: 1, thickness: 0.7, color: palette.border),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 8, vertical: 6),
+                    child: Text(
+                      'نقاط مكتسبة: $pointsEarned',
+                      key: const Key('order-points-earned'),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12.5,
+                        color: const Color(0xFF15803D),
+                      ),
+                    ),
+                  ),
+                ],
                 Divider(height: 1, thickness: 0.7, color: palette.border),
                 Padding(
                   padding:
@@ -1203,6 +1252,46 @@ class OrderInfoCard extends ConsumerWidget {
                   ),
                 ],
               ),
+              if (pointsRedeemed > 0 || pointsDiscount > 0) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: miniCell(
+                        icon: Icons.stars_rounded,
+                        iconColor: const Color(0xFFC2410C),
+                        label: 'نقاط مستبدلة',
+                        value: boldText(
+                          '$pointsRedeemed نقطة',
+                          key: const Key('order-points-redeemed'),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: miniCell(
+                        icon: Icons.discount_rounded,
+                        iconColor: const Color(0xFFC2410C),
+                        label: 'خصم النقاط',
+                        value: boldText(
+                          AppCurrency.of(pointsDiscount),
+                          key: const Key('order-points-discount'),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (pointsEarned > 0) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'نقاط مكتسبة: $pointsEarned',
+                  key: const Key('order-points-earned'),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF15803D),
+                  ),
+                ),
+              ],
               const SizedBox(height: 10),
               // Row 1: payment method + status pill
               miniCell(
@@ -1304,6 +1393,36 @@ class OrderInfoCard extends ConsumerWidget {
                     ),
                   ),
                 )),
+                if (pointsRedeemed > 0)
+                  sized(cell(
+                    icon: Icons.stars_rounded,
+                    iconColor: const Color(0xFFC2410C),
+                    label: 'نقاط مستبدلة',
+                    value: boldText(
+                      '$pointsRedeemed نقطة',
+                      key: const Key('order-points-redeemed'),
+                    ),
+                  )),
+                if (pointsDiscount > 0)
+                  sized(cell(
+                    icon: Icons.discount_rounded,
+                    iconColor: const Color(0xFFC2410C),
+                    label: 'خصم النقاط',
+                    value: boldText(
+                      AppCurrency.of(pointsDiscount),
+                      key: const Key('order-points-discount'),
+                    ),
+                  )),
+                if (pointsEarned > 0)
+                  sized(cell(
+                    icon: Icons.emoji_events_rounded,
+                    iconColor: const Color(0xFF15803D),
+                    label: 'نقاط مكتسبة',
+                    value: boldText(
+                      '$pointsEarned',
+                      key: const Key('order-points-earned'),
+                    ),
+                  )),
                 sized(
                   cell(
                     icon: Icons.location_on,

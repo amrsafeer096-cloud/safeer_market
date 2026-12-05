@@ -13,6 +13,8 @@ import '../../../auth/domain/egyptian_phone.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../cart/presentation/providers/cart_providers.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
+import '../../../rewards/domain/loyalty_redemption.dart';
+import '../../../rewards/presentation/providers/rewards_providers.dart';
 import '../../../subscriptions/presentation/providers/subscription_providers.dart';
 import '../../data/repositories/supabase_checkout_repository.dart';
 import '../../domain/checkout_pricing.dart';
@@ -81,13 +83,40 @@ final deliveryQuoteProvider = Provider<DeliveryQuote?>((ref) {
   );
 });
 
-/// Subtotal plus the delivery fee (0 while delivery can't be priced).
+/// Points the customer chose to redeem at checkout (0 = off).
+final checkoutLoyaltyRedeemPointsProvider =
+    StateProvider.autoDispose<int>((ref) => 0);
+
+/// Max redeemable points for the current cart + balance.
+final checkoutMaxLoyaltyRedeemProvider = Provider<int>((ref) {
+  final balance = ref.watch(loyaltyPointsProvider).valueOrNull ?? 0;
+  final items = ref.watch(cartTotalProvider);
+  return LoyaltyRates.maxRedeemablePoints(balance, items);
+});
+
+/// EGP discount from [checkoutLoyaltyRedeemPointsProvider].
+final checkoutLoyaltyDiscountProvider = Provider<double>((ref) {
+  final pts = ref.watch(checkoutLoyaltyRedeemPointsProvider);
+  if (pts <= 0) return 0;
+  return pts / LoyaltyRates.pointsPerEgpRedeem;
+});
+
+/// Points that will be earned when this order completes (preview).
+final checkoutLoyaltyEarnPreviewProvider = Provider<int>((ref) {
+  final items = ref.watch(cartTotalProvider);
+  final discount = ref.watch(checkoutLoyaltyDiscountProvider);
+  return LoyaltyRates.earnPreview(items - discount);
+});
+
+/// Subtotal + delivery − loyalty discount (0 while delivery can't be priced).
 final checkoutTotalProvider = Provider<double>((ref) {
   final fee = switch (ref.watch(deliveryQuoteProvider)) {
     DeliveryAvailable(:final fee) => fee,
     _ => 0.0,
   };
-  return CheckoutPricing.grandTotal(ref.watch(cartTotalProvider), fee);
+  final discount = ref.watch(checkoutLoyaltyDiscountProvider);
+  return CheckoutPricing.grandTotal(ref.watch(cartTotalProvider), fee) -
+      discount;
 });
 
 final checkoutControllerProvider =
@@ -180,6 +209,7 @@ class CheckoutController extends AutoDisposeAsyncNotifier<void> {
       final profile = ref.read(userProfileProvider).valueOrNull;
       final customerName = (profile?.fullName ?? user.fullName)?.trim();
 
+      final redeemPts = ref.read(checkoutLoyaltyRedeemPointsProvider);
       final orderId = await repo.placeOrder(
         userId: user.id,
         items: items,
@@ -194,6 +224,7 @@ class CheckoutController extends AutoDisposeAsyncNotifier<void> {
         paymentStatus: paymentStatus,
         paymentMethodOverride: paymentMethodOverride,
         receiptUrl: uploadedReceiptUrl,
+        pointsToRedeem: redeemPts,
       );
       // Push to admin/taker devices even if the DB webhook is not configured.
       unawaited(

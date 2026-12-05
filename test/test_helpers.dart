@@ -65,6 +65,7 @@ import 'package:safeer_market/features/orders/presentation/providers/orders_prov
 import 'package:safeer_market/features/profile/domain/entities/user_profile.dart';
 import 'package:safeer_market/features/profile/domain/repositories/profile_repository.dart';
 import 'package:safeer_market/features/profile/presentation/providers/profile_providers.dart';
+import 'package:safeer_market/features/rewards/domain/loyalty_redemption.dart';
 import 'package:safeer_market/features/rewards/domain/repositories/loyalty_repository.dart';
 import 'package:safeer_market/features/rewards/presentation/providers/rewards_providers.dart';
 import 'package:safeer_market/features/splash/presentation/screens/splash_screen.dart';
@@ -478,6 +479,16 @@ class FakeLoyaltyRepository implements LoyaltyRepository {
     points += amount;
     return points;
   }
+
+  @override
+  Future<List<LoyaltyTransaction>> fetchTransactions(
+    String userId, {
+    int limit = 40,
+  }) async =>
+      const [];
+
+  @override
+  Future<LoyaltySettings> fetchSettings() async => const LoyaltySettings();
 }
 
 class FakePushNotificationService implements PushNotificationService {

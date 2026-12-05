@@ -1585,7 +1585,7 @@
   "subscriptionContinueShopping": "متابعة التسوق",
   "redeemPoints": "تبديل النقاط",
   "redeemQrTitle": "اعرض الكود على الكاشير",
-  "redeemQrSubtitle": "كل 50 نقطة = 1 جنيه خصم. يُغلق الكود تلقائياً بعد تطبيق الخصم.",
+  "redeemQrSubtitle": "كل 100 نقطة = 1 جنيه خصم (الحد الأدنى 2500 نقطة). يُغلق الكود تلقائياً بعد تطبيق الخصم.",
   "redeemSuccess": "تم تطبيق الخصم بنجاح",
   "scanCustomerCode": "مسح كود العميل",
   "scanCustomerHint": "وجّه الكاميرا إلى كود العميل",

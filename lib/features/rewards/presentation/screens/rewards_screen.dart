@@ -90,6 +90,7 @@ class RewardsScreen extends ConsumerWidget {
                   ),
                 ),
               ),
+            if (signedIn) const _LoyaltyHistorySection(),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
               child: Text(
@@ -153,6 +154,132 @@ class RewardsScreen extends ConsumerWidget {
         ),
       ),
     );
+  }
+}
+
+class _LoyaltyHistorySection extends ConsumerWidget {
+  const _LoyaltyHistorySection();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final async = ref.watch(loyaltyTransactionsProvider);
+    final palette = context.palette;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'سجل النقاط',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 8),
+          async.when(
+            loading: () => const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Center(
+                child: SizedBox.square(
+                  dimension: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            ),
+            error: (_, __) => Text(
+              'تعذر تحميل السجل',
+              style: TextStyle(color: palette.muted),
+            ),
+            data: (rows) {
+              if (rows.isEmpty) {
+                return Text(
+                  'لا توجد حركات بعد — اكمل طلبك لتكسب نقاطاً.',
+                  style: TextStyle(color: palette.muted, fontSize: 13),
+                );
+              }
+              return Column(
+                children: [
+                  for (final tx in rows.take(12))
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.card,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: palette.imageBackdrop),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            tx.isCredit
+                                ? Icons.add_circle_rounded
+                                : Icons.remove_circle_rounded,
+                            color: tx.isCredit
+                                ? const Color(0xFF15803D)
+                                : const Color(0xFFC2410C),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  tx.note?.isNotEmpty == true
+                                      ? tx.note!
+                                      : _typeLabel(tx.type),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13.5,
+                                  ),
+                                ),
+                                Text(
+                                  _fmtDate(tx.createdAt),
+                                  style: TextStyle(
+                                    color: palette.muted,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Text(
+                            '${tx.points > 0 ? '+' : ''}${tx.points}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 15,
+                              color: tx.isCredit
+                                  ? const Color(0xFF15803D)
+                                  : const Color(0xFFC2410C),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _typeLabel(String type) => switch (type) {
+        'earn' => 'كسب من طلب',
+        'redeem' => 'استبدال نقاط',
+        'refund' => 'استرجاع نقاط',
+        'adjust' => 'تعديل / مكافأة',
+        'expire' => 'انتهاء صلاحية',
+        _ => type,
+      };
+
+  static String _fmtDate(DateTime d) {
+    final dd = d.day.toString().padLeft(2, '0');
+    final mm = d.month.toString().padLeft(2, '0');
+    final hh = d.hour.toString().padLeft(2, '0');
+    final mi = d.minute.toString().padLeft(2, '0');
+    return '$dd/$mm/${d.year} $hh:$mi';
   }
 }
 

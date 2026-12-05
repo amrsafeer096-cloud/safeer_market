@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/network/resilient_realtime_stream.dart';
+import '../../domain/loyalty_redemption.dart';
 import '../../domain/repositories/loyalty_repository.dart';
 
 /// `profiles.loyalty_points`, which may be null on older rows: null (or a
@@ -93,6 +94,76 @@ class SupabaseLoyaltyRepository implements LoyaltyRepository {
       throw LoyaltyFailure(
         L10n.current.loyaltyPointsUpdateFailed(error.message),
       );
+    }
+  }
+
+  @override
+  Future<List<LoyaltyTransaction>> fetchTransactions(
+    String userId, {
+    int limit = 40,
+  }) async {
+    try {
+      final rows = await _client
+          .from('loyalty_transactions')
+          .select(
+            'id, type, points, egp_value, note, created_at, expires_at, order_id',
+          )
+          .eq('user_id', userId)
+          .order('created_at', ascending: false)
+          .limit(limit);
+      return [
+        for (final row in List<Map<String, dynamic>>.from(rows as List))
+          LoyaltyTransaction(
+            id: '${row['id']}',
+            type: '${row['type'] ?? ''}',
+            points: pointsFrom(row['points']),
+            egpValue: switch (row['egp_value']) {
+              final num n => n.toDouble(),
+              final String t => double.tryParse(t),
+              _ => null,
+            },
+            note: (row['note'] as String?)?.trim(),
+            createdAt: DateTime.tryParse('${row['created_at']}')?.toLocal() ??
+                DateTime.now(),
+            expiresAt: DateTime.tryParse('${row['expires_at'] ?? ''}')
+                ?.toLocal(),
+            orderId: row['order_id']?.toString(),
+          ),
+      ];
+    } on PostgrestException catch (error) {
+      debugPrint('loyalty_transactions read failed: ${error.message}');
+      return const [];
+    }
+  }
+
+  @override
+  Future<LoyaltySettings> fetchSettings() async {
+    try {
+      final row = await _client
+          .from('loyalty_settings')
+          .select(
+            'points_per_egp_earn, points_per_egp_redeem, min_redeem_points',
+          )
+          .eq('id', 1)
+          .maybeSingle();
+      if (row == null) return const LoyaltySettings();
+      return LoyaltySettings(
+        pointsPerEgpEarn: pointsFrom(
+          row['points_per_egp_earn'],
+          fallback: LoyaltyRates.pointsPerEgpEarn,
+        ),
+        pointsPerEgpRedeem: pointsFrom(
+          row['points_per_egp_redeem'],
+          fallback: LoyaltyRates.pointsPerEgpRedeem,
+        ),
+        minRedeemPoints: pointsFrom(
+          row['min_redeem_points'],
+          fallback: LoyaltyRates.minRedeemPoints,
+        ),
+      );
+    } on PostgrestException catch (error) {
+      debugPrint('loyalty_settings read failed: ${error.message}');
+      return const LoyaltySettings();
     }
   }
 

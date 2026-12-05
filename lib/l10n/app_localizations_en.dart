@@ -2876,7 +2876,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get redeemQrSubtitle =>
-      'Every 50 points = EGP 1 off. This closes by itself once the discount is applied.';
+      'Every 100 points = EGP 1 off (min 2500 points). This closes by itself once the discount is applied.';
 
   @override
   String get redeemSuccess => 'Discount applied successfully';

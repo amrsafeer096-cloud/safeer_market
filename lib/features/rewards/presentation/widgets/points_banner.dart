@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../l10n/app_localizations.dart';
+import '../../domain/repositories/loyalty_repository.dart';
 import '../providers/rewards_providers.dart';
 
-/// Dark-blue «رصيدك الحالي» card. Pulses and counts up when points rise.
+/// Dark-blue «رصيدك الحالي» card with EGP value + progress to min redeem.
 class LoyaltyPointsBanner extends ConsumerStatefulWidget {
   const LoyaltyPointsBanner({
     super.key,
@@ -94,6 +96,8 @@ class _LoyaltyPointsBannerState extends ConsumerState<LoyaltyPointsBanner>
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final async = ref.watch(loyaltyPointsProvider);
+    final settingsAsync = ref.watch(loyaltySettingsProvider);
+    final settings = settingsAsync.valueOrNull ?? const LoyaltySettings();
 
     ref.listen<AsyncValue<int>>(loyaltyPointsProvider, (previous, next) {
       if (widget.points != null) return;
@@ -104,9 +108,7 @@ class _LoyaltyPointsBannerState extends ConsumerState<LoyaltyPointsBanner>
 
     final resolvedPoints = widget.points ?? async.valueOrNull ?? _displayPoints;
     final loading = widget.loading ||
-        (widget.signedIn &&
-            resolvedPoints == null &&
-            async.isLoading);
+        (widget.signedIn && resolvedPoints == null && async.isLoading);
     final error = widget.error ||
         (widget.signedIn && resolvedPoints == null && async.hasError);
     final onRetry = widget.onRetry ??
@@ -125,6 +127,12 @@ class _LoyaltyPointsBannerState extends ConsumerState<LoyaltyPointsBanner>
             weight: 55,
           ),
         ]).animate(_autoPulse);
+
+    final pts = resolvedPoints ?? 0;
+    final egp = pts / settings.pointsPerEgpRedeem;
+    final minPts = settings.minRedeemPoints;
+    final progress = minPts <= 0 ? 0.0 : (pts / minPts).clamp(0.0, 1.0);
+    final remain = (minPts - pts).clamp(0, minPts);
 
     return ScaleTransition(
       scale: pulse,
@@ -182,13 +190,57 @@ class _LoyaltyPointsBannerState extends ConsumerState<LoyaltyPointsBanner>
                     TextButton.styleFrom(foregroundColor: AppColors.onPrimary),
                 child: Text(l10n.loyaltyLoadFailedRetry),
               )
-            else
+            else ...[
               _PointsCounter(
                 from: _fromPoints ?? resolvedPoints,
                 to: _displayPoints ?? resolvedPoints,
                 animate: _fromPoints != null &&
                     (_displayPoints ?? 0) > (_fromPoints ?? 0),
               ),
+              const SizedBox(height: 4),
+              Text(
+                '= ${AppCurrency.of(egp)}',
+                style: TextStyle(
+                  color: AppColors.onPrimary.withValues(alpha: 0.95),
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'كل 1 جنيه مشتريات = 1 نقطة • كل ${settings.pointsPerEgpRedeem} نقطة = 1 جنيه خصم',
+                style: TextStyle(
+                  color: AppColors.onPrimary.withValues(alpha: 0.88),
+                  fontSize: 12.5,
+                  height: 1.35,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 8,
+                  backgroundColor:
+                      AppColors.onPrimary.withValues(alpha: 0.22),
+                  color: progress >= 1
+                      ? const Color(0xFF86EFAC)
+                      : const Color(0xFFFDE68A),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                progress >= 1
+                    ? 'يمكنك استبدال النقاط (الحد الأدنى $minPts نقطة = ${AppCurrency.of(minPts / settings.pointsPerEgpRedeem)})'
+                    : 'متبقي $remain نقطة للوصول إلى الحد الأدنى للاستبدال ($minPts نقطة)',
+                style: TextStyle(
+                  color: AppColors.onPrimary.withValues(alpha: 0.9),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
           ],
         ),
       ),
