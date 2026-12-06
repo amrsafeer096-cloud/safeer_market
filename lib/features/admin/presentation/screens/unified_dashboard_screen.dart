@@ -31,6 +31,7 @@ import '../../domain/entities/admin_order.dart';
 import '../../domain/entities/order_status.dart';
 import '../../domain/order_prep_timer.dart';
 import '../../domain/prep_time.dart';
+import '../widgets/preparer_zoom.dart';
 import '../../domain/staff_session.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
 import '../../../profile/domain/entities/user_role.dart';
@@ -889,6 +890,8 @@ class _UnifiedDashboardScreenState
               ? null
               : Row(mainAxisSize: MainAxisSize.min, children: leading),
           actions: [
+            // «−  100%  +» for the open order page (hidden when none is).
+            if (staffSession.isPreparer) const PreparerZoomBar(),
             if (staffSession.isPreparer)
               const Padding(
                 padding: EdgeInsetsDirectional.only(end: 4),
@@ -1644,8 +1647,11 @@ class _OrderDetailsView extends ConsumerWidget {
       child: _buildActionButtons(context, ref, order),
     );
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+    // [extraBottom] is the room a zoomed-in preparer page needs under its
+    // last row (0 at 100 % and for every other role).
+    Widget page(double extraBottom) => SingleChildScrollView(
+      key: const Key('order-details-scroll'),
+      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + extraBottom),
       child: LayoutBuilder(builder: (context, constraints) {
         final sideBySide = constraints.maxWidth >= 640;
         final infoCard = OrderInfoCard(
@@ -1688,6 +1694,17 @@ class _OrderDetailsView extends ConsumerWidget {
         );
       }),
     );
+
+    // The preparer's whole order page zooms together (image, name, barcode,
+    // unit, quantity): pinch, or the header's − / 100% / + buttons. A new
+    // key per order disposes the zoom and starts the next order at 100 %.
+    if (ref.watch(staffSessionProvider)?.isPreparer == true) {
+      return PreparerZoomable(
+        key: ValueKey('preparer-zoom-$orderId'),
+        builder: (context, extraBottom) => page(extraBottom),
+      );
+    }
+    return page(0);
   }
 
   /// The workflow: start prep → finish prep → assign a driver and start
