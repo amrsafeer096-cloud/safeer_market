@@ -32,11 +32,12 @@ class _HostState extends State<_Host> {
       ),
       body: PreparerZoomable(
         key: ValueKey('zoom-$order'),
-        builder: (context, extraBottom) {
+        builder: (context, extraBottom, physics) {
           extraBottomSeen = extraBottom;
           return ListView(
             key: const Key('page'),
             controller: scroll,
+            physics: physics,
             padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + extraBottom),
             children: [
               for (var i = 0; i < 40; i++)
@@ -75,7 +76,7 @@ void main() {
     expect(_label(tester), '100%');
     final viewer = _viewer(tester);
     expect(viewer.minScale, 1.0);
-    expect(viewer.maxScale, 3.0);
+    expect(viewer.maxScale, 5.0);
     expect(viewer.scaleEnabled, isTrue);
     expect(viewer.panEnabled, isFalse);
 
@@ -86,7 +87,8 @@ void main() {
     expect(_label(tester), '100%');
   });
 
-  testWidgets('+ and − step by 25 % up to 250 %; the badge resets',
+  testWidgets(
+      '+ and − step by 25 % 25 % to 200 %, 50 % to 500 %; the badge resets',
       (tester) async {
     await _pump(tester);
 
@@ -103,11 +105,11 @@ void main() {
     await tap('prep-zoom-out');
     expect(_label(tester), '125%');
 
-    for (var i = 0; i < 8; i++) {
+    for (var i = 0; i < 12; i++) {
       await tap('prep-zoom-in');
     }
-    expect(_label(tester), '250%');
-    // The + button stops at 250 %.
+    expect(_label(tester), '500%');
+    // The + button stops at 500 %.
     expect(
       tester
           .widget<IconButton>(find.descendant(
@@ -203,5 +205,45 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('preparer-zoom-bar')), findsNothing);
+  });
+
+  testWidgets(
+      'a second finger freezes list scrolling at once; lifting it '
+      'restores scrolling', (tester) async {
+    final host = await _pump(tester);
+    ScrollPhysics? physics() =>
+        tester.widget<ListView>(find.byKey(const Key('page'))).physics;
+
+    expect(physics(), isNot(isA<NeverScrollableScrollPhysics>()));
+
+    final center = tester.getCenter(find.byKey(const Key('page')));
+    final a = await tester.startGesture(center);
+    await tester.pump();
+    expect(physics(), isNot(isA<NeverScrollableScrollPhysics>()));
+
+    final b = await tester.startGesture(center + const Offset(80, 0));
+    await tester.pump();
+    expect(physics(), isA<NeverScrollableScrollPhysics>());
+
+    await b.up();
+    await tester.pump();
+    expect(physics(), isNot(isA<NeverScrollableScrollPhysics>()));
+    await a.up();
+    await tester.pump();
+
+    // A real two-finger pinch zooms on the first try, without the list
+    // having scrolled.
+    final g1 = await tester.startGesture(center - const Offset(20, 0));
+    final g2 = await tester.startGesture(center + const Offset(20, 0));
+    await tester.pump();
+    await g1.moveBy(const Offset(-60, 0));
+    await g2.moveBy(const Offset(60, 0));
+    await tester.pump();
+    await g1.up();
+    await g2.up();
+    await tester.pumpAndSettle();
+    expect(_label(tester), isNot('100%'));
+    expect(host.scroll.offset, 0);
+    expect(physics(), isNot(isA<NeverScrollableScrollPhysics>()));
   });
 }

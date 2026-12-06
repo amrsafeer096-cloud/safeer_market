@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
+import '../../../admin/presentation/widgets/draggable_product_image.dart';
 import '../../domain/entities/product.dart';
 import 'product_image_actions.dart';
 import 'watermarked_product_image.dart';
@@ -56,18 +58,29 @@ class _ProductImageLightbox extends StatelessWidget {
       height: size.height * 0.62,
       child: ColoredBox(
         color: Colors.white,
-        child: InteractiveViewer(
-          minScale: 1.0,
-          maxScale: 4.0,
-          child: Center(
-            child: WatermarkedProductImage(
-              imageUrl: imageUrl,
-              fit: BoxFit.contain,
-              iconSize: 72,
-              placeholderBackground: false,
-            ),
-          ),
-        ),
+        // Web: a real draggable `<img>` that carries the baked-in Safeer
+        // mark, so dragging it into WhatsApp Web keeps the watermark (an
+        // HTML picture can't live inside a pinch-zoom viewer).
+        child: kIsWeb
+            ? DraggableProductImage(
+                imageUrl: imageUrl,
+                fit: BoxFit.contain,
+                iconSize: 72,
+                padding: EdgeInsets.zero,
+                bakeEagerly: true,
+              )
+            : InteractiveViewer(
+                minScale: 1.0,
+                maxScale: 4.0,
+                child: Center(
+                  child: WatermarkedProductImage(
+                    imageUrl: imageUrl,
+                    fit: BoxFit.contain,
+                    iconSize: 72,
+                    placeholderBackground: false,
+                  ),
+                ),
+              ),
       ),
     );
 

@@ -1,47 +1,25 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 
-/// A pure-white frame around a product photo with the Safeer Market mark
-/// floating in the top-right corner, in the extra band above the photo.
+/// A product photo shown full-size on pure white, with the faded Safeer
+/// Market mark laid over its top-right corner.
 ///
-/// [child] is the photo; it is inset on the sides and bottom by
-/// [sideFraction] of the width and at the top by the mark's height, so the
-/// logo never covers the product. Boxes narrower than
-/// [SafeerWatermark.minWidth] (thumbnails) get [child] unchanged.
+/// [child] fills the whole box (no inset, so the product is never shrunk);
+/// the mark floats on top of it and never takes taps. Boxes narrower than
+/// [SafeerWatermark.minWidth] (thumbnails) get [child] unchanged. Set
+/// [showMark] to false when the picture already has the mark baked in.
 class SafeerWatermarkFrame extends StatelessWidget {
   const SafeerWatermarkFrame({
     super.key,
     required this.child,
     this.alignment = Alignment.topRight,
-    this.sideFraction = defaultSideFraction,
     this.inset = SafeerWatermark.frameInset,
+    this.showMark = true,
   });
-
-  /// White margin on the sides and the bottom, as a share of the width.
-  static const defaultSideFraction = 0.05;
 
   final Widget child;
   final Alignment alignment;
-  final double sideFraction;
   final double inset;
-
-  /// Space around the photo for a box [width] wide: the usual margin, plus
-  /// a top band tall enough for the mark and its gap.
-  static EdgeInsets insetsFor(
-    double width, {
-    double sideFraction = defaultSideFraction,
-    double inset = SafeerWatermark.frameInset,
-  }) {
-    final markHeight =
-        SafeerWatermark.markWidthFor(width, SafeerWatermark.defaultWidthFactor) /
-            SafeerWatermark.aspectRatio;
-    final side = width * sideFraction;
-    return EdgeInsets.fromLTRB(
-      side,
-      markHeight + inset + width * 0.02,
-      side,
-      side,
-    );
-  }
+  final bool showMark;
 
   @override
   Widget build(BuildContext context) {
@@ -53,22 +31,14 @@ class SafeerWatermarkFrame extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             const ColoredBox(color: Color(0xFFFFFFFF)),
-            Padding(
-              padding: insetsFor(
-                width,
-                sideFraction: sideFraction,
-                inset: inset,
-              ),
-              child: child,
-            ),
-            SafeerWatermark(alignment: alignment, inset: inset),
+            child,
+            if (showMark) SafeerWatermark(alignment: alignment, inset: inset),
           ],
         );
       },
     );
   }
 }
-
 /// Faint Safeer Market oval logo laid over a product photo.
 ///
 /// Put it in a [Stack] that is as big as the photo (e.g. inside

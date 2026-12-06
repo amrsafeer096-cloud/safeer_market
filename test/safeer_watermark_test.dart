@@ -49,8 +49,9 @@ void main() {
     expect(find.byType(Image), findsNothing);
   });
 
-  testWidgets('the white frame leaves a band above the photo for the mark',
-      (tester) async {
+  testWidgets(
+      'the frame keeps the photo full-size with the mark over its '
+      'top-right corner', (tester) async {
     tester.view.physicalSize = const Size(400, 400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -79,16 +80,35 @@ void main() {
         ))
         .any((box) => box.color == const Color(0xFFFFFFFF));
     expect(white, isTrue);
-    // The mark is ~28 % of the width, in the top-right corner...
+    // No extra padding: the photo fills the whole box.
+    expect(photo, frame);
+    // The mark is ~28 % of the width, faded, in the top-right corner, over
+    // the photo.
     expect(mark.width, closeTo(200 * 0.28, 0.01));
     expect(frame.right - mark.right, closeTo(SafeerWatermark.frameInset, 0.01));
-    // ...entirely above the photo, which has white margins on every side.
-    expect(mark.bottom, lessThanOrEqualTo(photo.top));
-    expect(photo.left - frame.left, closeTo(200 * 0.05, 0.01));
-    expect(frame.right - photo.right, closeTo(200 * 0.05, 0.01));
-    expect(frame.bottom - photo.bottom, closeTo(200 * 0.05, 0.01));
+    expect(mark.top - frame.top, closeTo(SafeerWatermark.frameInset, 0.01));
+    expect(tester.widget<Opacity>(find.byType(Opacity)).opacity,
+        inInclusiveRange(0.25, 0.32));
   });
 
+  testWidgets('showMark: false leaves only the photo (baked-in mark)',
+      (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 200,
+          height: 200,
+          child: SafeerWatermarkFrame(
+            showMark: false,
+            child: ColoredBox(key: Key('photo'), color: Colors.red),
+          ),
+        ),
+      ),
+    ));
+    expect(find.byType(Image), findsNothing);
+    expect(
+        tester.getSize(find.byKey(const Key('photo'))), const Size(200, 200));
+  });
   testWidgets('the frame is skipped on thumbnails under 56 px', (tester) async {
     await tester.pumpWidget(const MaterialApp(
       home: Scaffold(
@@ -107,8 +127,9 @@ void main() {
     expect(find.byType(Image), findsNothing);
   });
 
-  testWidgets('baked image: square, white margins, mark top-right over '
-      'a centred product', (tester) async {
+  testWidgets(
+      'baked image: full size on white, mark top-right over the '
+      'product', (tester) async {
     await tester.runAsync(() async {
       // A 600×400 solid red "product photo".
       final recorder = ui.PictureRecorder();
@@ -128,15 +149,15 @@ void main() {
 
       final codec = await ui.instantiateImageCodec(baked!);
       final image = (await codec.getNextFrame()).image;
-      expect(image.width, image.height);
-      expect(image.width, greaterThanOrEqualTo(bakedMinSide.round()));
-      final side = image.width;
+      // Same size and aspect as the photo: no margin added.
+      expect(image.width, 600);
+      expect(image.height, 400);
 
       final raw = (await image.toByteData())!;
       ui.Color at(double fx, double fy) {
-        final x = (fx * side).round().clamp(0, side - 1);
-        final y = (fy * side).round().clamp(0, side - 1);
-        final o = (y * side + x) * 4;
+        final x = (fx * image.width).round().clamp(0, image.width - 1);
+        final y = (fy * image.height).round().clamp(0, image.height - 1);
+        final o = (y * image.width + x) * 4;
         return ui.Color.fromARGB(
           raw.getUint8(o + 3),
           raw.getUint8(o),
@@ -145,25 +166,40 @@ void main() {
         );
       }
 
-      const white = ui.Color(0xFFFFFFFF);
-      // Margins (≥ 13 %) are pure white on every side.
-      expect(at(0.05, 0.5), white);
-      expect(at(0.95, 0.9), white);
-      expect(at(0.5, 0.95), white);
-      expect(at(0.05, 0.05), white);
-      // The product is centred in the area under the top band.
-      expect(at(0.5, 0.6).red, 255);
-      expect(at(0.5, 0.6).green, lessThan(40));
-      // The logo sits in the top-right corner, faded but visible.
+      // The product fills the picture right up to the edges.
+      expect(at(0.02, 0.5).red, 255);
+      expect(at(0.02, 0.5).green, lessThan(40));
+      expect(at(0.5, 0.98).green, lessThan(40));
+      expect(at(0.1, 0.1).green, lessThan(40));
+      expect(at(0.5, 0.5).green, lessThan(40));
+      // The logo, faded, over the top-right corner of the photo: some pixels
+      // there are no longer pure red.
       var markPixels = 0;
-      for (var fx = 0.72; fx < 0.97; fx += 0.01) {
+      for (var fx = 0.7; fx < 0.97; fx += 0.01) {
         for (var fy = 0.03; fy < 0.2; fy += 0.01) {
-          if (at(fx, fy) != white) markPixels++;
+          final c = at(fx, fy);
+          if (c.green > 40 || c.red < 250) markPixels++;
         }
       }
       expect(markPixels, greaterThan(20));
-      // ...and not in the top-left.
-      expect(at(0.1, 0.1), white);
+    });
+  });
+
+  testWidgets('baked image: long side is capped, aspect kept', (tester) async {
+    await tester.runAsync(() async {
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawRect(
+        const ui.Rect.fromLTWH(0, 0, 800, 400),
+        ui.Paint()..color = const ui.Color(0xFF00AA00),
+      );
+      final source = await recorder.endRecording().toImage(800, 400);
+      final png = (await source.toByteData(format: ui.ImageByteFormat.png))!
+          .buffer
+          .asUint8List();
+      final baked = await bakeSafeerWatermark(png, maxSide: 400);
+      final image =
+          (await (await ui.instantiateImageCodec(baked!)).getNextFrame()).image;
+      expect((image.width, image.height), (400, 200));
     });
   });
 }

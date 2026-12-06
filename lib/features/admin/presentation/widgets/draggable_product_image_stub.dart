@@ -11,7 +11,11 @@ class DraggableProductImage extends StatelessWidget {
     this.iconSize = 56,
     this.padding = const EdgeInsets.all(8),
     this.onTap,
+    this.bakeEagerly = false,
   });
+
+  /// Web only (bakes the watermark into the draggable `<img>` up front).
+  final bool bakeEagerly;
 
   final String? imageUrl;
   final BoxFit fit;

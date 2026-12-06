@@ -181,6 +181,7 @@ class _ProductImageViewerState extends State<ProductImageViewer> {
                             iconSize: 96,
                             fit: BoxFit.contain,
                             padding: EdgeInsets.zero,
+                            bakeEagerly: true,
                           ),
                   ),
                 ),

@@ -682,7 +682,10 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
                         imageUrl: _imageUrl,
                         iconSize: 56,
                         fit: BoxFit.contain,
-                        padding: const EdgeInsets.all(8),
+                        // Full-size photo; the mark is baked into the
+                        // draggable <img> so a drag into WhatsApp keeps it.
+                        padding: EdgeInsets.zero,
+                        bakeEagerly: true,
                       ),
                       if (!_busy)
                         PositionedDirectional(

@@ -164,7 +164,16 @@ class StaffProductSearchTile extends StatelessWidget {
     this.inCart = false,
     this.showZeroStockInRed = false,
     this.keyPrefix = 'staff-product',
+    this.readOnly = false,
+    this.imageSize = 62,
   });
+
+  /// Inquiry mode: no + / - / count, just the product's facts (the image
+  /// still opens, drags and copies).
+  final bool readOnly;
+
+  /// Side of the square product image.
+  final double imageSize;
 
   final Product product;
   final String quantityLabel;
@@ -193,7 +202,7 @@ class StaffProductSearchTile extends StatelessWidget {
         : staffStockColor(stockQty, palette);
 
     final image = SizedBox.square(
-      dimension: 62,
+      dimension: imageSize,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(10),
         child: ColoredBox(
@@ -202,7 +211,7 @@ class StaffProductSearchTile extends StatelessWidget {
             imageUrl: product.hasValidImageUrl ? product.imageUrl : null,
             iconSize: 26,
             fit: BoxFit.contain,
-            padding: const EdgeInsets.all(4),
+            padding: EdgeInsets.zero,
             onTap: onOpen,
           ),
         ),
@@ -332,7 +341,7 @@ class StaffProductSearchTile extends StatelessWidget {
                     ),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
-                      children: [stock, controls],
+                      children: [stock, if (!readOnly) controls],
                     ),
                   ],
                 );
@@ -344,7 +353,7 @@ class StaffProductSearchTile extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(child: info),
                   stock,
-                  controls,
+                  if (!readOnly) controls,
                 ],
               );
             },

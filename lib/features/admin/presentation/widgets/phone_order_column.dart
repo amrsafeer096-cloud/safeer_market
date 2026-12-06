@@ -32,6 +32,7 @@ import 'phone_order_customer_history_panel.dart';
 import 'phone_order_readonly_view.dart';
 import 'phone_order_staged_review.dart';
 import 'phone_order_today_panel.dart';
+import 'product_inquiry_view.dart';
 import 'product_details_dialog.dart';
 import 'external_order_dialog.dart';
 import 'same_day_order_dialog.dart';
@@ -77,6 +78,16 @@ class PhoneOrderColumn extends ConsumerWidget {
       phoneOrderControllerProvider.select(
         (state) => !state.isBlank && !state.submitting,
       ),
+    );
+    final inquiry = ref.watch(phoneOrderInquiryProvider);
+    // Picking / opening a customer leaves the inquiry for the order flow.
+    ref.listen(
+      phoneOrderControllerProvider.select((state) => state.customer?.key),
+      (previous, next) {
+        if (next != null && previous != next) {
+          ref.read(phoneOrderInquiryProvider.notifier).state = false;
+        }
+      },
     );
     final showOpenOrders = ref.watch(
       phoneOrderControllerProvider
@@ -130,21 +141,14 @@ class PhoneOrderColumn extends ConsumerWidget {
 
     Widget header() {
       final chrome = customerChrome();
-      return Container(
-        constraints: const BoxConstraints(minHeight: 56),
-        padding: const EdgeInsetsDirectional.fromSTEB(12, 6, 8, 6),
-        alignment: AlignmentDirectional.centerStart,
+      // The action buttons scroll sideways when the bar is narrow instead of
+      // overflowing.
+      final actions = SingleChildScrollView(
+        key: const Key('phone-order-header-actions'),
+        scrollDirection: Axis.horizontal,
         child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.headset_mic_rounded, color: palette.accent, size: 22),
-            const SizedBox(width: 6),
-            Text(
-              l10n.adminMenuReceiveOrders,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
-            ),
-            const SizedBox(width: 8),
             // Parks this order (caller, cart, fee, payment, receipt) and
             // opens a blank one.
             OutlinedButton.icon(
@@ -155,8 +159,7 @@ class PhoneOrderColumn extends ConsumerWidget {
               style: OutlinedButton.styleFrom(
                 visualDensity: VisualDensity.compact,
                 foregroundColor: palette.accent,
-                side:
-                    BorderSide(color: palette.accent.withValues(alpha: 0.5)),
+                side: BorderSide(color: palette.accent.withValues(alpha: 0.5)),
                 padding: const EdgeInsets.symmetric(horizontal: 10),
               ),
               icon: const Icon(Icons.add_rounded, size: 18),
@@ -202,17 +205,90 @@ class PhoneOrderColumn extends ConsumerWidget {
                 ),
               ),
             ],
-            if (chrome != null) ...[
-              const SizedBox(width: 10),
-              Expanded(child: chrome),
-            ] else
-              const Spacer(),
+            const SizedBox(width: 6),
+            // Product lookup without a customer: toggles the read-only
+            // product search in place of the customer search.
+            FilledButton.icon(
+              key: const Key('phone-order-inquiry-toggle'),
+              onPressed: () =>
+                  ref.read(phoneOrderInquiryProvider.notifier).state = !inquiry,
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                backgroundColor: inquiry
+                    ? palette.accent
+                    : palette.accent.withValues(alpha: 0.12),
+                foregroundColor: inquiry ? Colors.white : palette.accent,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+              icon: Icon(
+                inquiry ? Icons.manage_search_rounded : Icons.search_rounded,
+                size: 18,
+              ),
+              label: const Text(
+                'استعلام عن منتج',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
           ],
         ),
+      );
+      final titleBits = <Widget>[
+        Icon(Icons.headset_mic_rounded, color: palette.accent, size: 22),
+        const SizedBox(width: 6),
+        Text(
+          l10n.adminMenuReceiveOrders,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
+        ),
+        const SizedBox(width: 8),
+      ];
+      return Container(
+        constraints: const BoxConstraints(minHeight: 56),
+        padding: const EdgeInsetsDirectional.fromSTEB(12, 6, 8, 6),
+        alignment: AlignmentDirectional.centerStart,
+        child: LayoutBuilder(builder: (context, constraints) {
+          // Narrow: the customer card gets its own line under the buttons.
+          if (constraints.maxWidth < 900) {
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(children: [...titleBits, Flexible(child: actions)]),
+                if (chrome != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: chrome,
+                  ),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              ...titleBits,
+              ConstrainedBox(
+                constraints:
+                    BoxConstraints(maxWidth: constraints.maxWidth * 0.6),
+                child: actions,
+              ),
+              if (chrome != null) ...[
+                const SizedBox(width: 10),
+                Expanded(child: chrome),
+              ] else
+                const Spacer(),
+            ],
+          );
+        }),
       );
     }
 
     Widget orderWorkspace() {
+      if (inquiry) {
+        return ProductInquiryView(
+          onExit: () =>
+              ref.read(phoneOrderInquiryProvider.notifier).state = false,
+        );
+      }
       if (isReadOnly) {
         return const PhoneOrderReadOnlyView();
       }
@@ -399,8 +475,8 @@ class _ResizableSplitBodyState extends ConsumerState<_ResizableSplitBody> {
   void _onTodayDrag(double dx) {
     // Handle is the left edge of the right (today) panel: drag right → shrink.
     setState(() {
-      _todayWidth = (_todayWidth - dx)
-          .clamp(_SplitWidthPrefs.min, _SplitWidthPrefs.max);
+      _todayWidth =
+          (_todayWidth - dx).clamp(_SplitWidthPrefs.min, _SplitWidthPrefs.max);
     });
   }
 
@@ -584,8 +660,8 @@ class _OpenOrderCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(999),
                       child: Padding(
                         padding: const EdgeInsets.all(2),
-                        child: Icon(Icons.close,
-                            size: 14, color: palette.muted),
+                        child:
+                            Icon(Icons.close, size: 14, color: palette.muted),
                       ),
                     ),
                 ],
@@ -616,8 +692,8 @@ class _OpenOrderCard extends StatelessWidget {
               ),
               Text(
                 AppCurrency.of(order.total),
-                style: const TextStyle(
-                    fontSize: 12, fontWeight: FontWeight.w800),
+                style:
+                    const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
               ),
             ],
           ),
@@ -1392,13 +1468,12 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
     _setPopupOpen(code.isNotEmpty);
     if (code.isEmpty) return;
     try {
-      final products = await ref.read(
-          phoneOrderProductsProvider((
-            text: code,
-            category: null,
-            filter: _stockScope,
-            offersOnly: _offersOnly,
-          )).future);
+      final products = await ref.read(phoneOrderProductsProvider((
+        text: code,
+        category: null,
+        filter: _stockScope,
+        offersOnly: _offersOnly,
+      )).future);
       final match =
           products.where((product) => product.barcode?.trim() == code);
       if (match.length == 1 && mounted) {
@@ -1736,8 +1811,8 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                           selected:
                               _stockScope == ProductSearchFilterMode.inStock,
                           onTap: () {
-                            setState(() => _stockScope =
-                                ProductSearchFilterMode.inStock);
+                            setState(() =>
+                                _stockScope = ProductSearchFilterMode.inStock);
                             _restoreSearchFocus();
                           },
                         ),
@@ -1747,16 +1822,16 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                           selected:
                               _stockScope == ProductSearchFilterMode.allItems,
                           onTap: () {
-                            setState(() => _stockScope =
-                                ProductSearchFilterMode.allItems);
+                            setState(() =>
+                                _stockScope = ProductSearchFilterMode.allItems);
                             _restoreSearchFocus();
                           },
                         ),
                         filterChip(
                           key: const Key('phone-order-filter-out-of-stock'),
                           label: 'الغير متوفر',
-                          selected: _stockScope ==
-                              ProductSearchFilterMode.outOfStock,
+                          selected:
+                              _stockScope == ProductSearchFilterMode.outOfStock,
                           selectedColor: Colors.red.shade600,
                           onTap: () {
                             setState(() => _stockScope =
@@ -1783,10 +1858,8 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                         filterChip(
                           key: const Key('phone-order-unit-filter-piece'),
                           label: 'قطعة',
-                          selected:
-                              _unitPacks.contains(_UnitPackFilter.piece),
-                          onTap: () =>
-                              toggleUnitPack(_UnitPackFilter.piece),
+                          selected: _unitPacks.contains(_UnitPackFilter.piece),
+                          onTap: () => toggleUnitPack(_UnitPackFilter.piece),
                         ),
                         filterChip(
                           key: const Key('phone-order-unit-filter-box'),
@@ -1797,10 +1870,8 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                         filterChip(
                           key: const Key('phone-order-unit-filter-weight'),
                           label: 'وزن',
-                          selected:
-                              _unitPacks.contains(_UnitPackFilter.weight),
-                          onTap: () =>
-                              toggleUnitPack(_UnitPackFilter.weight),
+                          selected: _unitPacks.contains(_UnitPackFilter.weight),
+                          onTap: () => toggleUnitPack(_UnitPackFilter.weight),
                         ),
                       ],
                     ),
@@ -1868,8 +1939,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                         ),
                         Expanded(
                           child: historyAsync.isLoading
-                              ? const Center(
-                                  child: CircularProgressIndicator())
+                              ? const Center(child: CircularProgressIndicator())
                               : prev.isEmpty
                                   ? Center(
                                       child: Text(
@@ -1911,8 +1981,8 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                               loading: () => const Center(
                                   child: CircularProgressIndicator()),
                               error: (error, _) => Center(
-                                child: Text('$error',
-                                    textAlign: TextAlign.center),
+                                child:
+                                    Text('$error', textAlign: TextAlign.center),
                               ),
                               data: (products) {
                                 final filtered = [
@@ -1922,8 +1992,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                                 if (filtered.isEmpty) {
                                   return Center(
                                     child: Text(l10n.phoneOrderNoProducts,
-                                        style: TextStyle(
-                                            color: palette.muted)),
+                                        style: TextStyle(color: palette.muted)),
                                   );
                                 }
                                 return ListView.separated(
@@ -2045,8 +2114,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
           onPlaced: widget.onPlaced,
           selectedIndex: _cartSelectedIndex,
           keyboardNavEnabled: !_popupOpen,
-          onSelectedIndexChanged: (i) =>
-              setState(() => _cartSelectedIndex = i),
+          onSelectedIndexChanged: (i) => setState(() => _cartSelectedIndex = i),
         ),
       ],
     );
@@ -2070,8 +2138,7 @@ class _EmptyCustomerSlot extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Icon(Icons.person_add_alt_1_rounded,
-              color: palette.muted, size: 20),
+          Icon(Icons.person_add_alt_1_rounded, color: palette.muted, size: 20),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -2163,10 +2230,11 @@ class _LockedCustomerState extends ConsumerState<_LockedCustomer> {
         final primary =
             details.addresses.where((a) => a.isPrimary).firstOrNull ??
                 details.addresses.first;
-        final sameAddress = (customer.address ?? '').trim() ==
-                primary.address.trim() ||
-            customer.selectedAddressId == primary.id;
-        if (!sameAddress || customer.fujitsuAddressId != primary.fujitsuAddressId) {
+        final sameAddress =
+            (customer.address ?? '').trim() == primary.address.trim() ||
+                customer.selectedAddressId == primary.id;
+        if (!sameAddress ||
+            customer.fujitsuAddressId != primary.fujitsuAddressId) {
           await _switchAddress(primary);
         }
       }
@@ -2220,8 +2288,7 @@ class _LockedCustomerState extends ConsumerState<_LockedCustomer> {
       }
       final byFujitsu = customer.fujitsuAddressId;
       if (byFujitsu != null) {
-        final i =
-            _addresses.indexWhere((a) => a.fujitsuAddressId == byFujitsu);
+        final i = _addresses.indexWhere((a) => a.fujitsuAddressId == byFujitsu);
         if (i >= 0) return i;
       }
       final primary = _addresses.indexWhere((a) => a.isPrimary);
@@ -2235,7 +2302,9 @@ class _LockedCustomerState extends ConsumerState<_LockedCustomer> {
         onTap: widget.onEdit,
         borderRadius: BorderRadius.circular(10),
         child: Container(
-          margin: compact ? EdgeInsets.zero : const EdgeInsets.fromLTRB(10, 8, 10, 4),
+          margin: compact
+              ? EdgeInsets.zero
+              : const EdgeInsets.fromLTRB(10, 8, 10, 4),
           padding: EdgeInsetsDirectional.fromSTEB(
               compact ? 8 : 10, compact ? 4 : 6, 2, compact ? 4 : 6),
           decoration: BoxDecoration(
@@ -2311,8 +2380,8 @@ class _LockedCustomerState extends ConsumerState<_LockedCustomer> {
                           onTap: () {},
                           child: _AddressSwitcher(
                             addresses: _addresses,
-                            selectedIndex: selectedIndex.clamp(
-                                0, _addresses.length - 1),
+                            selectedIndex:
+                                selectedIndex.clamp(0, _addresses.length - 1),
                             loading: _loadingAddresses,
                             onSelected: _switchAddress,
                           ),
@@ -2426,8 +2495,7 @@ class _AddressSwitcher extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final current = addresses[selectedIndex.clamp(0, addresses.length - 1)];
-    final label =
-        'العنوان (${selectedIndex + 1} من ${addresses.length}) ▾';
+    final label = 'العنوان (${selectedIndex + 1} من ${addresses.length}) ▾';
     return SizedBox(
       width: double.infinity,
       child: PopupMenuButton<int>(
@@ -2632,8 +2700,7 @@ class _CartPanelState extends ConsumerState<_CartPanel> {
             _CartLine(
               index: i + 1,
               line: state.lines[i],
-              selected:
-                  widget.keyboardNavEnabled && i == widget.selectedIndex,
+              selected: widget.keyboardNavEnabled && i == widget.selectedIndex,
               onAdd: () => onAdd(state.lines[i].product),
               onRemove: () => onRemove(state.lines[i].product),
               onDelete: () => onDelete(state.lines[i]),
@@ -2853,9 +2920,8 @@ class _CartPanelState extends ConsumerState<_CartPanel> {
             widget.open
                 ? Icons.keyboard_arrow_down_rounded
                 : Icons.keyboard_arrow_up_rounded,
-            semanticLabel: widget.open
-                ? l10n.phoneOrderHideCart
-                : l10n.phoneOrderShowCart,
+            semanticLabel:
+                widget.open ? l10n.phoneOrderHideCart : l10n.phoneOrderShowCart,
           ),
       ]),
     );
@@ -2952,9 +3018,7 @@ class _CartLine extends StatelessWidget {
     final weightLabel = line.weightInGrams == null
         ? null
         : WeightOptions.compactLabel(line.weightInGrams!);
-    final qtyBadge = weightLabel != null
-        ? weightLabel
-        : '${line.quantity} ×';
+    final qtyBadge = weightLabel != null ? weightLabel : '${line.quantity} ×';
     final qtyBetween = weightLabel == null ? '${line.quantity}' : '×1';
     final imageUrl =
         line.product.hasValidImageUrl ? line.product.imageUrl : null;

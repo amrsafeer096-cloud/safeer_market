@@ -33,7 +33,18 @@ class _PhoneOrderCustomerHistoryPanelState
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 2, vsync: this);
+    // «أصناف العميل» is the first tab and the one a freshly opened customer
+    // lands on; «الطلبات السابقة» sits right next to it.
+    _tabs = TabController(length: 2, initialIndex: 0, vsync: this);
+  }
+
+  @override
+  void didUpdateWidget(covariant PhoneOrderCustomerHistoryPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Opening another customer starts on «أصناف العميل» again.
+    if (oldWidget.customer.key != widget.customer.key && _tabs.index != 0) {
+      _tabs.index = 0;
+    }
   }
 
   @override
@@ -63,8 +74,8 @@ class _PhoneOrderCustomerHistoryPanelState
             ),
             indicatorSize: TabBarIndicatorSize.label,
             tabs: const [
-              Tab(text: 'الطلبات السابقة'),
               Tab(text: 'أصناف العميل'),
+              Tab(text: 'الطلبات السابقة'),
             ],
           ),
           const Divider(height: 1),
@@ -72,11 +83,11 @@ class _PhoneOrderCustomerHistoryPanelState
             child: TabBarView(
               controller: _tabs,
               children: [
-                _PastOrdersTab(customerKey: widget.customer.key),
                 _FrequentItemsTab(
                   customerKey: widget.customer.key,
                   onAddProduct: widget.onAddProduct,
                 ),
+                _PastOrdersTab(customerKey: widget.customer.key),
               ],
             ),
           ),

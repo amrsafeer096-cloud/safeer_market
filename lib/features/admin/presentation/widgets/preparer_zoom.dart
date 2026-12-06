@@ -30,11 +30,14 @@ class PreparerZoomController extends ChangeNotifier {
 
   static const minScale = 1.0;
 
-  /// Pinch limit.
-  static const maxScale = 3.0;
+  /// Pinch limit (500 %).
+  static const maxScale = 5.0;
 
-  /// Largest zoom the `+` button steps to.
-  static const maxButtonScale = 2.5;
+  /// Largest zoom the `+` button steps to (also 500 %).
+  static const maxButtonScale = 5.0;
+
+  /// Below this the buttons step by 25 %, above it by 50 %.
+  static const fineStepLimit = 2.0;
   static const step = 0.25;
 
   /// Panning is only worth enabling past this (keeps 100 % scroll-only).
@@ -60,9 +63,19 @@ class PreparerZoomController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  void zoomIn() => _zoomTo(((scale * 4).floor() + 1) / 4);
+  void zoomIn() {
+    final s = scale;
+    _zoomTo(s < fineStepLimit - 0.001
+        ? math.min(fineStepLimit, ((s * 4 + 1e-4).floor() + 1) / 4)
+        : ((s * 2 + 1e-4).floor() + 1) / 2);
+  }
 
-  void zoomOut() => _zoomTo(((scale * 4).ceil() - 1) / 4);
+  void zoomOut() {
+    final s = scale;
+    _zoomTo(s > fineStepLimit + 0.001
+        ? math.max(fineStepLimit, ((s * 2 - 1e-4).ceil() - 1) / 2)
+        : ((s * 4 - 1e-4).ceil() - 1) / 4);
+  }
 
   /// Back to 100 %.
   void reset({bool animate = true}) {
@@ -167,7 +180,14 @@ final preparerZoomProvider =
 class PreparerZoomable extends ConsumerStatefulWidget {
   const PreparerZoomable({super.key, required this.builder});
 
-  final Widget Function(BuildContext context, double extraBottom) builder;
+  /// Build the scrollable page. Give its scroll view the [ScrollPhysics]
+  /// passed in: they freeze scrolling the instant a second finger lands, so
+  /// the pinch wins the gesture arena on the very first try.
+  final Widget Function(
+    BuildContext context,
+    double extraBottom,
+    ScrollPhysics physics,
+  ) builder;
 
   @override
   ConsumerState<PreparerZoomable> createState() => _PreparerZoomableState();
@@ -179,6 +199,31 @@ class _PreparerZoomableState extends ConsumerState<PreparerZoomable>
   late final StateController<PreparerZoomController?> _registry;
   var _zoomed = false;
   var _extraBottom = 0.0;
+
+  /// Fingers currently on the screen (by pointer id, so a lost event can't
+  /// skew a counter).
+  final _pointers = <int>{};
+  int get _activePointers => _pointers.length;
+  var _pinchLock = false;
+
+  void _pointerDown(PointerDownEvent e) {
+    _pointers.add(e.pointer);
+    _syncPinchLock();
+  }
+
+  void _pointerEnd(PointerEvent e) {
+    _pointers.remove(e.pointer);
+    _syncPinchLock();
+  }
+
+  /// Two fingers down → the list stops competing for the drag at once.
+  void _syncPinchLock() {
+    final lock = _activePointers >= 2;
+    if (lock != _pinchLock && mounted) setState(() => _pinchLock = lock);
+  }
+
+  static const _scrollPhysics =
+      ClampingScrollPhysics(parent: AlwaysScrollableScrollPhysics());
 
   @override
   void initState() {
@@ -239,6 +284,23 @@ class _PreparerZoomableState extends ConsumerState<PreparerZoomable>
     return LayoutBuilder(
       builder: (context, constraints) {
         _zoom.viewportSize = constraints.biggest;
+        // Counts fingers from anywhere on the screen (opaque to nothing: it
+        // only observes).
+        return Listener(
+          key: const Key('preparer-zoom-pointers'),
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: _pointerDown,
+          onPointerUp: _pointerEnd,
+          onPointerCancel: _pointerEnd,
+          child: _viewer(context),
+        );
+      },
+    );
+  }
+
+  Widget _viewer(BuildContext context) {
+    return Builder(
+      builder: (context) {
         return InteractiveViewer(
           key: const Key('preparer-zoom-viewer'),
           transformationController: _zoom.transformation,
@@ -268,7 +330,11 @@ class _PreparerZoomableState extends ConsumerState<PreparerZoomable>
                     .register(event, (_) {});
               }
             },
-            child: widget.builder(context, _extraBottom),
+            child: widget.builder(
+              context,
+              _extraBottom,
+              _pinchLock ? const NeverScrollableScrollPhysics() : _scrollPhysics,
+            ),
           ),
         );
       },

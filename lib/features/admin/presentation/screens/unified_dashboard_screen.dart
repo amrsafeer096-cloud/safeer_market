@@ -1649,8 +1649,10 @@ class _OrderDetailsView extends ConsumerWidget {
 
     // [extraBottom] is the room a zoomed-in preparer page needs under its
     // last row (0 at 100 % and for every other role).
-    Widget page(double extraBottom) => SingleChildScrollView(
+    Widget page(double extraBottom, [ScrollPhysics? physics]) =>
+        SingleChildScrollView(
       key: const Key('order-details-scroll'),
+      physics: physics,
       padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + extraBottom),
       child: LayoutBuilder(builder: (context, constraints) {
         final sideBySide = constraints.maxWidth >= 640;
@@ -1701,7 +1703,7 @@ class _OrderDetailsView extends ConsumerWidget {
     if (ref.watch(staffSessionProvider)?.isPreparer == true) {
       return PreparerZoomable(
         key: ValueKey('preparer-zoom-$orderId'),
-        builder: (context, extraBottom) => page(extraBottom),
+        builder: (context, extraBottom, physics) => page(extraBottom, physics),
       );
     }
     return page(0);
