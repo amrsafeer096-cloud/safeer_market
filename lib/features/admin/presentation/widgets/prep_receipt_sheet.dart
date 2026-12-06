@@ -449,6 +449,18 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
                 height: 1.2,
               ),
             ),
+            if (r.deliveryInstructionsLine case final instructions?)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  instructions,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 11,
+                    height: 1.2,
+                  ),
+                ),
+              ),
             if (r.trimmedAdminNote case final note?) ...[
               const SizedBox(height: 4),
               Container(

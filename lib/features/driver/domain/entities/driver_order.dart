@@ -12,6 +12,7 @@ class DriverOrder {
     this.addressDetails,
     this.latitude,
     this.longitude,
+    this.deliveryInstructions = const [],
   });
 
   final String id;
@@ -28,6 +29,7 @@ class DriverOrder {
   final String? addressDetails;
   final double? latitude;
   final double? longitude;
+  final List<String> deliveryInstructions;
 
   String get shortId => id.length > 6 ? id.substring(0, 6) : id;
 

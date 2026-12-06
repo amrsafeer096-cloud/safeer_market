@@ -30,6 +30,9 @@ abstract class CheckoutRepository {
 
     /// Loyalty points to redeem at checkout (multiples of 100, ≥ 2500).
     int pointsToRedeem = 0,
+
+    /// Arabic labels stored on `orders.delivery_instructions`.
+    List<String> deliveryInstructions = const [],
   });
 
   /// Best phone to prefill at checkout: `profiles.phone`, else last order.

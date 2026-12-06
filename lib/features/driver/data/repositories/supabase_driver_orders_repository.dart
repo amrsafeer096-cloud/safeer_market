@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/notifications/order_push_dispatcher.dart';
+import '../../../orders/domain/delivery_instructions.dart';
 import '../../domain/entities/driver_order.dart';
 import '../../domain/repositories/driver_orders_repository.dart';
 
@@ -11,8 +12,8 @@ class SupabaseDriverOrdersRepository implements DriverOrdersRepository {
   const SupabaseDriverOrdersRepository(this._client);
 
   static const _columns = 'id, created_at, status, total_amount, delivery_fee, '
-      'address_details, delivery_latitude, delivery_longitude, '
-      'profiles!user_id(full_name, phone)';
+      'address_details, delivery_instructions, delivery_latitude, '
+      'delivery_longitude, profiles!user_id(full_name, phone)';
 
   final SupabaseClient _client;
 
@@ -162,6 +163,8 @@ class SupabaseDriverOrdersRepository implements DriverOrdersRepository {
       customerName: _text(profile?['full_name']),
       customerPhone: _text(profile?['phone']),
       addressDetails: _text(row['address_details']),
+      deliveryInstructions:
+          DeliveryInstructions.parse(row['delivery_instructions']),
       latitude: _toDouble(row['delivery_latitude']),
       longitude: _toDouble(row['delivery_longitude']),
     );

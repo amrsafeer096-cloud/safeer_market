@@ -1,4 +1,5 @@
 import '../../auth/domain/customer_phone.dart';
+import '../../orders/domain/delivery_instructions.dart';
 import 'order_item_quantity_label.dart';
 
 /// Data for «إيصال تحضير طلب توصيل» + cashier QR (`DlvOrd,…`).
@@ -31,6 +32,7 @@ class PrepReceipt {
     this.deliveryArea,
     this.paymentMethod,
     this.adminNote,
+    this.deliveryInstructions = const [],
     this.posCustomerId,
     this.fujitsuZoneId,
     this.orderSource = 0,
@@ -57,6 +59,12 @@ class PrepReceipt {
 
   /// Staff order note (`orders.admin_note`), e.g. delivery time window.
   final String? adminNote;
+
+  /// Arabic labels from `orders.delivery_instructions`.
+  final List<String> deliveryInstructions;
+
+  String? get deliveryInstructionsLine =>
+      DeliveryInstructions.receiptLine(deliveryInstructions);
   final double deliveryFee;
   final double totalAmount;
 
@@ -134,6 +142,7 @@ class PrepReceipt {
       deliveryArea: deliveryArea,
       paymentMethod: paymentMethod,
       adminNote: adminNote ?? this.adminNote,
+      deliveryInstructions: deliveryInstructions,
       posCustomerId: posCustomerId,
       fujitsuZoneId: fujitsuZoneId,
       orderSource: orderSource,
@@ -303,6 +312,8 @@ class PrepReceipt {
       deliveryArea: text('delivery_area'),
       paymentMethod: text('payment_method'),
       adminNote: text('admin_note'),
+      deliveryInstructions:
+          DeliveryInstructions.parse(json['delivery_instructions']),
       deliveryFee: fee,
       totalAmount: money(json['total_amount']),
       pointsDiscount: money(json['points_discount']),

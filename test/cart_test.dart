@@ -88,6 +88,8 @@ class _FakeCheckoutRepository implements CheckoutRepository {
     String paymentStatus = 'unpaid',
     String? paymentMethodOverride,
     String? receiptUrl,
+    int pointsToRedeem = 0,
+    List<String> deliveryInstructions = const [],
   }) async {
     if (failure != null) throw failure!;
     placedBy = userId;

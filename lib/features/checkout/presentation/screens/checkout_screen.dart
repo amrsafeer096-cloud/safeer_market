@@ -36,6 +36,7 @@ import '../../domain/instapay_details.dart';
 import '../../domain/payment_method.dart';
 import '../../domain/repositories/checkout_repository.dart';
 import '../providers/checkout_providers.dart';
+import '../widgets/delivery_instructions_section.dart';
 import '../widgets/whatsapp_otp_sheet.dart';
 import 'payment_screen.dart';
 
@@ -112,6 +113,12 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                       onCountryChanged: (c) =>
                           setState(() => _phoneCountry = c),
                     ),
+                  ),
+                  const SizedBox(height: 16),
+                  const _Section(
+                    icon: Icons.notes_rounded,
+                    title: 'تعليمات التوصيل',
+                    child: DeliveryInstructionsSection(),
                   ),
                   const SizedBox(height: 16),
                   _Section(

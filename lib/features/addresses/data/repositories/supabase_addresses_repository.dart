@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/l10n/l10n.dart';
+import '../../../orders/domain/delivery_instructions.dart';
 import '../../domain/entities/address.dart';
 import '../../domain/repositories/addresses_repository.dart';
 
@@ -14,7 +15,7 @@ class SupabaseAddressesRepository implements AddressesRepository {
 
   static const _table = 'addresses';
   static const _columns =
-      'id, title, region, street, building, floor_apt, notes, latitude, longitude';
+      'id, title, region, street, building, floor_apt, notes, latitude, longitude, delivery_instructions';
 
   /// Postgres foreign_key_violation: here, no `profiles` row for user_id.
   static const _missingProfile = '23503';
@@ -125,6 +126,35 @@ class SupabaseAddressesRepository implements AddressesRepository {
     }
   }
 
+  @override
+  Future<void> updateDeliveryInstructions(
+    String addressId,
+    List<String> instructions,
+  ) async {
+    final values = DeliveryInstructions.normalize(instructions);
+    final List<Map<String, dynamic>> updated;
+    try {
+      updated = await _client
+          .from(_table)
+          .update({'delivery_instructions': values})
+          .eq('id', addressId)
+          .select('id');
+    } on PostgrestException catch (error) {
+      debugPrint(
+        'addresses instructions $addressId failed: ${_describe(error)}',
+      );
+      throw AddressFailure(L10n.current.addressSaveFailed(_describe(error)));
+    } catch (error) {
+      debugPrint('addresses instructions $addressId failed: $error');
+      throw AddressFailure(L10n.current.addressSaveFailed('$error'));
+    }
+    if (updated.isEmpty) {
+      throw AddressFailure(
+        L10n.current.addressSaveFailed('0 rows updated for address $addressId'),
+      );
+    }
+  }
+
   /// Everything PostgREST says about [error], for logs and the UI.
   static String _describe(PostgrestException error) => [
         error.message,
@@ -152,6 +182,8 @@ class SupabaseAddressesRepository implements AddressesRepository {
       landmark: optional('notes'),
       latitude: _toDouble(row['latitude']),
       longitude: _toDouble(row['longitude']),
+      deliveryInstructions:
+          DeliveryInstructions.parse(row['delivery_instructions']),
     );
   }
 

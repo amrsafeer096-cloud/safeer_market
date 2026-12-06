@@ -11,6 +11,8 @@ import '../../../../core/utils/whatsapp_launcher.dart';
 import '../../../../core/widgets/barcode_scan_icon.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../driver/presentation/screens/order_map_screen.dart';
+import '../../../orders/domain/delivery_instructions.dart';
+import '../../../orders/presentation/widgets/delivery_instruction_chips.dart';
 import '../../../home/presentation/widgets/product_thumb.dart';
 import '../../../orders/presentation/widgets/cancel_order_dialog.dart';
 import '../../domain/entities/admin_order.dart';
@@ -659,6 +661,8 @@ class OrderInfoCard extends ConsumerWidget {
     final cancelled = OrderStatus.normalize(status) == 'cancelled';
     final reason = order['cancellation_reason']?.toString().trim();
     final adminNote = _text(order['admin_note']);
+    final deliveryInstructions =
+        DeliveryInstructions.parse(order['delivery_instructions']);
 
     Future<void> editAdminNote() async {
       final result = await showOrderAdminNoteDialog(
@@ -1114,6 +1118,10 @@ class OrderInfoCard extends ConsumerWidget {
                           height: 1.2,
                         ),
                       ),
+                      DeliveryInstructionChips(
+                        instructions: deliveryInstructions,
+                        compact: true,
+                      ),
                     ],
                   ),
                 ),
@@ -1217,11 +1225,22 @@ class OrderInfoCard extends ConsumerWidget {
                 icon: Icons.location_on,
                 iconColor: Colors.red,
                 label: 'العنوان',
-                value: SelectableText(
-                  '$address',
-                  key: const Key('order-delivery-address'),
-                  style: const TextStyle(
-                      fontSize: 14, fontWeight: FontWeight.w700, height: 1.3),
+                value: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SelectableText(
+                      '$address',
+                      key: const Key('order-delivery-address'),
+                      style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          height: 1.3),
+                    ),
+                    DeliveryInstructionChips(
+                      instructions: deliveryInstructions,
+                      compact: true,
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 10),
@@ -1428,11 +1447,19 @@ class OrderInfoCard extends ConsumerWidget {
                     icon: Icons.location_on,
                     iconColor: Colors.red,
                     label: 'العنوان',
-                    value: SelectableText(
-                      '$address',
-                      key: const Key('order-delivery-address'),
-                      style: const TextStyle(
-                          fontSize: 15, fontWeight: FontWeight.w700),
+                    value: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SelectableText(
+                          '$address',
+                          key: const Key('order-delivery-address'),
+                          style: const TextStyle(
+                              fontSize: 15, fontWeight: FontWeight.w700),
+                        ),
+                        DeliveryInstructionChips(
+                          instructions: deliveryInstructions,
+                        ),
+                      ],
                     ),
                   ),
                   span: columns >= 2 ? 2 : 1,

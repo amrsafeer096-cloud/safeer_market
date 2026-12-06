@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/l10n/l10n.dart';
@@ -13,6 +13,7 @@ import '../../../auth/domain/egyptian_phone.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../cart/presentation/providers/cart_providers.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
+import '../../../orders/domain/delivery_instructions.dart';
 import '../../../rewards/domain/loyalty_redemption.dart';
 import '../../../rewards/presentation/providers/rewards_providers.dart';
 import '../../../subscriptions/presentation/providers/subscription_providers.dart';
@@ -32,6 +33,37 @@ final clockProvider = Provider<DateTime Function()>((ref) => DateTime.now);
 
 final selectedPaymentMethodProvider =
     StateProvider<PaymentMethod>((ref) => PaymentMethod.cashOnDelivery);
+
+/// When true, the chosen instructions are written back onto the address.
+final saveDeliveryInstructionsForAddressProvider =
+    StateProvider.autoDispose<bool>((ref) => false);
+
+final checkoutDeliveryInstructionsProvider = NotifierProvider.autoDispose<
+    CheckoutDeliveryInstructions, List<String>>(
+  CheckoutDeliveryInstructions.new,
+);
+
+class CheckoutDeliveryInstructions extends AutoDisposeNotifier<List<String>> {
+  @override
+  List<String> build() {
+    ref.listen<Address?>(selectedAddressProvider, (previous, next) {
+      if (previous?.id == next?.id) return;
+      state = DeliveryInstructions.normalize(
+        next?.deliveryInstructions ?? const [],
+      );
+      ref.read(saveDeliveryInstructionsForAddressProvider.notifier).state =
+          false;
+    });
+    final address = ref.read(selectedAddressProvider);
+    return DeliveryInstructions.normalize(
+      address?.deliveryInstructions ?? const [],
+    );
+  }
+
+  void toggle(String label) {
+    state = DeliveryInstructions.toggle(state, label);
+  }
+}
 
 /// Suggested delivery mobile from profile / auth / last order (autofill only).
 /// The TextField's controller owned by [CheckoutScreen] is the source of truth.
@@ -210,6 +242,7 @@ class CheckoutController extends AutoDisposeAsyncNotifier<void> {
       final customerName = (profile?.fullName ?? user.fullName)?.trim();
 
       final redeemPts = ref.read(checkoutLoyaltyRedeemPointsProvider);
+      final instructions = ref.read(checkoutDeliveryInstructionsProvider);
       final orderId = await repo.placeOrder(
         userId: user.id,
         items: items,
@@ -225,7 +258,18 @@ class CheckoutController extends AutoDisposeAsyncNotifier<void> {
         paymentMethodOverride: paymentMethodOverride,
         receiptUrl: uploadedReceiptUrl,
         pointsToRedeem: redeemPts,
+        deliveryInstructions: instructions,
       );
+      if (ref.read(saveDeliveryInstructionsForAddressProvider)) {
+        try {
+          await ref
+              .read(addressesRepositoryProvider)
+              .updateDeliveryInstructions(address.id, instructions);
+          ref.invalidate(addressesProvider);
+        } catch (error) {
+          debugPrint('delivery instructions address save failed: $error');
+        }
+      }
       // Push to admin/taker devices even if the DB webhook is not configured.
       unawaited(
         ref.read(orderPushDispatcherProvider).notifyOrderCreated(orderId),

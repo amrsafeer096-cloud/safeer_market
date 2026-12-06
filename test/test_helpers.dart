@@ -26,6 +26,7 @@ import 'package:safeer_market/features/driver/presentation/providers/driver_prov
 import 'package:safeer_market/features/profile/domain/entities/user_role.dart';
 import 'package:safeer_market/features/addresses/domain/services/location_service.dart';
 import 'package:safeer_market/features/addresses/domain/entities/address.dart';
+import 'package:safeer_market/features/orders/domain/delivery_instructions.dart';
 import 'package:safeer_market/features/addresses/domain/repositories/addresses_repository.dart';
 import 'package:safeer_market/features/addresses/presentation/providers/addresses_providers.dart';
 import 'package:safeer_market/features/addresses/presentation/widgets/center_pin_map.dart';
@@ -368,6 +369,27 @@ class FakeAddressesRepository implements AddressesRepository {
       longitude: longitude,
     );
   }
+
+  @override
+  Future<void> updateDeliveryInstructions(
+    String addressId,
+    List<String> instructions,
+  ) async {
+    final index = addresses.indexWhere((a) => a.id == addressId);
+    final current = addresses[index];
+    addresses[index] = Address(
+      id: current.id,
+      title: current.title,
+      area: current.area,
+      street: current.street,
+      building: current.building,
+      floorApt: current.floorApt,
+      landmark: current.landmark,
+      latitude: current.latitude,
+      longitude: current.longitude,
+      deliveryInstructions: DeliveryInstructions.normalize(instructions),
+    );
+  }
 }
 
 class FakeWalletRepository implements WalletRepository {
@@ -582,6 +604,7 @@ class FakeDriverOrdersRepository implements DriverOrdersRepository {
         addressDetails: order.addressDetails,
         latitude: order.latitude,
         longitude: order.longitude,
+        deliveryInstructions: order.deliveryInstructions,
       ),
     );
   }

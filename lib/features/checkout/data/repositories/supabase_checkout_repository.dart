@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/l10n/l10n.dart';
 import '../../../auth/domain/customer_phone.dart';
 import '../../../cart/domain/entities/cart_item.dart';
+import '../../../orders/domain/delivery_instructions.dart';
 import '../../domain/delivery_phone.dart';
 import '../../domain/payment_method.dart';
 import '../../domain/repositories/checkout_repository.dart';
@@ -60,6 +61,7 @@ class SupabaseCheckoutRepository implements CheckoutRepository {
     String? paymentMethodOverride,
     String? receiptUrl,
     int pointsToRedeem = 0,
+    List<String> deliveryInstructions = const [],
   }) async {
     if (items.isEmpty) {
       throw CheckoutFailure(L10n.current.cartEmpty);
@@ -94,6 +96,8 @@ class SupabaseCheckoutRepository implements CheckoutRepository {
             'payment_method': paymentMethodOverride ?? paymentMethod.value,
             'payment_status': paymentStatus,
             'customer_phone': phone,
+            'delivery_instructions':
+                DeliveryInstructions.normalize(deliveryInstructions),
             if (name != null && name.isNotEmpty) 'customer_name': name,
             if (receiptUrl != null && receiptUrl.isNotEmpty)
               'receipt_url': receiptUrl,

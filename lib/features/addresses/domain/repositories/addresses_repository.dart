@@ -14,6 +14,12 @@ abstract interface class AddressesRepository {
     required double latitude,
     required double longitude,
   });
+
+  /// Replaces the instructions prefilled the next time this address is used.
+  Future<void> updateDeliveryInstructions(
+    String addressId,
+    List<String> instructions,
+  );
 }
 
 class AddressFailure implements Exception {

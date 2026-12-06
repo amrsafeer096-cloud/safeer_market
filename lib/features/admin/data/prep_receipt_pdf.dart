@@ -207,6 +207,14 @@ abstract final class PrepReceiptPdf {
               maxLines: 2,
               style: pw.TextStyle(font: bold, fontSize: 9),
             ),
+            if (receipt.deliveryInstructionsLine case final instructions?)
+              pw.Padding(
+                padding: const pw.EdgeInsets.only(top: 1),
+                child: pw.Text(
+                  instructions,
+                  style: pw.TextStyle(font: bold, fontSize: 8),
+                ),
+              ),
             if (receipt.trimmedAdminNote case final note?) ...[
               pw.SizedBox(height: 2),
               pw.Container(

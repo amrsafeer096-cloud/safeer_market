@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../orders/domain/delivery_instructions.dart';
 import '../domain/prep_receipt.dart';
 import 'order_search_service.dart';
 
@@ -330,6 +331,8 @@ Future<PrepReceipt> _buildFromOrderRow(
     deliveryArea: text(order['delivery_area']),
     paymentMethod: text(order['payment_method']),
     adminNote: text(order['admin_note']),
+    deliveryInstructions:
+        DeliveryInstructions.parse(order['delivery_instructions']),
     posCustomerId: text(order['pos_customer_id']?.toString()),
     fujitsuZoneId: text(order['fujitsu_zone_id']),
     orderSource: PrepReceipt.fujitsuOrderSource(text(order['order_source'])),

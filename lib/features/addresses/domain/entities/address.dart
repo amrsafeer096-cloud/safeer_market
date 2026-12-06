@@ -10,6 +10,7 @@ class AddressDraft {
     this.landmark,
     this.latitude,
     this.longitude,
+    this.deliveryInstructions = const [],
   });
 
   /// Built-in titles; stored in `addresses.title` as-is and translated only
@@ -28,6 +29,9 @@ class AddressDraft {
   /// Map pin; the delivery fee is priced from its distance to the store.
   final double? latitude;
   final double? longitude;
+
+  /// Labels saved for the next checkout at this address.
+  final List<String> deliveryInstructions;
 
   bool get hasLocation => latitude != null && longitude != null;
 
@@ -53,6 +57,7 @@ class Address extends AddressDraft {
     super.landmark,
     super.latitude,
     super.longitude,
+    super.deliveryInstructions = const [],
   });
 
   final String id;
@@ -68,6 +73,7 @@ class Address extends AddressDraft {
       landmark: landmark,
       latitude: latitude,
       longitude: longitude,
+      deliveryInstructions: deliveryInstructions,
     );
   }
 

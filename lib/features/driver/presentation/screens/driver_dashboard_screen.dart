@@ -16,6 +16,7 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../admin/presentation/widgets/admin_status_chip.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../checkout/domain/delivery_pricing.dart';
+import '../../../orders/presentation/widgets/delivery_instruction_chips.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
 import '../../../profile/presentation/widgets/menu_tile.dart';
 import '../../domain/entities/driver_order.dart';
@@ -396,6 +397,7 @@ class _DriverOrderCardState extends ConsumerState<_DriverOrderCard> {
               orderId: order.id,
               address: order.addressDetails,
               copyable: !widget.available,
+              instructions: order.deliveryInstructions,
             ),
             _InfoRow(
               icon: Icons.social_distance_rounded,
@@ -604,11 +606,13 @@ class _DeliveryAddress extends StatelessWidget {
     required this.orderId,
     required this.address,
     required this.copyable,
+    required this.instructions,
   });
 
   final String orderId;
   final String? address;
   final bool copyable;
+  final List<String> instructions;
 
   @override
   Widget build(BuildContext context) {
@@ -647,6 +651,7 @@ class _DeliveryAddress extends StatelessWidget {
                     height: 1.5,
                   ),
                 ),
+                DeliveryInstructionChips(instructions: instructions),
               ],
             ),
           ),
