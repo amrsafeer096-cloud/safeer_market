@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_palette.dart';
 import '../../domain/entities/product.dart';
+import 'safeer_watermark.dart';
 
 /// Product photo from `image_url`, cached on disk.
 ///
@@ -19,7 +20,14 @@ class ProductImage extends StatelessWidget {
     this.padding = EdgeInsets.zero,
     this.placeholderBackground = true,
     this.onLoadFailed,
+    this.watermark = false,
+    this.watermarkAlignment = Alignment.topRight,
   });
+
+  /// Lays the Safeer logo over the loaded photo (not over placeholders).
+  /// Use `WatermarkedProductImage` rather than setting this directly.
+  final bool watermark;
+  final Alignment watermarkAlignment;
 
   final String? imageUrl;
 
@@ -95,17 +103,27 @@ class ProductImage extends StatelessWidget {
           fadeInDuration: fadeIn,
           fadeOutDuration: Duration.zero,
           placeholderFadeInDuration: Duration.zero,
-          imageBuilder: (context, imageProvider) => Padding(
-            padding: padding,
-            child: SizedBox.expand(
-              child: Image(
-                image: imageProvider,
-                fit: fit,
-                alignment: Alignment.center,
-                gaplessPlayback: true,
+          imageBuilder: (context, imageProvider) {
+            final photo = Padding(
+              padding: padding,
+              child: SizedBox.expand(
+                child: Image(
+                  image: imageProvider,
+                  fit: fit,
+                  alignment: Alignment.center,
+                  gaplessPlayback: true,
+                ),
               ),
-            ),
-          ),
+            );
+            if (!watermark) return photo;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                photo,
+                SafeerWatermark(alignment: watermarkAlignment),
+              ],
+            );
+          },
           placeholder: (context, _) => _Placeholder(
             iconSize: iconSize,
             background: placeholderBackground,

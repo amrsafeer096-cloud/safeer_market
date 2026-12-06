@@ -395,6 +395,27 @@ void main() {
       expect(_stat(t, 'عدد المحضرين'), '2');
     });
 
+    test('preparers: late is judged against each order\'s allowed time', () {
+      Map<String, dynamic> withItems(String id, int items, int prepMinutes) => {
+            ..._order(id, preparer: 'أحمد', prep: Duration(minutes: prepMinutes)),
+            'order_items': [
+              {'count': items}
+            ],
+          };
+      final t = buildReport(
+        ReportKind.preparers,
+        [
+          withItems('l1', 1, 13), // allowed 12 → late
+          withItems('l2', 3, 15), // allowed 16 → on time
+          withItems('l3', 10, 29), // allowed 30 → on time
+          withItems('l4', 60, 46), // capped at 45 → late
+        ],
+        now: _now,
+      );
+      expect(_stat(t, 'متأخر'), '2');
+      expect(t.rows.single.last, '2');
+    });
+
     test('preparerScores: summary + expandable order details', () {
       final scored = [
         {
@@ -430,6 +451,11 @@ void main() {
       expect(_stat(t, 'طلبات مقيّمة'), '3');
       expect(t.detailRowsByKey?['أحمد']?.length, 2);
       expect(t.detailRowsByKey?['أحمد']?.first.last, contains('%'));
+      // The allowed time of each order (10 min + 2 per item) is listed.
+      final allowedColumn =
+          t.detailColumns!.indexWhere((c) => c.label == 'الوقت المسموح');
+      expect(t.detailRowsByKey?['أحمد']?.first[allowedColumn], '16 د'); // s2
+      expect(t.detailRowsByKey?['أحمد']?.last[allowedColumn], '14 د'); // s1
     });
 
     test('drivers: delivered counts and orders without a driver are skipped',

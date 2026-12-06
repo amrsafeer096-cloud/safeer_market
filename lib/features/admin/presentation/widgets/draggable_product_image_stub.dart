@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../../../home/presentation/widgets/product_image.dart';
+import '../../../home/presentation/widgets/watermarked_product_image.dart';
 
 /// Non-web fallback: standard Flutter product image (not natively draggable).
 class DraggableProductImage extends StatelessWidget {
@@ -21,11 +21,12 @@ class DraggableProductImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final image = ProductImage(
+    final image = WatermarkedProductImage(
       imageUrl: imageUrl,
       fit: fit,
       iconSize: iconSize,
       padding: padding,
+      placeholderBackground: true,
     );
     if (onTap == null) return image;
     return GestureDetector(onTap: onTap, child: image);

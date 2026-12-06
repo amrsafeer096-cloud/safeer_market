@@ -14,6 +14,7 @@ import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
 import '../../../../core/web/web_file_download.dart';
 import '../../../../core/web/web_image_clipboard.dart';
 import '../../../home/domain/entities/product.dart';
+import '../../../home/presentation/widgets/safeer_watermark.dart';
 import '../../data/customer_order_share_pdf.dart';
 import '../../data/invoice_lookup_service.dart';
 import '../../domain/prep_receipt.dart';
@@ -118,6 +119,10 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
       for (final item in receipt.items)
         if (Product.isValidImageUrl(item.imageUrl)) item.imageUrl!.trim(),
     };
+    // The watermark must be decoded before the card is rasterized.
+    try {
+      await precacheImage(const AssetImage(SafeerWatermark.asset), context);
+    } catch (_) {}
     if (urls.isEmpty || !mounted) {
       _imagesReady = true;
       return;
@@ -876,26 +881,38 @@ class _ProductThumb extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final hasImage = Product.isValidImageUrl(imageUrl);
     return Container(
       width: size,
       height: size,
-      padding: const EdgeInsets.all(4),
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
-      child: Product.isValidImageUrl(imageUrl)
-          ? CachedNetworkImage(
-              imageUrl: imageUrl!.trim(),
-              fit: BoxFit.contain,
-              memCacheWidth: ProductImageMemCache.memWidth(size, dpr),
-              fadeInDuration: Duration.zero,
-              fadeOutDuration: Duration.zero,
-              placeholder: (_, __) => _fallback(),
-              errorWidget: (_, __, ___) => _fallback(),
-            )
-          : _fallback(),
+      // The watermark lives inside the RepaintBoundary that is exported, so
+      // the saved / copied PNG carries it permanently.
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(4),
+            child: hasImage
+                ? CachedNetworkImage(
+                    imageUrl: imageUrl!.trim(),
+                    fit: BoxFit.contain,
+                    memCacheWidth: ProductImageMemCache.memWidth(size, dpr),
+                    fadeInDuration: Duration.zero,
+                    fadeOutDuration: Duration.zero,
+                    placeholder: (_, __) => _fallback(),
+                    errorWidget: (_, __, ___) => _fallback(),
+                  )
+                : _fallback(),
+          ),
+          if (hasImage) const SafeerWatermark(inset: 3),
+        ],
+      ),
     );
   }
 

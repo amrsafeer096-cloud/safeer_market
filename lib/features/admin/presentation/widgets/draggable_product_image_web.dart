@@ -6,6 +6,7 @@ import 'dart:ui_web' as ui_web;
 import 'package:flutter/material.dart';
 
 import '../../../home/presentation/widgets/product_image.dart';
+import '../../../home/presentation/widgets/safeer_watermark.dart';
 
 /// Native HTML `<img draggable>` so Chrome can drag the picture into
 /// WhatsApp Desktop / the taskbar, and right-click → Copy image.
@@ -104,12 +105,19 @@ class _DraggableProductImageState extends State<DraggableProductImage> {
       if (widget.onTap == null) return placeholder;
       return GestureDetector(onTap: widget.onTap, child: placeholder);
     }
-    return Padding(
-      padding: widget.padding,
-      child: HtmlElementView(
-        key: ValueKey(viewType),
-        viewType: viewType,
-      ),
+    return Stack(
+      children: [
+        Padding(
+          padding: widget.padding,
+          child: HtmlElementView(
+            key: ValueKey(viewType),
+            viewType: viewType,
+          ),
+        ),
+        // Brand mark over the native <img>; ignores pointers so dragging and
+        // right-click → Copy image keep working. Skipped under 56 px.
+        const Positioned.fill(child: SafeerWatermark()),
+      ],
     );
   }
 }

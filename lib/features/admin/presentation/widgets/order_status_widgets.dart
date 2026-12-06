@@ -266,13 +266,13 @@ class _FilterTab extends StatelessWidget {
 
 // -------------------------------------------------------------- countdown
 
-/// How urgent a prep countdown is, by the share of the 20 minutes left:
-/// over half, 20–50 %, and under 20 % (or already late).
+/// How urgent a prep countdown is, by the share of the order's allowed prep
+/// time left: over half, 20–50 %, and under 20 % (or already late).
 enum PrepTone { relaxed, warning, critical }
 
 PrepTone prepToneOf(PrepCountdown countdown) {
   if (countdown.isOverdue) return PrepTone.critical;
-  final left = countdown.remainingSeconds / PrepCountdown.total.inSeconds;
+  final left = countdown.remainingSeconds / countdown.total.inSeconds;
   if (left > 0.5) return PrepTone.relaxed;
   if (left >= 0.2) return PrepTone.warning;
   return PrepTone.critical;
@@ -349,27 +349,46 @@ class PrepCountdownLabel extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final color = prepTextColor(prepToneOf(countdown), dark: dark);
-    return Row(
+    return Column(
       key: const Key('prep-countdown'),
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(
-          countdown.isOverdue ? Icons.alarm_on_rounded : Icons.timer_outlined,
-          size: 14,
-          color: color,
-        ),
-        const SizedBox(width: 3),
-        Directionality(
-          textDirection: TextDirection.ltr,
-          child: Text(
-            countdown.label,
-            key: const Key('prep-countdown-label'),
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w900,
-              fontFeatures: const [FontFeature.tabularFigures()],
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              countdown.isOverdue
+                  ? Icons.alarm_on_rounded
+                  : Icons.timer_outlined,
+              size: 14,
               color: color,
             ),
+            const SizedBox(width: 3),
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: Text(
+                countdown.label,
+                key: const Key('prep-countdown-label'),
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w900,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  color: color,
+                ),
+              ),
+            ),
+          ],
+        ),
+        // The order's own allowed time, e.g. «الوقت المسموح: 16 د».
+        Text(
+          countdown.allowedLabel,
+          key: const Key('prep-allowed-label'),
+          maxLines: 1,
+          style: TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w800,
+            color: color.withValues(alpha: 0.85),
+            height: 1.1,
           ),
         ),
       ],

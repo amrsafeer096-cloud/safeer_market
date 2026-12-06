@@ -7,6 +7,7 @@ import 'package:safeer_market/core/theme/app_theme.dart';
 import 'package:safeer_market/features/admin/data/order_search_service.dart';
 import 'package:safeer_market/features/admin/domain/entities/admin_order.dart';
 import 'package:safeer_market/features/admin/domain/order_prep_timer.dart';
+import 'package:safeer_market/features/admin/domain/prep_time.dart';
 import 'package:safeer_market/features/admin/domain/staff_session.dart';
 import 'package:safeer_market/features/admin/presentation/providers/admin_providers.dart';
 import 'package:safeer_market/features/admin/presentation/providers/order_search_providers.dart';
@@ -111,8 +112,88 @@ Finder _count(String id, String value) => find.descendant(
 void main() {
   group('PrepCountdown', () {
     final created = DateTime(2026, 11, 19, 12);
-    PrepCountdown at(Duration elapsed) =>
-        PrepCountdown.since(created, created.add(elapsed));
+    // 5 items → 10 + 5 × 2 = 20 minutes allowed.
+    PrepCountdown at(Duration elapsed, {int items = 5}) =>
+        PrepCountdown.since(created, created.add(elapsed), itemCount: items);
+
+    test('the allowed time is 10 min + 2 per item, capped at 45', () {
+      expect(calculateAllowedPrepMinutes(0), 10);
+      expect(calculateAllowedPrepMinutes(1), 12);
+      expect(calculateAllowedPrepMinutes(3), 16);
+      expect(calculateAllowedPrepMinutes(10), 30);
+      expect(calculateAllowedPrepMinutes(17), 44);
+      expect(calculateAllowedPrepMinutes(18), 45);
+      expect(calculateAllowedPrepMinutes(50), 45);
+      expect(calculateAllowedPrepMinutes(100), 45);
+      expect(calculateAllowedPrepMinutes(-4), 10);
+    });
+
+    test('the item count is read from every shape an order can carry', () {
+      expect(orderItemCount({}), 0);
+      expect(
+        orderItemCount({
+          'order_items': [
+            {'count': 7}
+          ]
+        }),
+        7,
+      );
+      expect(
+        orderItemCount({
+          'order_items': [
+            {'id': 1},
+            {'id': 2}
+          ]
+        }),
+        2,
+      );
+      expect(orderItemCount({'item_count': 4}), 4);
+      expect(
+        orderItemCount({
+          'prep_completed_at': 'x',
+          'prep_item_count': 9,
+          'order_items': [
+            {'count': 3}
+          ],
+        }),
+        9,
+      );
+      expect(
+        orderAllowedPrepMinutes({
+          'order_items': [
+            {'count': 3}
+          ]
+        }),
+        16,
+      );
+    });
+
+    test('each order counts down from its own allowed time', () {
+      expect(at(Duration.zero, items: 1).label, '12:00');
+      expect(at(Duration.zero, items: 3).allowedLabel, 'الوقت المسموح: 16 د');
+      expect(at(Duration.zero, items: 100).label, '45:00');
+      expect(at(const Duration(minutes: 13), items: 1).isOverdue, isTrue);
+      expect(at(const Duration(minutes: 13), items: 3).isOverdue, isFalse);
+      expect(at(const Duration(minutes: 46), items: 100).isOverdue, isTrue);
+    });
+
+    test('delayed only past the order\'s own allowed time', () {
+      final now = DateTime.now();
+      Map<String, dynamic> order(int items, int minutes) => {
+            'status': 'preparing',
+            'created_at':
+                now.subtract(Duration(minutes: minutes, seconds: 5)).toString(),
+            'order_items': [
+              {'count': items}
+            ],
+          };
+      expect(orderIsDelayed(order(1, 13), now: now), isTrue); // allowed 12
+      expect(orderIsDelayed(order(3, 13), now: now), isFalse); // allowed 16
+      expect(orderIsDelayed(order(10, 29), now: now), isFalse); // allowed 30
+      expect(orderIsDelayed(order(10, 31), now: now), isTrue);
+      expect(orderIsDelayed(order(60, 44), now: now), isFalse); // cap 45
+      expect(orderIsDelayed(order(60, 46), now: now), isTrue);
+    });
 
     test('counts down from 20:00 and picks the colour band', () {
       expect(at(Duration.zero).label, '20:00');
@@ -204,13 +285,21 @@ void main() {
     testWidgets('new and preparing cards show a live countdown bar', (
       tester,
     ) async {
+      // 5 item lines → 20 minutes allowed.
+      const fiveItems = {
+        'order_items': [
+          {'count': 5}
+        ],
+      };
       await _pump(tester, orders: [
-        _order('aaaaaa', 'pending'),
-        _order('bbbbbb', 'preparing', age: const Duration(minutes: 25)),
+        _order('aaaaaa', 'pending', extra: fiveItems),
+        _order('bbbbbb', 'preparing',
+            age: const Duration(minutes: 25), extra: fiveItems),
         _order('dddddd', 'delivered', age: const Duration(hours: 5)),
       ]);
       await _openTab(tester, 1);
 
+      expect(find.text('الوقت المسموح: 20 د'), findsNWidgets(2));
       final labels = tester
           .widgetList<Text>(find.byKey(const Key('prep-countdown-label')))
           .map((t) => t.data!)

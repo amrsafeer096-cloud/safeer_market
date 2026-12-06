@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../domain/entities/product.dart';
-import 'product_image.dart';
+import 'watermarked_product_image.dart';
 
 /// Full-screen prep lightbox: white canvas + pinch-zoom + name/barcode.
 Future<void> showProductImageLightbox(
@@ -59,7 +59,7 @@ class _ProductImageLightbox extends StatelessWidget {
           minScale: 1.0,
           maxScale: 4.0,
           child: Center(
-            child: ProductImage(
+            child: WatermarkedProductImage(
               imageUrl: imageUrl,
               fit: BoxFit.contain,
               iconSize: 72,

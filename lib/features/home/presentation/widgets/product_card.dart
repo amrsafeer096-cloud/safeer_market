@@ -12,7 +12,7 @@ import '../../domain/entities/product.dart';
 import '../providers/product_visibility_provider.dart';
 import 'app_list_item.dart';
 import 'missing_image_badge.dart';
-import 'product_image.dart';
+import 'watermarked_product_image.dart';
 import 'product_image_canvas.dart';
 import 'product_price.dart';
 
@@ -114,13 +114,15 @@ class _ProductCardState extends ConsumerState<ProductCard> {
                         child: AppListItem(
                           flightKey: imageKey,
                           imageUrl: widget.product.imageUrl,
-                          child: ProductImage(
+                          child: WatermarkedProductImage(
                             // Known-broken links aren't requested again.
                             imageUrl:
                                 lacksImage ? null : widget.product.imageUrl,
                             iconSize: 40,
                             fit: BoxFit.contain,
                             placeholderBackground: false,
+                            // Favorite and offer badges own the top corners.
+                            watermarkAlignment: Alignment.bottomRight,
                             onLoadFailed: (_) =>
                                 brokenImages.report(widget.product),
                           ),

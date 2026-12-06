@@ -76,6 +76,7 @@ flutter:
     - assets/images/logo_source.webp
     - assets/images/logo.png
     - assets/images/logo1.png
+    - assets/images/logo_watermark.png
     - assets/images/app_icon.png
     - assets/images/motorcycle.png
     - assets/images/instapay_logo.webp

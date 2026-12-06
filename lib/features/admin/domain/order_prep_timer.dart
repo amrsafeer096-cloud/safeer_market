@@ -1,36 +1,51 @@
 import 'entities/order_status.dart';
+import 'prep_time.dart';
 
-/// Sentinel for the status filter: new/preparing orders over [PrepCountdown.total].
+/// Sentinel for the status filter: new/preparing orders over their allowed
+/// prep time ([PrepCountdown.total]).
 const delayedOrderFilter = '__delayed__';
 
 /// The colour band of the prep countdown bar.
 enum PrepBand {
-  /// 20:00 → 10:00 left.
+  /// More than half of the allowed time left.
   green,
 
-  /// 10:00 → 05:00 left.
+  /// Half → a quarter of the allowed time left.
   yellow,
 
-  /// 05:00 → 00:00 left.
+  /// Under a quarter left.
   lightRed,
 
-  /// Past 20 minutes: overtime.
+  /// Past the allowed time: overtime.
   overdue,
 }
 
-/// The 20-minute prep clock of an order, from its `created_at`.
+/// The prep clock of an order, from its `created_at`, running for the time
+/// allowed by [calculateAllowedPrepMinutes] (10 min + 2 per item, max 45).
 class PrepCountdown {
-  const PrepCountdown._(this.elapsed);
+  const PrepCountdown._(this.elapsed, this.total);
 
-  /// Time since the order was placed (never negative).
-  factory PrepCountdown.since(DateTime createdAt, DateTime now) {
+  /// [itemCount] item lines decide the allowed time.
+  factory PrepCountdown.since(
+    DateTime createdAt,
+    DateTime now, {
+    int itemCount = 0,
+  }) {
     final elapsed = now.difference(createdAt);
-    return PrepCountdown._(elapsed.isNegative ? Duration.zero : elapsed);
+    return PrepCountdown._(
+      elapsed.isNegative ? Duration.zero : elapsed,
+      allowedPrepDuration(itemCount),
+    );
   }
 
-  static const total = Duration(minutes: 20);
-
+  /// Time since the order was placed (never negative).
   final Duration elapsed;
+
+  /// Allowed prep time of this order.
+  final Duration total;
+
+  /// [total] in whole minutes (what the screens show).
+  int get allowedMinutes => total.inMinutes;
 
   /// Seconds left; negative once the order is late.
   int get remainingSeconds => total.inSeconds - elapsed.inSeconds;
@@ -38,10 +53,11 @@ class PrepCountdown {
   bool get isOverdue => remainingSeconds < 0;
 
   PrepBand get band {
-    final seconds = elapsed.inSeconds;
     if (isOverdue) return PrepBand.overdue;
-    if (seconds < 10 * 60) return PrepBand.green;
-    if (seconds < 15 * 60) return PrepBand.yellow;
+    final seconds = elapsed.inSeconds;
+    final allowed = total.inSeconds;
+    if (seconds * 2 < allowed) return PrepBand.green;
+    if (seconds * 4 < allowed * 3) return PrepBand.yellow;
     return PrepBand.lightRed;
   }
 
@@ -56,6 +72,9 @@ class PrepCountdown {
     final rest = (seconds % 60).toString().padLeft(2, '0');
     return '${isOverdue ? '-' : ''}$minutes:$rest';
   }
+
+  /// «الوقت المسموح: 16 د».
+  String get allowedLabel => allowedPrepLabel(allowedMinutes);
 }
 
 DateTime? _createdAt(Map<String, dynamic> order) =>
@@ -76,10 +95,14 @@ bool orderRunsPrepClock(Map<String, dynamic> order) {
 /// The countdown of [order], or null when its clock isn't running.
 PrepCountdown? orderPrepCountdown(Map<String, dynamic> order, DateTime now) {
   if (!orderRunsPrepClock(order)) return null;
-  return PrepCountdown.since(_createdAt(order)!, now);
+  return PrepCountdown.since(
+    _createdAt(order)!,
+    now,
+    itemCount: orderItemCount(order),
+  );
 }
 
-/// New/preparing for more than 20 minutes: listed under «متأخر».
+/// New/preparing for longer than its allowed prep time: listed under «متأخر».
 bool orderIsDelayed(Map<String, dynamic> order, {DateTime? now}) =>
     orderPrepCountdown(order, now ?? DateTime.now())?.isOverdue ?? false;
 

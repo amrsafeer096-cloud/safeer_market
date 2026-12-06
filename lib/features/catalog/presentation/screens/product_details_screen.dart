@@ -17,7 +17,7 @@ import '../../../cart/presentation/widgets/cart_flight.dart';
 import '../../../cart/presentation/widgets/cart_icon_button.dart';
 import '../../../favorites/presentation/widgets/favorite_button.dart';
 import '../../../home/domain/entities/product.dart';
-import '../../../home/presentation/widgets/product_image.dart';
+import '../../../home/presentation/widgets/watermarked_product_image.dart';
 import '../../../home/presentation/widgets/product_image_canvas.dart';
 import '../../../home/presentation/widgets/product_price.dart';
 import '../../../home/presentation/widgets/app_list_item.dart';
@@ -283,7 +283,7 @@ class _ProductDetailsViewState extends ConsumerState<_ProductDetailsView> {
                                             ? const Center(
                                                 child:
                                                     CircularProgressIndicator())
-                                            : ProductImage(
+                                            : WatermarkedProductImage(
                                                 imageUrl: _currentImageUrl,
                                                 iconSize: 96,
                                                 fit: BoxFit.contain,

@@ -29,7 +29,9 @@ class SupabaseReportDataSource implements ReportDataSource {
   Future<List<Map<String, dynamic>>> orders(ReportFilters filters) async {
     var request = _client
         .from('orders')
-        .select()
+        // `order_items(count)` = the order's item lines, which decide its
+        // allowed prep time (10 min + 2 per item, max 45).
+        .select('*, order_items(count)')
         .gte('created_at', filters.start.toUtc().toIso8601String())
         .lt('created_at', filters.endExclusive.toUtc().toIso8601String());
 

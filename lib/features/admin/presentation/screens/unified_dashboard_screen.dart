@@ -30,6 +30,7 @@ import '../widgets/draggable_product_image.dart';
 import '../../domain/entities/admin_order.dart';
 import '../../domain/entities/order_status.dart';
 import '../../domain/order_prep_timer.dart';
+import '../../domain/prep_time.dart';
 import '../../domain/staff_session.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
 import '../../../profile/domain/entities/user_role.dart';
@@ -146,7 +147,9 @@ class LiveOrdersNotifier
     final cutoff = dayStart.toUtc().toIso8601String();
     final rows = await client
         .from('orders')
-        .select()
+        // `order_items(count)`: the item lines set each order's allowed prep
+        // time (see calculateAllowedPrepMinutes).
+        .select('*, order_items(count)')
         .gte('created_at', cutoff)
         .order('created_at', ascending: false)
         .limit(_limit);
@@ -1588,6 +1591,25 @@ class _OrderDetailsView extends ConsumerWidget {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (orderRunsPrepClock(order))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Row(
+                      key: const Key('order-allowed-prep'),
+                      children: [
+                        Icon(Icons.timer_outlined,
+                            size: 16, color: palette.muted),
+                        const SizedBox(width: 6),
+                        Text(
+                          allowedPrepLabel(orderAllowedPrepMinutes(order)),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color: palette.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 if (prepNote != null && prepNote.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),

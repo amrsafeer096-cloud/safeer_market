@@ -1,6 +1,7 @@
 import 'entities/order_status.dart';
 import 'order_prep_timer.dart';
 import 'order_rating.dart';
+import 'prep_time.dart';
 
 /// The reports of «التقارير واليومية».
 enum ReportKind {
@@ -592,7 +593,8 @@ ReportTable _preparers(
 
   bool late(Map<String, dynamic> o) {
     final took = prepTime(o);
-    if (took != null) return took > PrepCountdown.total;
+    // Judged against this order's own allowed time (10 min + 2 per item).
+    if (took != null) return took > allowedPrepDuration(orderItemCount(o));
     return orderIsDelayed(o, now: now);
   }
 
@@ -667,6 +669,7 @@ ReportTable _preparerScores(List<Map<String, dynamic>> orders) {
     ReportColumn('عدد الأصناف', width: 90),
     ReportColumn('بدء التجهيز', width: 140),
     ReportColumn('انتهاء التجهيز', width: 140),
+    ReportColumn('الوقت المسموح', width: 110),
     ReportColumn('المدة', width: 90),
     ReportColumn('تقييم الطلب', width: 100),
   ];
@@ -683,9 +686,10 @@ ReportTable _preparerScores(List<Map<String, dynamic>> orders) {
       for (final o in lines)
         [
           _shortId(o['fujitsu_order_id'] ?? o['id']),
-          '${_num(o['prep_item_count']).round() > 0 ? _num(o['prep_item_count']).round() : '—'}',
+          '${orderItemCount(o) > 0 ? orderItemCount(o) : '—'}',
           _dateTime(_time(o['prep_started_at']) ?? _time(o['created_at'])),
           _dateTime(_time(o['prep_completed_at'])),
+          '${orderAllowedPrepMinutes(o)} د',
           _minutes(durationOf(o)),
           _scoreLabel(o['prep_score_pct']),
         ],
@@ -835,6 +839,7 @@ ReportTable _followUp(List<Map<String, dynamic>> orders, DateTime now) {
       ReportColumn('العميل', width: 150),
       ReportColumn('الحالة', width: 90),
       ReportColumn('المنقضي', width: 100),
+      ReportColumn('الوقت المسموح', width: 110),
       ReportColumn('التأخير', width: 90),
       ReportColumn('المحضر', width: 110),
       ReportColumn('الطيار', width: 110),
@@ -847,6 +852,7 @@ ReportTable _followUp(List<Map<String, dynamic>> orders, DateTime now) {
           _text(o['customer_name']) ?? '—',
           reportStatusName(o['status']),
           elapsed(o),
+          '${orderAllowedPrepMinutes(o)} د',
           orderIsDelayed(o, now: now) ? 'متأخر' : '—',
           _text(o['preparer_name']) ?? '—',
           _text(o['driver_name']) ?? '—',

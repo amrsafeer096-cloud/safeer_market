@@ -6,6 +6,7 @@ import 'package:pasteboard/pasteboard.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../../core/theme/app_palette.dart';
+import '../../../../core/utils/image_watermark.dart';
 import '../../../../core/web/web_image_clipboard.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../admin/presentation/widgets/draggable_product_image.dart';
@@ -87,6 +88,11 @@ class _ProductImageViewerState extends State<ProductImageViewer> {
       'image/gif' => 'gif',
       _ => 'jpg',
     };
+    // Bake the faint Safeer logo into what is copied / shared / saved.
+    final marked = await bakeSafeerWatermark(response.bodyBytes);
+    if (marked != null) {
+      return (bytes: marked, mime: 'image/png', name: 'product.png');
+    }
     return (bytes: response.bodyBytes, mime: mime, name: 'product.$ext');
   }
 
