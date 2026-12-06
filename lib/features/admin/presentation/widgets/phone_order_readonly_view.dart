@@ -76,6 +76,7 @@ class PhoneOrderReadOnlyView extends ConsumerWidget {
       orderId: orderId,
       startedBy: startedBy,
       deliveryFee: state.deliveryFee,
+      allowPaymentChange: true,
     );
     ref.invalidate(adminOrderItemsProvider(orderId));
     ref.invalidate(takerTodayOrdersProvider);

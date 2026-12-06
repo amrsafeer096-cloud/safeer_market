@@ -165,9 +165,22 @@ class OrderEditService {
     }
   }
 
+  /// The order's current `payment_method` (null when unset).
+  Future<String?> fetchPaymentMethod(String orderId) async {
+    final row = await _client
+        .from('orders')
+        .select('payment_method')
+        .eq('id', orderId)
+        .maybeSingle();
+    return _textOrNull(row?['payment_method']);
+  }
+
+  /// Saves the items and, when [paymentMethod] is given, the new payment
+  /// method in the same transaction.
   Future<void> applyEdit({
     required String orderId,
     required List<OrderEditLine> lines,
+    String? paymentMethod,
   }) async {
     if (lines.isEmpty) {
       throw const OrderEditFailure(
@@ -180,6 +193,26 @@ class OrderEditService {
         params: {
           'p_order_id': orderId,
           'p_items': [for (final line in lines) line.toRpcJson()],
+          if (paymentMethod != null) 'p_payment_method': paymentMethod,
+        },
+      );
+    } on PostgrestException catch (e) {
+      throw OrderEditFailure(e.message);
+    }
+  }
+
+  /// Payment-only edit: changes `payment_method` and releases the edit lock,
+  /// leaving the items (and their Fujitsu sync) alone.
+  Future<void> updatePaymentMethod({
+    required String orderId,
+    required String paymentMethod,
+  }) async {
+    try {
+      await _client.rpc(
+        'update_order_payment_method',
+        params: {
+          'p_order_id': orderId,
+          'p_payment_method': paymentMethod,
         },
       );
     } on PostgrestException catch (e) {

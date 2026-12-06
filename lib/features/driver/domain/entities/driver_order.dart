@@ -13,7 +13,12 @@ class DriverOrder {
     this.latitude,
     this.longitude,
     this.deliveryInstructions = const [],
+    this.paymentMethod,
   });
+
+  /// Raw `orders.payment_method` (what the driver collects it as); updates
+  /// when staff edit the order.
+  final String? paymentMethod;
 
   final String id;
   final DateTime createdAt;

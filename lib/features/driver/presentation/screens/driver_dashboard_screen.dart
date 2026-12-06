@@ -16,6 +16,7 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../admin/presentation/widgets/admin_status_chip.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../checkout/domain/delivery_pricing.dart';
+import '../../../orders/domain/order_payment.dart';
 import '../../../orders/presentation/widgets/delivery_instruction_chips.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
 import '../../../profile/presentation/widgets/menu_tile.dart';
@@ -408,6 +409,12 @@ class _DriverOrderCardState extends ConsumerState<_DriverOrderCard> {
                       DeliveryPricing.formatDistance(distance),
                     ),
             ),
+            _InfoRow(
+              key: Key('driver-payment-${order.id}'),
+              icon: Icons.payments_outlined,
+              label: 'طريقة الدفع',
+              value: orderPaymentChoiceLabel(order.paymentMethod),
+            ),
             const SizedBox(height: 10),
             Container(
               padding: const EdgeInsets.all(12),
@@ -679,6 +686,7 @@ class _DeliveryAddress extends StatelessWidget {
 
 class _InfoRow extends StatelessWidget {
   const _InfoRow({
+    super.key,
     required this.icon,
     required this.label,
     required this.value,

@@ -14,6 +14,7 @@ import '../../../cart/domain/weight_options.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../data/order_edit_service.dart';
 import '../../domain/order_editability.dart';
+import '../../domain/order_payment.dart';
 
 /// Opens live order editing. Sets `is_being_edited` while open.
 Future<bool> showEditOrderSheet(
@@ -21,6 +22,7 @@ Future<bool> showEditOrderSheet(
   required String orderId,
   required String startedBy,
   double deliveryFee = 0,
+  bool allowPaymentChange = false,
 }) async {
   final result = await showModalBottomSheet<bool>(
     context: context,
@@ -32,6 +34,7 @@ Future<bool> showEditOrderSheet(
       orderId: orderId,
       startedBy: startedBy,
       deliveryFee: deliveryFee,
+      allowPaymentChange: allowPaymentChange,
     ),
   );
   return result == true;
@@ -43,11 +46,16 @@ class EditOrderSheet extends ConsumerStatefulWidget {
     required this.orderId,
     required this.startedBy,
     this.deliveryFee = 0,
+    this.allowPaymentChange = false,
   });
 
   final String orderId;
   final String startedBy;
   final double deliveryFee;
+
+  /// Staff only: shows «طريقة الدفع» so the payment method can be changed
+  /// together with (or without) the items.
+  final bool allowPaymentChange;
 
   @override
   ConsumerState<EditOrderSheet> createState() => _EditOrderSheetState();
@@ -64,11 +72,19 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
   var _filter = ProductSearchFilterMode.inStock;
   Timer? _debounce;
 
-  OrderEditService get _service => ref.read(orderEditServiceProvider);
+  /// The order's payment method when the sheet opened, and the one picked
+  /// now (both canonical, see [canonicalOrderPayment]).
+  String? _originalPayment;
+  String? _payment;
+  var _itemsSignature = '';
+
+  // Read once: `ref` can't be used in dispose(), where the lock is released.
+  late final OrderEditService _service;
 
   @override
   void initState() {
     super.initState();
+    _service = ref.read(orderEditServiceProvider);
     _bootstrap();
   }
 
@@ -94,11 +110,20 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
       );
       _lockHeld = true;
       final items = await _service.fetchEditableItems(widget.orderId);
+      String? payment;
+      if (widget.allowPaymentChange) {
+        payment = canonicalOrderPayment(
+          await _service.fetchPaymentMethod(widget.orderId),
+        );
+      }
       if (!mounted) return;
       setState(() {
         _lines
           ..clear()
           ..addAll(items);
+        _itemsSignature = _signatureOf(_lines);
+        _originalPayment = payment;
+        _payment = payment;
         _loading = false;
       });
     } catch (error) {
@@ -109,6 +134,19 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
       });
     }
   }
+
+  static String _signatureOf(List<OrderEditLine> lines) => [
+        for (final l in lines)
+          '${l.productId}|${l.quantity}|${l.weightInGrams}|${l.unitPrice}|'
+              '${l.trimmedNotes}',
+      ].join(';');
+
+  bool get _itemsChanged => _signatureOf(_lines) != _itemsSignature;
+
+  bool get _paymentChanged =>
+      widget.allowPaymentChange &&
+      _payment != null &&
+      _payment != _originalPayment;
 
   double get _itemsTotal =>
       _lines.fold<double>(0, (sum, line) => sum + line.lineTotal);
@@ -306,9 +344,22 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
     }
     setState(() => _saving = true);
     try {
-      // apply_order_edit → is_being_edited=false + items_updated_at=now()
-      // which enqueues fujitsu_sync_queue action=update_items.
-      await _service.applyEdit(orderId: widget.orderId, lines: _lines);
+      if (_paymentChanged && !_itemsChanged) {
+        // Only the payment method changed: leave the items (and their
+        // Fujitsu item sync) alone; the lock is released by the RPC.
+        await _service.updatePaymentMethod(
+          orderId: widget.orderId,
+          paymentMethod: _payment!,
+        );
+      } else {
+        // apply_order_edit → is_being_edited=false + items_updated_at=now()
+        // which enqueues fujitsu_sync_queue action=update_items.
+        await _service.applyEdit(
+          orderId: widget.orderId,
+          lines: _lines,
+          paymentMethod: _paymentChanged ? _payment : null,
+        );
+      }
       _lockHeld = false;
       if (!mounted) return;
       Navigator.pop(context, true);
@@ -446,6 +497,14 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
       children: [
+        if (widget.allowPaymentChange) ...[
+          _PaymentMethodSection(
+            current: _originalPayment,
+            selected: _payment,
+            onChanged: (value) => setState(() => _payment = value),
+          ),
+          const SizedBox(height: 14),
+        ],
         TextField(
           key: const Key('edit-order-search'),
           controller: _search,
@@ -514,6 +573,80 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
               onOpen: () => unawaited(_openLineEditor(line.toProduct())),
             ),
       ],
+    );
+  }
+}
+
+/// «طريقة الدفع»: the order's methods as selectable chips, pre-selected with
+/// the current one. Shows what will change once another is picked.
+class _PaymentMethodSection extends StatelessWidget {
+  const _PaymentMethodSection({
+    required this.current,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  final String? current;
+  final String? selected;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final changed = selected != null && selected != current;
+    return Container(
+      key: const Key('edit-order-payment-section'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: palette.card,
+        border: Border.all(color: palette.border),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.payments_outlined, size: 18, color: palette.accent),
+              const SizedBox(width: 6),
+              const Text(
+                'طريقة الدفع',
+                style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final choice in orderPaymentChoicesFor(current))
+                ChoiceChip(
+                  key: Key('edit-order-payment-${choice.value}'),
+                  label: Text(
+                    choice.label,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  selected: selected == choice.value,
+                  onSelected: (_) => onChanged(choice.value),
+                ),
+            ],
+          ),
+          if (changed) ...[
+            const SizedBox(height: 8),
+            Text(
+              'سيتم تغيير الدفع من «${orderPaymentChoiceLabel(current)}» '
+              'إلى «${orderPaymentChoiceLabel(selected)}»',
+              key: const Key('edit-order-payment-change-note'),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+                color: palette.accent,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

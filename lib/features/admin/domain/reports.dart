@@ -1,5 +1,6 @@
 import 'entities/order_status.dart';
 import 'order_prep_timer.dart';
+import '../../orders/domain/order_payment.dart';
 import 'order_rating.dart';
 import 'prep_time.dart';
 
@@ -838,6 +839,7 @@ ReportTable _followUp(List<Map<String, dynamic>> orders, DateTime now) {
       ReportColumn('الوقت', width: 140),
       ReportColumn('العميل', width: 150),
       ReportColumn('الحالة', width: 90),
+      ReportColumn('طريقة الدفع', width: 150),
       ReportColumn('المنقضي', width: 100),
       ReportColumn('الوقت المسموح', width: 110),
       ReportColumn('التأخير', width: 90),
@@ -851,6 +853,7 @@ ReportTable _followUp(List<Map<String, dynamic>> orders, DateTime now) {
           _dateTime(_time(o['created_at'])),
           _text(o['customer_name']) ?? '—',
           reportStatusName(o['status']),
+          orderPaymentChoiceLabel(_text(o['payment_method'])),
           elapsed(o),
           '${orderAllowedPrepMinutes(o)} د',
           orderIsDelayed(o, now: now) ? 'متأخر' : '—',

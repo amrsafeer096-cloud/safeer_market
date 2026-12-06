@@ -1861,7 +1861,7 @@ class _OrderDetailsView extends ConsumerWidget {
             title: 'تعديل الطلب',
             desc: beingEdited
                 ? 'جاري التعديل الآن'
-                : 'إضافة / حذف أصناف أو تغيير الكميات',
+                : 'إضافة / حذف أصناف أو تغيير الكميات أو طريقة الدفع',
             icon: Icons.edit_note_rounded,
             color: const Color(0xFF00897B),
             onTap: () async {
@@ -1872,8 +1872,11 @@ class _OrderDetailsView extends ConsumerWidget {
                     ? 'admin'
                     : 'taker',
                 deliveryFee: deliveryFee,
+                allowPaymentChange: true,
               );
               ref.invalidate(adminOrderItemsProvider(orderId));
+              // New payment method / total show on the card and panel now.
+              if (saved) unawaited(ref.read(liveOrdersProvider.notifier).refresh());
               if (saved && context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(

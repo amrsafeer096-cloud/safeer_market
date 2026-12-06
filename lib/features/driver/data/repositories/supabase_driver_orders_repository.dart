@@ -12,7 +12,8 @@ class SupabaseDriverOrdersRepository implements DriverOrdersRepository {
   const SupabaseDriverOrdersRepository(this._client);
 
   static const _columns = 'id, created_at, status, total_amount, delivery_fee, '
-      'address_details, delivery_instructions, delivery_latitude, '
+      'address_details, delivery_instructions, payment_method, '
+      'delivery_latitude, '
       'delivery_longitude, profiles!user_id(full_name, phone)';
 
   final SupabaseClient _client;
@@ -163,6 +164,7 @@ class SupabaseDriverOrdersRepository implements DriverOrdersRepository {
       customerName: _text(profile?['full_name']),
       customerPhone: _text(profile?['phone']),
       addressDetails: _text(row['address_details']),
+      paymentMethod: _text(row['payment_method']),
       deliveryInstructions:
           DeliveryInstructions.parse(row['delivery_instructions']),
       latitude: _toDouble(row['delivery_latitude']),
