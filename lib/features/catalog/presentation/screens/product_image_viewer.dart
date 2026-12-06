@@ -1,17 +1,15 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
-import 'package:pasteboard/pasteboard.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/utils/image_watermark.dart';
-import '../../../../core/web/web_image_clipboard.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../admin/presentation/widgets/draggable_product_image.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../../home/presentation/widgets/product_image.dart';
+import '../../../home/presentation/widgets/product_image_actions.dart';
 import '../widgets/similar_products_section.dart';
 
 /// Opens [product]'s photo on a white full-screen page, crisp at a fixed
@@ -102,33 +100,6 @@ class _ProductImageViewerState extends State<ProductImageViewer> {
     _toast(AppLocalizations.of(context)!.imageLinkCopied);
   }
 
-  Future<void> _copyImage(String url) async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    var copiedImage = false;
-    try {
-      final image = await _download(url);
-      if (kIsWeb) {
-        copiedImage = await copyImageBlobToWebClipboard(
-          image.bytes,
-          mimeType: image.mime,
-        );
-      }
-      if (!copiedImage) {
-        await Pasteboard.writeImage(image.bytes);
-        copiedImage = true;
-      }
-    } catch (_) {
-      copiedImage = false;
-    }
-    if (!copiedImage) {
-      await Clipboard.setData(ClipboardData(text: url));
-    }
-    if (!mounted) return;
-    setState(() => _busy = false);
-    _toast(copiedImage ? 'تم نسخ الصورة' : 'تم نسخ رابط الصورة');
-  }
-
   Future<void> _shareImage(String url) async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -176,11 +147,6 @@ class _ProductImageViewerState extends State<ProductImageViewer> {
                   const Spacer(),
                   if (url != null) ...[
                     IconButton.filledTonal(
-                      tooltip: 'نسخ الصورة',
-                      onPressed: _busy ? null : () => _copyImage(url),
-                      icon: const Icon(Icons.copy_rounded),
-                    ),
-                    IconButton.filledTonal(
                       tooltip: l10n.copyImageLink,
                       onPressed: _busy ? null : () => _copyLink(url),
                       icon: const Icon(Icons.link_rounded),
@@ -220,6 +186,17 @@ class _ProductImageViewerState extends State<ProductImageViewer> {
                 ),
               ),
             ),
+            if (url != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: ProductImageActions(
+                    imageUrl: url,
+                    productName: widget.product.name,
+                  ),
+                ),
+              ),
             SimilarProductsSection(product: widget.product),
             const SizedBox(height: 8),
           ],

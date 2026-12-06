@@ -3,14 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
-import 'package:pasteboard/pasteboard.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/utils/image_watermark.dart';
-import '../../../../core/web/web_image_clipboard.dart';
+import '../../../../core/utils/product_image_export.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../cart/domain/weight_options.dart';
 import '../../../home/domain/entities/product.dart';
@@ -209,28 +208,25 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
     final url = _imageUrl;
     if (url == null || _busy) return;
     setState(() => _busy = true);
-    var copiedImage = false;
-    try {
-      final image = await _download();
-      if (kIsWeb) {
-        copiedImage = await copyImageBlobToWebClipboard(
-          image.bytes,
-          mimeType: image.mime,
-        );
-      }
-      if (!copiedImage) {
-        await Pasteboard.writeImage(image.bytes);
-        copiedImage = true;
-      }
-    } catch (_) {
-      copiedImage = false;
-    }
-    if (!copiedImage) {
-      await Clipboard.setData(ClipboardData(text: url));
-    }
+    // White frame + Safeer mark baked in; web copies it as image/png (with a
+    // download fallback if the browser blocks the clipboard).
+    final result =
+        await copyWatermarkedProductImage(url, productName: _product.name);
     if (!mounted) return;
     setState(() => _busy = false);
-    _toast(copiedImage ? 'تم نسخ الصورة' : 'تم نسخ رابط الصورة');
+    _toast(productImageCopyMessage(result));
+  }
+
+  /// Downloads the framed, watermarked image as a PNG.
+  Future<void> _saveImage() async {
+    final url = _imageUrl;
+    if (url == null || _busy) return;
+    setState(() => _busy = true);
+    final ok =
+        await saveWatermarkedProductImage(url, productName: _product.name);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    _toast(ok ? 'تم حفظ الصورة' : 'تعذّر حفظ الصورة');
   }
 
   /// Shares the picture as a file (WhatsApp, save…), or its link if the
@@ -711,7 +707,19 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
                       icon: const Icon(Icons.copy_rounded, size: 18),
                       label: const FittedBox(
                         fit: BoxFit.scaleDown,
-                        child: Text('نسخ الصورة / الرابط'),
+                        child: Text('نسخ الصورة'),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const Key('product-dialog-save-image'),
+                      onPressed: hasImage && !_busy ? _saveImage : null,
+                      icon: const Icon(Icons.download_rounded, size: 18),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('حفظ الصورة'),
                       ),
                     ),
                   ),

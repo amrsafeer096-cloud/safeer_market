@@ -105,19 +105,17 @@ class _DraggableProductImageState extends State<DraggableProductImage> {
       if (widget.onTap == null) return placeholder;
       return GestureDetector(onTap: widget.onTap, child: placeholder);
     }
-    return Stack(
-      children: [
-        Padding(
-          padding: widget.padding,
-          child: HtmlElementView(
-            key: ValueKey(viewType),
-            viewType: viewType,
-          ),
+    // White frame + brand mark above the native <img>; the mark ignores
+    // pointers so dragging and right-click → Copy image keep working.
+    // Skipped under 56 px.
+    return SafeerWatermarkFrame(
+      child: Padding(
+        padding: widget.padding,
+        child: HtmlElementView(
+          key: ValueKey(viewType),
+          viewType: viewType,
         ),
-        // Brand mark over the native <img>; ignores pointers so dragging and
-        // right-click → Copy image keep working. Skipped under 56 px.
-        const Positioned.fill(child: SafeerWatermark()),
-      ],
+      ),
     );
   }
 }

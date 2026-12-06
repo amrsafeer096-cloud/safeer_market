@@ -2,9 +2,10 @@ import 'package:flutter/material.dart';
 
 import 'product_image.dart';
 
-/// A [ProductImage] with the faint Safeer Market logo over a corner of the
-/// loaded photo (see `SafeerWatermark`). Placeholders and images narrower
-/// than 56 px stay clean.
+/// A [ProductImage] in a pure-white frame with the Safeer Market logo
+/// floating in the top-right corner above the photo (see
+/// `SafeerWatermarkFrame`). Placeholders and images narrower than 56 px stay
+/// clean.
 class WatermarkedProductImage extends StatelessWidget {
   const WatermarkedProductImage({
     super.key,

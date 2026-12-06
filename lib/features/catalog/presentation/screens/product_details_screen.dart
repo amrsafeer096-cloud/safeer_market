@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
+import '../../../../core/utils/product_image_export.dart';
 import '../../../../core/widgets/mobile_frame.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../cart/domain/entities/cart_item.dart';
@@ -70,6 +71,7 @@ class _ProductDetailsViewState extends ConsumerState<_ProductDetailsView> {
   final GlobalKey<CartIconKey> _cartKey = GlobalKey<CartIconKey>();
   final GlobalKey _imageKey = GlobalKey();
   bool _isUploadingImage = false;
+  bool _isCopyingImage = false;
   String? _currentImageUrl; // متغير جديد لعرض الصورة اللحظية
 
   @override
@@ -129,6 +131,43 @@ class _ProductDetailsViewState extends ConsumerState<_ProductDetailsView> {
     } finally {
       if (mounted) setState(() => _isUploadingImage = false);
     }
+  }
+
+  void _imageToast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        duration: const Duration(seconds: 2),
+        content: Text(message),
+      ));
+  }
+
+  /// «نسخ الصورة»: the photo on a white frame with the Safeer mark baked in,
+  /// ready to paste (Ctrl+V) into WhatsApp.
+  Future<void> _copyProductImage() async {
+    final url = _currentImageUrl?.trim();
+    if (url == null || _isCopyingImage) return;
+    setState(() => _isCopyingImage = true);
+    final result = await copyWatermarkedProductImage(
+      url,
+      productName: widget.product.name,
+    );
+    if (mounted) setState(() => _isCopyingImage = false);
+    _imageToast(productImageCopyMessage(result));
+  }
+
+  /// «حفظ الصورة»: downloads the same framed, watermarked PNG.
+  Future<void> _saveProductImage() async {
+    final url = _currentImageUrl?.trim();
+    if (url == null || _isCopyingImage) return;
+    setState(() => _isCopyingImage = true);
+    final ok = await saveWatermarkedProductImage(
+      url,
+      productName: widget.product.name,
+    );
+    if (mounted) setState(() => _isCopyingImage = false);
+    _imageToast(ok ? 'تم حفظ الصورة' : 'تعذّر حفظ الصورة');
   }
 
   void _showImagePickerOptions() {
@@ -294,6 +333,36 @@ class _ProductDetailsViewState extends ConsumerState<_ProductDetailsView> {
                                   ),
                                 ),
                               ),
+                              if (Product.isValidImageUrl(_currentImageUrl) &&
+                                  !_isUploadingImage)
+                                PositionedDirectional(
+                                  bottom: 12,
+                                  end: 12,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _GlassCircleButton(
+                                        key: const Key(
+                                            'product-details-copy-image'),
+                                        icon: Icons.copy_rounded,
+                                        tooltip: 'نسخ الصورة',
+                                        onPressed: _isCopyingImage
+                                            ? null
+                                            : _copyProductImage,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      _GlassCircleButton(
+                                        key: const Key(
+                                            'product-details-save-image'),
+                                        icon: Icons.download_rounded,
+                                        tooltip: 'حفظ الصورة',
+                                        onPressed: _isCopyingImage
+                                            ? null
+                                            : _saveProductImage,
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               if (isAdmin)
                                 PositionedDirectional(
                                   bottom: 12,
@@ -335,6 +404,7 @@ class _ProductDetailsViewState extends ConsumerState<_ProductDetailsView> {
 
 class _GlassCircleButton extends StatelessWidget {
   const _GlassCircleButton({
+    super.key,
     this.icon,
     this.child,
     this.onPressed,

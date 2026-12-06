@@ -6,3 +6,8 @@ Future<bool> copyImageBlobToWebClipboard(
   String mimeType = 'image/png',
 }) async =>
     false;
+
+Future<bool> copyImageFutureToWebClipboard(
+  Future<({Uint8List bytes, String mime})> image,
+) async =>
+    false;

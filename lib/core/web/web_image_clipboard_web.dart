@@ -20,6 +20,48 @@ Future<bool> copyImageBlobToWebClipboard(
   }
 }
 
+/// Like [copyImageBlobToWebClipboard], but the clipboard item is created
+/// right away from a promise of the PNG, so the browser still counts it as
+/// part of the user's click while the image is being fetched and composited
+/// (Safari and Chrome both accept a `Promise<Blob>` in a `ClipboardItem`).
+///
+/// Returns false when the write is refused (no permission, no support) or
+/// [image] fails; the caller then falls back to a download.
+Future<bool> copyImageFutureToWebClipboard(
+  Future<({Uint8List bytes, String mime})> image,
+) async {
+  try {
+    final clipboard = js_util.getProperty(html.window.navigator, 'clipboard');
+    final ctor = js_util.getProperty(html.window, 'ClipboardItem');
+    if (clipboard == null || ctor == null) return false;
+
+    // new Promise((resolve, reject) => …) settled by the Dart future.
+    final promiseCtor = js_util.getProperty(html.window, 'Promise');
+    final blob = js_util.callConstructor(promiseCtor, [
+      js_util.allowInterop((Object resolve, Object reject) {
+        image
+            .then((loaded) => _ensurePngBlob(loaded.bytes, loaded.mime))
+            .then<void>(
+              (png) => js_util.callMethod<void>(resolve, 'call', [null, png]),
+              onError: (Object error) => js_util
+                  .callMethod<void>(reject, 'call', [null, '$error']),
+            );
+      }),
+    ]);
+    final props = js_util.newObject<Object>();
+    js_util.setProperty(props, 'image/png', blob);
+    final item = js_util.callConstructor(ctor, [props]);
+    final arrayCtor = js_util.getProperty(html.window, 'Array');
+    final items = js_util.callConstructor(arrayCtor, [item]);
+    await js_util.promiseToFuture<void>(
+      js_util.callMethod(clipboard, 'write', [items]),
+    );
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 Future<html.Blob> _ensurePngBlob(Uint8List bytes, String mime) async {
   if (mime == 'image/png') {
     return html.Blob([bytes], 'image/png');

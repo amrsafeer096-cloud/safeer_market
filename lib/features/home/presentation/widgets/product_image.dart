@@ -24,7 +24,8 @@ class ProductImage extends StatelessWidget {
     this.watermarkAlignment = Alignment.topRight,
   });
 
-  /// Lays the Safeer logo over the loaded photo (not over placeholders).
+  /// Puts the loaded photo in a pure-white frame with the Safeer logo in the
+  /// top-right band above it (not on placeholders).
   /// Use `WatermarkedProductImage` rather than setting this directly.
   final bool watermark;
   final Alignment watermarkAlignment;
@@ -116,12 +117,11 @@ class ProductImage extends StatelessWidget {
               ),
             );
             if (!watermark) return photo;
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                photo,
-                SafeerWatermark(alignment: watermarkAlignment),
-              ],
+            // White frame + the brand mark above the photo (thumbnails under
+            // 56 px stay untouched).
+            return SafeerWatermarkFrame(
+              alignment: watermarkAlignment,
+              child: photo,
             );
           },
           placeholder: (context, _) => _Placeholder(

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../domain/entities/product.dart';
+import 'product_image_actions.dart';
 import 'watermarked_product_image.dart';
 
 /// Full-screen prep lightbox: white canvas + pinch-zoom + name/barcode.
@@ -139,6 +140,13 @@ class _ProductImageLightbox extends StatelessWidget {
                             ),
                           ),
                         ],
+                        const SizedBox(height: 14),
+                        // Copies / saves the framed image with the logo baked in.
+                        ProductImageActions(
+                          imageUrl: imageUrl,
+                          productName: productName,
+                          onDark: true,
+                        ),
                       ],
                     ),
                   ),
