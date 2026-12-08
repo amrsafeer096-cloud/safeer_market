@@ -65,6 +65,35 @@ abstract final class WeightOptions {
   /// Exact kg for storage/sync (3 decimal places = whole grams).
   static double kgOf(int grams) => grams / 1000.0;
 
+  /// Quick target-price chips on the weight ↔ price picker (EGP).
+  static const priceQuickPicks = [25.0, 50.0, 100.0];
+
+  /// Grams that cost about [price] at [pricePerKilo], rounded to the nearest
+  /// whole gram (e.g. 50 ÷ 825 → 61 g). Null when the inputs can't produce a
+  /// positive weight inside [maxGramsLimit].
+  static int? gramsForPrice(
+    double pricePerKilo,
+    double price, {
+    int maxGramsLimit = maxGrams,
+  }) {
+    if (pricePerKilo <= 0 || price <= 0) return null;
+    final grams = (price / pricePerKilo * 1000).round();
+    if (grams < 1 || grams > maxGramsLimit) return null;
+    return grams;
+  }
+
+  /// «50.00» for the editable price field.
+  static String formatPriceInput(double price) => price.toStringAsFixed(2);
+
+  /// Parse a typed EGP amount (Arabic digits / commas allowed).
+  static double? parsePriceInput(String raw) {
+    final normalized = normalizeDecimalInput(raw);
+    if (normalized.isEmpty || normalized == '.') return null;
+    final value = double.tryParse(normalized);
+    if (value == null || value <= 0) return null;
+    return value;
+  }
+
   static String label(int grams) {
     final l10n = L10n.current;
     if (grams < 1000) return l10n.gramsValue('$grams');

@@ -73,17 +73,24 @@ class ProductDetailsDialog extends ConsumerStatefulWidget {
 
 class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
   late final _quantity = TextEditingController(
-    text: '${(widget.initialQuantity ?? 1).clamp(1, PhoneOrderState.maxQuantity)}',
+    text:
+        '${(widget.initialQuantity ?? 1).clamp(1, PhoneOrderState.maxQuantity)}',
   );
   final _quantityFocus = FocusNode();
   final _weight = TextEditingController();
   final _weightFocus = FocusNode();
+  final _price = TextEditingController();
+  final _priceFocus = FocusNode();
   late final _notes = TextEditingController(text: widget.initialNotes ?? '');
   var _busy = false;
   String? _error;
   var _unit = _WeightUnit.kilo;
   int? _selectedQuickPick;
+  double? _selectedPricePick;
   String? _uploadedImageUrl;
+
+  /// Blocks recursive weight ↔ price listener updates.
+  var _isUpdatingFields = false;
 
   Product get _product => widget.product;
   String? get _imageUrl {
@@ -102,9 +109,14 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
         maxGramsLimit: WeightOptions.adminMaxGrams,
       );
 
+  double get _pricePerKg => _product.effectivePrice;
+
   bool get _canSubmitWeight {
+    if (_pricePerKg <= 0) return false;
     final g = _effectiveGrams;
-    return g != null && g > 0;
+    if (g == null || g <= 0) return false;
+    final entered = WeightOptions.parsePriceInput(_price.text);
+    return entered != null && entered > 0;
   }
 
   static String _formatKg(int grams) => WeightOptions.kgOf(grams)
@@ -112,17 +124,69 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
       .replaceFirst(RegExp(r'0+$'), '')
       .replaceFirst(RegExp(r'\.$'), '');
 
+  String _weightTextFor(int grams) =>
+      _unit == _WeightUnit.kilo ? _formatKg(grams) : '$grams';
+
   void _fillWeight(int grams, {required bool selectChip}) {
     _selectedQuickPick =
         selectChip && WeightOptions.adminQuickPicksInGrams.contains(grams)
             ? grams
             : null;
     _unit = _WeightUnit.kilo;
+    _isUpdatingFields = true;
     _weight.text = _formatKg(grams);
     _weight.selection = TextSelection(
       baseOffset: 0,
       extentOffset: _weight.text.length,
     );
+    _isUpdatingFields = false;
+    _syncPriceFromWeight(grams);
+  }
+
+  void _syncPriceFromWeight(int? grams) {
+    if (_isUpdatingFields) return;
+    _isUpdatingFields = true;
+    try {
+      if (grams == null || grams <= 0 || _pricePerKg <= 0) {
+        _price.text = '';
+        _selectedPricePick = null;
+        return;
+      }
+      final price = WeightOptions.priceFor(_pricePerKg, grams);
+      _price.text = WeightOptions.formatPriceInput(price);
+      _selectedPricePick =
+          WeightOptions.priceQuickPicks.contains(price) ? price : null;
+    } finally {
+      _isUpdatingFields = false;
+    }
+  }
+
+  void _syncWeightFromPrice(double? price) {
+    if (_isUpdatingFields) return;
+    _isUpdatingFields = true;
+    try {
+      if (price == null || price <= 0 || _pricePerKg <= 0) {
+        _weight.text = '';
+        _selectedQuickPick = null;
+        return;
+      }
+      final grams = WeightOptions.gramsForPrice(
+        _pricePerKg,
+        price,
+        maxGramsLimit: WeightOptions.adminMaxGrams,
+      );
+      if (grams == null) {
+        _selectedQuickPick = null;
+        return;
+      }
+      _weight.text = _weightTextFor(grams);
+      _selectedQuickPick =
+          WeightOptions.adminQuickPicksInGrams.contains(grams) ? grams : null;
+      _selectedPricePick =
+          WeightOptions.priceQuickPicks.contains(price) ? price : null;
+    } finally {
+      _isUpdatingFields = false;
+    }
   }
 
   @override
@@ -158,6 +222,8 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
     _quantityFocus.dispose();
     _weight.dispose();
     _weightFocus.dispose();
+    _price.dispose();
+    _priceFocus.dispose();
     _notes.dispose();
     super.dispose();
   }
@@ -280,7 +346,8 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
     if (quantity == null ||
         quantity < 1 ||
         quantity > PhoneOrderState.maxQuantity) {
-      setState(() => _error = 'أدخل كمية من 1 إلى ${PhoneOrderState.maxQuantity}');
+      setState(
+          () => _error = 'أدخل كمية من 1 إلى ${PhoneOrderState.maxQuantity}');
       _quantityFocus.requestFocus();
       return;
     }
@@ -297,10 +364,16 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
 
   void _addWeight() {
     final grams = _effectiveGrams;
-    if (grams == null || grams <= 0) {
+    if (grams == null || grams <= 0 || _pricePerKg <= 0) {
       setState(() => _error =
           'أدخل وزناً من 0.001 إلى ${WeightOptions.adminMaxKg.toStringAsFixed(0)} كيلو');
       _weightFocus.requestFocus();
+      return;
+    }
+    final entered = WeightOptions.parsePriceInput(_price.text);
+    if (entered == null || entered <= 0) {
+      setState(() => _error = 'أدخل سعراً مطلوباً أكبر من صفر');
+      _priceFocus.requestFocus();
       return;
     }
     final messenger = ScaffoldMessenger.of(context);
@@ -323,7 +396,20 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
     _weightFocus.requestFocus();
   }
 
+  void _onPricePick(double price) {
+    setState(() {
+      _error = null;
+      _selectedPricePick = price;
+      _syncWeightFromPrice(price);
+      _isUpdatingFields = true;
+      _price.text = WeightOptions.formatPriceInput(price);
+      _isUpdatingFields = false;
+    });
+    _weightFocus.requestFocus();
+  }
+
   void _onWeightChanged(String _) {
+    if (_isUpdatingFields) return;
     final grams = _effectiveGrams;
     setState(() {
       _error = null;
@@ -331,20 +417,29 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
           grams != null && WeightOptions.adminQuickPicksInGrams.contains(grams)
               ? grams
               : null;
+      _syncPriceFromWeight(grams);
+    });
+  }
+
+  void _onPriceChanged(String _) {
+    if (_isUpdatingFields) return;
+    final price = WeightOptions.parsePriceInput(_price.text);
+    setState(() {
+      _error = null;
+      _selectedPricePick =
+          price != null && WeightOptions.priceQuickPicks.contains(price)
+              ? price
+              : null;
+      _syncWeightFromPrice(price);
     });
   }
 
   Widget _weightEntry(AppPalette palette) {
-    final effective = _effectiveGrams;
-    final price = effective == null
-        ? 0.0
-        : WeightOptions.priceFor(_product.effectivePrice, effective);
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'اختر الوزن أو اكتبه',
+          'اختر الوزن أو اكتبه — أو اكتب السعر المطلوب',
           style: TextStyle(
             fontWeight: FontWeight.w800,
             fontSize: 13,
@@ -391,14 +486,12 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: true,
                 ),
-                textInputAction: TextInputAction.done,
+                textInputAction: TextInputAction.next,
                 inputFormatters: [
                   _WeightInputFormatter(inKilos: _unit == _WeightUnit.kilo),
                 ],
                 onChanged: _onWeightChanged,
-                onSubmitted: (_) {
-                  if (_canSubmitWeight) _addWeight();
-                },
+                onSubmitted: (_) => _priceFocus.requestFocus(),
                 decoration: InputDecoration(
                   hintText:
                       _unit == _WeightUnit.kilo ? 'مثال: 0.125' : 'مثال: 125',
@@ -437,13 +530,14 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
                 setState(() {
                   _unit = unit;
                   if (current != null) {
-                    _weight.text = unit == _WeightUnit.kilo
-                        ? _formatKg(current)
-                        : '$current';
+                    _isUpdatingFields = true;
+                    _weight.text = _weightTextFor(current);
                     _weight.selection = TextSelection(
                       baseOffset: 0,
                       extentOffset: _weight.text.length,
                     );
+                    _isUpdatingFields = false;
+                    _syncPriceFromWeight(current);
                   }
                 });
                 _weightFocus.requestFocus();
@@ -452,27 +546,50 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
           ],
         ),
         const SizedBox(height: 10),
-        Row(
+        TextField(
+          key: const Key('product-dialog-weight-price'),
+          controller: _price,
+          focusNode: _priceFocus,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          textInputAction: TextInputAction.done,
+          textDirection: TextDirection.rtl,
+          inputFormatters: const [_PriceInputFormatter()],
+          onChanged: _onPriceChanged,
+          onSubmitted: (_) {
+            if (_canSubmitWeight) _addWeight();
+          },
+          decoration: const InputDecoration(
+            labelText: 'السعر المطلوب (ج.م)',
+            hintText: 'مثال: 50.00',
+            isDense: true,
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
           children: [
-            Expanded(
-              child: Text(
-                'السعر',
-                style: TextStyle(
-                  fontSize: 14,
+            for (final amount in WeightOptions.priceQuickPicks)
+              ChoiceChip(
+                key: Key('product-dialog-price-chip-${amount.toInt()}'),
+                label: Text('${amount.toInt()} ج.م'),
+                selected: _selectedPricePick == amount,
+                showCheckmark: false,
+                selectedColor: AppColors.primary,
+                backgroundColor: palette.card,
+                labelStyle: TextStyle(
                   fontWeight: FontWeight.w700,
-                  color: palette.muted,
+                  color: _selectedPricePick == amount
+                      ? AppColors.onPrimary
+                      : palette.onSurface,
                 ),
+                side: BorderSide(
+                  color: palette.accent.withValues(alpha: 0.15),
+                ),
+                shape: const StadiumBorder(),
+                onSelected: (_) => _onPricePick(amount),
               ),
-            ),
-            Text(
-              AppCurrency.of(price),
-              key: const Key('product-dialog-weight-price'),
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w900,
-                color: _canSubmitWeight ? AppColors.secondary : palette.muted,
-              ),
-            ),
           ],
         ),
         const SizedBox(height: 10),
@@ -599,8 +716,8 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
                     child: FilledButton.icon(
                       key: const Key('product-dialog-add'),
                       onPressed: _addBulk,
-                      icon: const Icon(Icons.add_shopping_cart_rounded,
-                          size: 18),
+                      icon:
+                          const Icon(Icons.add_shopping_cart_rounded, size: 18),
                       label: const Text('إضافة للسلة'),
                     ),
                   ),
@@ -634,8 +751,7 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
                   ),
                   IconButton(
                     key: const Key('product-dialog-copy-name'),
-                    tooltip:
-                        AppLocalizations.of(context)!.adminCopyProductName,
+                    tooltip: AppLocalizations.of(context)!.adminCopyProductName,
                     visualDensity: VisualDensity.compact,
                     onPressed: _copyName,
                     icon: Icon(Icons.copy, size: 16, color: palette.accent),
@@ -746,7 +862,8 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
                       label: 'الباركود',
                       value: barcode.isEmpty ? '—' : barcode,
                       direction: TextDirection.ltr,
-                      onTap: barcode.isEmpty ? null : () => _copyBarcode(barcode),
+                      onTap:
+                          barcode.isEmpty ? null : () => _copyBarcode(barcode),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -833,6 +950,46 @@ class _WeightInputFormatter extends TextInputFormatter {
       }
     }
 
+    if (normalized == newValue.text) return newValue;
+    return TextEditingValue(
+      text: normalized,
+      selection: TextSelection.collapsed(offset: normalized.length),
+    );
+  }
+}
+
+/// Digits + up to 2 decimal places for an EGP amount.
+class _PriceInputFormatter extends TextInputFormatter {
+  const _PriceInputFormatter();
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final normalized = WeightOptions.normalizeDecimalInput(newValue.text);
+    if (normalized.isEmpty) {
+      return newValue.copyWith(
+        text: '',
+        selection: const TextSelection.collapsed(offset: 0),
+      );
+    }
+    if (normalized == '.') {
+      return const TextEditingValue(
+        text: '0.',
+        selection: TextSelection.collapsed(offset: 2),
+      );
+    }
+    final parts = normalized.split('.');
+    if (parts.length > 2) return oldValue;
+    if (!RegExp(r'^\d*\.?\d*$').hasMatch(normalized)) return oldValue;
+    if (parts.length == 2 && parts[1].length > 2) {
+      final clipped = '${parts[0]}.${parts[1].substring(0, 2)}';
+      return TextEditingValue(
+        text: clipped,
+        selection: TextSelection.collapsed(offset: clipped.length),
+      );
+    }
     if (normalized == newValue.text) return newValue;
     return TextEditingValue(
       text: normalized,

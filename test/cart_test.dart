@@ -341,7 +341,10 @@ void main() {
     await tester.tap(find.text('500 جرام'));
     await tester.pump();
     expect(
-      tester.widget<Text>(find.byKey(const Key('weight-sheet-price'))).data,
+      tester
+          .widget<TextField>(find.byKey(const Key('weight-sheet-price')))
+          .controller!
+          .text,
       contains('125.00'),
     );
     await tester.tap(find.text('250 جرام'));
