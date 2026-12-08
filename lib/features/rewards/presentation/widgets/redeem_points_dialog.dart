@@ -142,7 +142,9 @@ class _RedeemPointsDialogState extends ConsumerState<RedeemPointsDialog> {
           ],
           const SizedBox(height: 8),
           Text(
-            l10n.redeemQrSubtitle,
+            Localizations.localeOf(context).languageCode == 'ar'
+                ? 'اعرض الكود على الكاشير. يُغلق تلقائياً بعد إتمام الاستبدال.'
+                : 'Show this code to the cashier. It closes automatically after redemption.',
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 13),
           ),

@@ -9,6 +9,7 @@ import '../../../../core/widgets/mobile_frame.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
+import '../../domain/loyalty_redemption.dart';
 import '../../domain/daily_game_cooldown.dart';
 import '../providers/daily_game_providers.dart';
 import '../providers/rewards_providers.dart';
@@ -20,10 +21,14 @@ class RewardsScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    const minRedeemPoints = 2500;
     final signedIn = ref.watch(isSignedInProvider);
     final canRedeemForCustomers =
         ref.watch(userRoleProvider).valueOrNull?.canRedeemLoyalty ?? false;
     final pointsAsync = ref.watch(loyaltyPointsProvider);
+    final points = pointsAsync.valueOrNull ?? 0;
+    final canRedeem = signedIn && points >= minRedeemPoints;
+    final remain = (minRedeemPoints - points).clamp(0, minRedeemPoints);
     final l10n = AppLocalizations.of(context)!;
     final palette = context.palette;
     final bypassCooldown = ref.watch(gameCooldownBypassedProvider);
@@ -42,8 +47,7 @@ class RewardsScreen extends ConsumerWidget {
                   pointsAsync.valueOrNull == null &&
                   pointsAsync.isLoading,
               error: pointsAsync.hasError,
-              onRetry: () =>
-                  ref.read(loyaltyPointsProvider.notifier).refresh(),
+              onRetry: () => ref.read(loyaltyPointsProvider.notifier).refresh(),
             ),
             if (signedIn)
               Padding(
@@ -52,7 +56,9 @@ class RewardsScreen extends ConsumerWidget {
                   height: 52,
                   child: FilledButton.icon(
                     key: const Key('redeem-points'),
-                    onPressed: () => showRedeemPointsDialog(context, ref),
+                    onPressed: canRedeem
+                        ? () => showRedeemPointsDialog(context, ref)
+                        : null,
                     icon: const Icon(Icons.qr_code_2_rounded),
                     label: Text(
                       l10n.redeemPoints,
@@ -65,6 +71,18 @@ class RewardsScreen extends ConsumerWidget {
                         borderRadius: BorderRadius.circular(16),
                       ),
                     ),
+                  ),
+                ),
+              ),
+            if (signedIn && !canRedeem)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                child: Text(
+                  'الحد الأدنى لاستبدال النقاط 2500 نقطة (متبقي $remain نقطة)',
+                  style: TextStyle(
+                    color: palette.muted,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
@@ -225,9 +243,7 @@ class _LoyaltyHistorySection extends ConsumerWidget {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  tx.note?.isNotEmpty == true
-                                      ? tx.note!
-                                      : _typeLabel(tx.type),
+                                  _customerSafeLabel(tx),
                                   style: const TextStyle(
                                     fontWeight: FontWeight.w800,
                                     fontSize: 13.5,
@@ -273,6 +289,16 @@ class _LoyaltyHistorySection extends ConsumerWidget {
         'expire' => 'انتهاء صلاحية',
         _ => type,
       };
+
+  /// Keeps customer-facing history points-only (no EGP conversion snippets).
+  static String _customerSafeLabel(LoyaltyTransaction tx) {
+    final note = tx.note?.trim();
+    if (note == null || note.isEmpty) return _typeLabel(tx.type);
+    final hasMoneyHint =
+        RegExp(r'(?:ج\.?م|جنيه|egp|insta|discount)', caseSensitive: false)
+            .hasMatch(note);
+    return hasMoneyHint ? _typeLabel(tx.type) : note;
+  }
 
   static String _fmtDate(DateTime d) {
     final dd = d.day.toString().padLeft(2, '0');
@@ -372,9 +398,8 @@ class _GameCard extends StatelessWidget {
                                 : subtitle,
                             style: TextStyle(
                               fontSize: 13,
-                              color: locked
-                                  ? AppColors.secondary
-                                  : palette.muted,
+                              color:
+                                  locked ? AppColors.secondary : palette.muted,
                               fontWeight:
                                   locked ? FontWeight.w800 : FontWeight.w500,
                               fontFeatures: locked

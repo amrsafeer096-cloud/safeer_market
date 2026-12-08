@@ -1,0 +1,199 @@
+﻿Resolving dependencies...
+Downloading packages...
+  _flutterfire_internals 1.3.77 (1.4.0 available)
+  android_file_picker 2.1.3 (2.3.0 available)
+  app_links_linux 1.0.4 (1.0.5 available)
+  archive 4.3.0 (4.7.1 available)
+  cached_network_image 4.0.4 (4.1.1 available)
+  cached_network_image_platform_interface 5.0.3 (5.0.4 available)
+  cached_network_image_web 2.0.3 (2.0.5 available)
+  cli_util 0.4.2 (0.6.2 available)
+  code_assets 2.1.0 (2.2.0 available)
+  cross_file 0.3.5+5 (0.4.0 available)
+  crypto 3.0.7 (3.0.8 available)
+  cupertino_icons 1.0.9 (2.0.0 available)
+  cupertino_ui 1.1.2 (1.1.8 available)
+  dbus 0.7.15 (0.8.1 available)
+  file_picker 13.3.2 (13.5.0 available)
+  file_picker_darwin 2.4.2 (2.6.0 available)
+  file_picker_linux 2.0.3 (2.0.6 available)
+  file_picker_platform_interface 4.2.0 (4.4.0 available)
+  file_picker_web 4.2.0 (4.2.3 available)
+  firebase_core 4.15.0 (5.2.0 available)
+  firebase_core_platform_interface 8.1.1 (8.2.0 available)
+  firebase_core_web 3.12.0 (4.2.0 available)
+  firebase_messaging 16.7.0 (17.1.0 available)
+  firebase_messaging_platform_interface 4.10.0 (4.12.0 available)
+  firebase_messaging_web 4.2.5 (4.4.0 available)
+  flutter_cache_manager 3.4.5 (3.6.0 available)
+  flutter_hooks 0.20.5 (0.21.4 available)
+  flutter_lints 5.0.0 (6.0.0 available)
+  flutter_local_notifications 18.0.1 (23.0.4 available)
+  flutter_local_notifications_linux 5.0.0 (9.0.0 available)
+  flutter_local_notifications_platform_interface 8.0.0 (13.0.0 available)
+  flutter_map 8.3.2 (8.4.0 available)
+  flutter_riverpod 2.6.1 (3.5.0 available)
+  flutter_secure_storage 10.3.4 (11.2.0 available)
+  flutter_secure_storage_darwin 0.3.2 (0.4.3 available)
+  flutter_svg 2.4.0 (2.5.1 available)
+  functions_client 2.7.1 (2.7.2 available)
+  geocoding 5.0.0 (5.1.0 available)
+  geocoding_android 5.1.0 (5.1.1 available)
+  geocoding_darwin 1.0.3 (1.1.1 available)
+  geocoding_platform_interface 5.0.0 (5.1.0 available)
+  geolocator 14.1.1 (14.2.0 available)
+  geolocator_android 5.1.1+1 (5.3.0 available)
+  geolocator_apple 2.3.14 (2.5.0 available)
+  geolocator_linux 0.2.6 (0.3.0 available)
+  geolocator_platform_interface 4.4.0 (4.5.0 available)
+  geolocator_web 4.1.4 (4.2.0 available)
+  geolocator_windows 0.2.5 (0.3.0 available)
+  go_router 14.8.1 (18.2.0 available)
+  google_fonts 6.3.3 (9.0.0 available)
+  google_maps_flutter 2.18.2 (2.20.1 available)
+  google_maps_flutter_ios 2.18.6 (2.18.7 available)
+  google_maps_flutter_platform_interface 2.17.0 (2.18.0 available)
+  google_maps_flutter_web 0.6.4+1 (0.6.5 available)
+  google_sign_in_android 7.2.18 (7.2.20 available)
+  google_sign_in_ios 6.3.8 (6.4.0 available)
+  gotrue 2.27.2 (2.27.3 available)
+  gsettings 0.2.8 (0.2.9 available)
+  image 4.10.1 (4.13.1 available)
+  image_picker_ios 0.8.13+13 (0.8.13+16 available)
+  jni 1.1.0 (1.2.1 available)
+  jni_flutter 1.0.4+1 (1.1.0 available)
+  lints 5.1.1 (6.1.0 available)
+  material_color_utilities 0.13.0 (0.13.1 available)
+  material_ui 1.6.0 (1.13.0 available)
+  objective_c 9.6.2 (9.6.4 available)
+  octo_image 2.1.2 (2.3.0 available)
+  passkeys_platform_interface 2.10.0 (2.11.0 available)
+  pasteboard 0.6.1 (0.6.2 available)
+  permission_handler 13.0.2 (13.1.1 available)
+  permission_handler_android 14.1.0 (14.2.1 available)
+  permission_handler_apple 9.6.2 (9.7.0 available)
+  permission_handler_html 0.1.4+1 (0.1.5 available)
+  permission_handler_platform_interface 4.4.1 (4.5.0 available)
+  permission_handler_windows 0.2.2 (0.2.8 available)
+  petitparser 7.1.0 (7.3.0 available)
+  posix 6.5.2 (6.5.4 available)
+  postgrest 2.9.1 (2.9.2 available)
+  proj4dart 3.0.0 (3.0.1 available)
+  qr 3.0.3 (4.0.1 available)
+  realtime_client 2.13.0 (2.13.2 available)
+  riverpod 2.6.1 (3.5.0 available)
+  shared_preferences_android 2.4.28 (2.5.5 available)
+  shared_preferences_foundation 2.5.7 (2.6.2 available)
+  sqflite 2.4.4+1 (2.4.6 available)
+  sqflite_android 2.4.4 (2.4.6 available)
+  sqflite_common 2.5.13+1 (2.5.17 available)
+  sqflite_darwin 2.4.4 (2.4.6 available)
+  sqflite_platform_interface 2.4.2 (2.4.4 available)
+  supabase 2.16.2 (2.16.6 available)
+  supabase_flutter 2.18.0 (2.18.4 available)
+  syncfusion_flutter_core 35.1.43 (35.2.17 available)
+  syncfusion_flutter_pdf 35.1.43 (35.2.17 available)
+  syncfusion_flutter_pdfviewer 35.1.43 (35.2.17 available)
+  syncfusion_flutter_signaturepad 35.1.43 (35.2.17 available)
+  syncfusion_pdfviewer_linux 35.1.43 (35.2.17 available)
+  syncfusion_pdfviewer_macos 35.1.43 (35.2.17 available)
+  syncfusion_pdfviewer_platform_interface 35.1.43 (35.2.17 available)
+  syncfusion_pdfviewer_web 35.1.43 (35.2.17 available)
+  syncfusion_pdfviewer_windows 35.1.43 (35.2.17 available)
+  synchronized 3.4.2 (3.6.1+1 available)
+  test_api 0.7.12 (0.7.16 available)
+  timezone 0.10.1 (0.11.2 available)
+  url_launcher_android 6.3.33 (6.3.35 available)
+  url_launcher_windows 3.1.6 (3.1.7 available)
+  vector_graphics 1.3.1 (1.3.2 available)
+  vector_graphics_compiler 1.3.4 (1.3.8 available)
+  vector_math 2.4.3 (2.4.4 available)
+  vm_service 15.3.0 (15.4.0 available)
+  web 1.1.1 (1.1.2 available)
+  windows_file_picker 2.0.1 (2.1.0 available)
+  xml 7.0.1 (7.2.0 available)
+  yet_another_json_isolate 2.1.1 (2.1.2 available)
+Got dependencies!
+113 packages have newer versions incompatible with dependency constraints.
+Try `flutter pub outdated` for more information.
+Compiling lib\main.dart for the Web...                          
+flutter : Wasm dry run succeeded. Consider building and testing your application with the `--wasm` flag. See docs for 
+more info: https://docs.flutter.dev/platform-integration/web/wasm
+At C:\Users\DELL\AppData\Local\Temp\ps-script-32ea226a-a4b6-4b8b-922d-93c9640a5ad7.ps1:697 char:1
++ flutter build web 2>&1 | Out-File -Encoding utf8 tmp_build_loyalty.tx ...
++ ~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Wasm dry run su...ration/web/wasm:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Use --no-wasm-dry-run to disable these warnings.
+Target dart2js failed: ProcessException: Process exited abnormally with exit code 1:
+lib/features/rewards/presentation/screens/rewards_screen.dart:293:36:
+Error: Type 'LoyaltyTransaction' not found.
+  static String _customerSafeLabel(LoyaltyTransaction tx) {
+                                   ^^^^^^^^^^^^^^^^^^
+lib/features/rewards/presentation/screens/rewards_screen.dart:293:36:
+Error: 'LoyaltyTransaction' isn't a type.
+  static String _customerSafeLabel(LoyaltyTransaction tx) {
+                                   ^^^^^^^^^^^^^^^^^^
+Error: Compilation failed.
+  Command: C:\flutter\flutter\bin\cache\dart-sdk\bin\dart.exe compile js 
+--platform-binaries=C:\flutter\flutter\bin\cache\flutter_web_sdk\kernel --invoker=flutter_tool -Ddart.vm.product=true 
+-DFLUTTER_BUILD_NAME=1.0.0 -DFLUTTER_BUILD_NUMBER=1 -DFLUTTER_VERSION=3.47.6 -DFLUTTER_CHANNEL=stable 
+-DFLUTTER_GIT_URL=https://github.com/flutter/flutter.git -DFLUTTER_FRAMEWORK_REVISION=5fc346839b 
+-DFLUTTER_ENGINE_REVISION=692136cb65 -DFLUTTER_DART_VERSION=3.13.5 -DFLUTTER_WEB_USE_SKIA=true 
+-DFLUTTER_WEB_USE_SKWASM=false 
+-DFLUTTER_WEB_CANVASKIT_URL=https://www.gstatic.com/flutter-canvaskit/692136cb6582dbfc5af3fb33c2515a069f2f66d0/ 
+--write-resources --native-null-assertions --no-source-maps -O4 --minify -o 
+C:\Users\DELL\Projects\safeer_market\.dart_tool\flutter_build\95f84f50e4e144f1d49a7b4310b885fd\app.dill 
+--packages=C:\Users\DELL\Projects\safeer_market\.dart_tool\package_config.json --cfe-only 
+C:\Users\DELL\Projects\safeer_market\.dart_tool\flutter_build\95f84f50e4e144f1d49a7b4310b885fd\main.dart
+#0      RunResult.throwException (package:flutter_tools/src/base/process.dart:153:5)
+#1      _DefaultProcessUtils.run (package:flutter_tools/src/base/process.dart:379:19)
+<asynchronous suspension>
+#2      Dart2JSTarget.build (package:flutter_tools/src/build_system/targets/web.dart:222:5)
+<asynchronous suspension>
+#3      _BuildInstance._invokeInternal (package:flutter_tools/src/build_system/build_system.dart:937:9)
+<asynchronous suspension>
+#4      Future.wait.<anonymous closure> (dart:async/future.dart:567:21)
+<asynchronous suspension>
+#5      _BuildInstance.invokeTarget (package:flutter_tools/src/build_system/build_system.dart:875:32)
+<asynchronous suspension>
+#6      Future.wait.<anonymous closure> (dart:async/future.dart:567:21)
+<asynchronous suspension>
+#7      _BuildInstance.invokeTarget (package:flutter_tools/src/build_system/build_system.dart:875:32)
+<asynchronous suspension>
+#8      Future.wait.<anonymous closure> (dart:async/future.dart:567:21)
+<asynchronous suspension>
+#9      _BuildInstance.invokeTarget (package:flutter_tools/src/build_system/build_system.dart:875:32)
+<asynchronous suspension>
+#10     FlutterBuildSystem.build (package:flutter_tools/src/build_system/build_system.dart:684:16)
+<asynchronous suspension>
+#11     WebBuilder.buildWeb (package:flutter_tools/src/web/compile.dart:107:34)
+<asynchronous suspension>
+#12     BuildWebCommand.runCommand (package:flutter_tools/src/commands/build_web.dart:293:5)
+<asynchronous suspension>
+#13     FlutterCommand.run.<anonymous closure> (package:flutter_tools/src/runner/flutter_command.dart:1663:27)
+<asynchronous suspension>
+#14     AppContext.run.<anonymous closure> (package:flutter_tools/src/base/context.dart:154:19)
+<asynchronous suspension>
+#15     CommandRunner.runCommand (package:args/command_runner.dart:212:13)
+<asynchronous suspension>
+#16     FlutterCommandRunner.runCommand.<anonymous closure> 
+(package:flutter_tools/src/runner/flutter_command_runner.dart:496:9)
+<asynchronous suspension>
+#17     AppContext.run.<anonymous closure> (package:flutter_tools/src/base/context.dart:154:19)
+<asynchronous suspension>
+#18     FlutterCommandRunner.runCommand (package:flutter_tools/src/runner/flutter_command_runner.dart:431:5)
+<asynchronous suspension>
+#19     FlutterCommandRunner.run.<anonymous closure> 
+(package:flutter_tools/src/runner/flutter_command_runner.dart:307:33)
+<asynchronous suspension>
+#20     run.<anonymous closure>.<anonymous closure> (package:flutter_tools/runner.dart:104:11)
+<asynchronous suspension>
+#21     AppContext.run.<anonymous closure> (package:flutter_tools/src/base/context.dart:154:19)
+<asynchronous suspension>
+#22     main (package:flutter_tools/executable.dart:103:3)
+<asynchronous suspension>
+
+Compiling lib\main.dart for the Web...                            ١١٤٫١s
+Error: Failed to compile application for the Web.

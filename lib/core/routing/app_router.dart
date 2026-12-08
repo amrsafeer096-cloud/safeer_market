@@ -33,6 +33,7 @@ import '../../features/rewards/presentation/screens/rewards_screen.dart';
 import '../../features/rewards/presentation/screens/scratch_card_screen.dart';
 import '../../features/rewards/presentation/screens/wheel_game_screen.dart';
 import '../../screens/puzzle_game_screen.dart';
+import '../../features/profile/presentation/screens/privacy_policy_screen.dart';
 import '../../features/profile/presentation/screens/settings_screen.dart';
 import '../../features/magazines/presentation/screens/magazines_screen.dart';
 import '../../features/notifications/presentation/screens/notifications_screen.dart';
@@ -232,6 +233,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         name: 'settings',
         pageBuilder: (context, state) =>
             _smoothPage(state, const SettingsScreen()),
+      ),
+      GoRoute(
+        path: AppRoutes.privacyPolicy,
+        name: 'privacy-policy',
+        pageBuilder: (context, state) =>
+            _smoothPage(state, const PrivacyPolicyScreen()),
       ),
       GoRoute(
         path: AppRoutes.addresses,
@@ -529,7 +536,12 @@ String? onboardingRedirect(
   required UserRole? role,
 }) {
   if (firstLaunch) {
-    const allowed = {AppRoutes.splash, AppRoutes.onboarding, AppRoutes.auth};
+    const allowed = {
+      AppRoutes.splash,
+      AppRoutes.onboarding,
+      AppRoutes.auth,
+      AppRoutes.privacyPolicy,
+    };
     return allowed.contains(location) ? null : AppRoutes.onboarding;
   }
   return location == AppRoutes.onboarding ? homeRouteFor(role) : null;
@@ -540,7 +552,11 @@ String? roleRedirect(
   UserRole? role, {
   bool hasStaffSession = false,
 }) {
-  if (location == AppRoutes.splash || location == AppRoutes.auth) return null;
+  if (location == AppRoutes.splash ||
+      location == AppRoutes.auth ||
+      location == AppRoutes.privacyPolicy) {
+    return null;
+  }
   if (location.startsWith(AppRoutes.cashierScan) &&
       !(role?.canRedeemLoyalty ?? false)) {
     return AppRoutes.home;

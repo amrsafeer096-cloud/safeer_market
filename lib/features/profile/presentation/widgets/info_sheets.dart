@@ -134,18 +134,7 @@ void showEmailDialog(BuildContext context, String? email) {
 }
 
 void showPrivacyDialog(BuildContext context) {
-  final l10n = AppLocalizations.of(context)!;
-  _showInfoDialog(
-    context,
-    icon: Icons.privacy_tip_outlined,
-    title: l10n.privacyAndTerms,
-    content: SingleChildScrollView(
-      child: Text(
-        l10n.privacyPolicyBody,
-        style: const TextStyle(fontSize: 14, height: 1.8),
-      ),
-    ),
-  );
+  context.push(AppRoutes.privacyPolicy);
 }
 
 void showHelpDialog(BuildContext context, WidgetRef ref) {

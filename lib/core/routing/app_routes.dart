@@ -9,6 +9,7 @@ abstract final class AppRoutes {
   static const orders = '/orders';
   static const favorites = '/favorites';
   static const settings = '/settings';
+  static const privacyPolicy = '/privacy-policy';
   static const addresses = '/addresses';
   static const mapPicker = '/addresses/map';
   static const addAddress = '/addresses/new';

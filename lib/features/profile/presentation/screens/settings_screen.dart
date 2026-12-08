@@ -81,8 +81,8 @@ class SettingsScreen extends ConsumerWidget {
         icon: Icons.privacy_tip_outlined,
         label: l10n.privacyAndTerms,
         value: null,
-        route: null,
-        action: () => showPrivacyDialog(context),
+        route: AppRoutes.privacyPolicy,
+        action: null,
         needsAccount: false,
       ),
     ];

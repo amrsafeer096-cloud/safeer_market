@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../../core/routing/app_routes.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/widgets/app_logo.dart';
@@ -40,6 +41,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   bool _obscurePassword = true;
   bool _googlePending = false;
   bool _finished = false;
+  bool _agreedToPrivacyPolicy = false;
 
   @override
   void initState() {
@@ -61,7 +63,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   void _toggleMode(bool isLogin) {
     if (_isLogin == isLogin) return;
     _formKey.currentState?.reset();
-    setState(() => _isLogin = isLogin);
+    setState(() {
+      _isLogin = isLogin;
+      if (isLogin) _agreedToPrivacyPolicy = false;
+    });
   }
 
   void _setEmailFormVisible(bool visible) {
@@ -94,6 +99,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
     if (_isLogin) {
       final success = await controller.signIn(email: email, password: password);
       if (success && mounted) _finish();
+      return;
+    }
+
+    if (!_agreedToPrivacyPolicy) {
+      _showMessage(
+        'يرجى الموافقة على سياسة الخصوصية والشروط أولاً للمتابعة',
+        color: AppColors.secondary,
+      );
       return;
     }
 
@@ -375,6 +388,16 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                   )
                 : const SizedBox(width: double.infinity),
           ),
+          if (!_isLogin) ...[
+            const SizedBox(height: 18),
+            _PrivacyConsentRow(
+              agreed: _agreedToPrivacyPolicy,
+              onToggle: () => setState(
+                () => _agreedToPrivacyPolicy = !_agreedToPrivacyPolicy,
+              ),
+              onOpenPolicy: () => context.push(AppRoutes.privacyPolicy),
+            ),
+          ],
           const SizedBox(height: 24),
           SizedBox(
             height: 56,
@@ -547,6 +570,90 @@ class _SignInOptions extends StatelessWidget {
           style: TextStyle(fontSize: 12, color: palette.muted),
         ),
       ],
+    );
+  }
+}
+
+class _PrivacyConsentRow extends StatelessWidget {
+  const _PrivacyConsentRow({
+    required this.agreed,
+    required this.onToggle,
+    required this.onOpenPolicy,
+  });
+
+  final bool agreed;
+  final VoidCallback onToggle;
+  final VoidCallback onOpenPolicy;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return InkWell(
+      onTap: onToggle,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              width: 24,
+              height: 24,
+              margin: const EdgeInsetsDirectional.only(top: 1, end: 10),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: agreed ? AppColors.primary : Colors.transparent,
+                border: Border.all(
+                  color: agreed
+                      ? AppColors.primary
+                      : palette.muted.withValues(alpha: 0.55),
+                  width: 2,
+                ),
+              ),
+              child: agreed
+                  ? const Icon(
+                      Icons.check_rounded,
+                      size: 15,
+                      color: Colors.white,
+                    )
+                  : null,
+            ),
+            Expanded(
+              child: Text.rich(
+                TextSpan(
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.45,
+                    color: palette.onSurface,
+                  ),
+                  children: [
+                    const TextSpan(text: 'أوافق على جميع بنود '),
+                    WidgetSpan(
+                      alignment: PlaceholderAlignment.baseline,
+                      baseline: TextBaseline.alphabetic,
+                      child: GestureDetector(
+                        onTap: onOpenPolicy,
+                        child: Text(
+                          'سياسة الخصوصية والشروط',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            height: 1.45,
+                            color: palette.accent,
+                            fontWeight: FontWeight.w800,
+                            decoration: TextDecoration.underline,
+                            decorationColor: palette.accent,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
