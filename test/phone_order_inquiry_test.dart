@@ -109,8 +109,8 @@ void main() {
     expect(find.text('6221234567890'), findsOneWidget);
     expect(find.text('المخزون: 12'), findsOneWidget);
     expect(find.textContaining('45.95'), findsWidgets);
-    // «كل الأصناف» is the starting stock scope for an inquiry.
-    expect(queries.last.filter.name, 'allItems');
+    // «المخزون الفعلي» is the starting stock scope for an inquiry.
+    expect(queries.last.filter.name, 'inStock');
 
     // Read-only: no +/-.
     expect(find.byKey(const Key('inquiry-add-p1')), findsNothing);

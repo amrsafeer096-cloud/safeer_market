@@ -2234,6 +2234,7 @@ class _OrderDetailsView extends ConsumerWidget {
       await Supabase.instance.client.from('orders').update({
         'status': OrderStatus.outForDelivery.value,
         'driver_name': assignName,
+        'picked_up_at': DateTime.now().toUtc().toIso8601String(),
       }).eq('id', orderId);
       dispatchOrderPush(
         Supabase.instance.client,

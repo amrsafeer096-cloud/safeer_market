@@ -412,6 +412,7 @@ class PhoneOrderColumn extends ConsumerWidget {
 abstract final class _SplitWidthPrefs {
   static const today = 'phone_order_today_panel_width';
   static const history = 'phone_order_history_panel_width';
+  static const todayVisible = 'phone_order_today_panel_visible';
   static const min = 180.0;
   static const max = 450.0;
   static const todayDefault = PhoneOrderTodayPanel.defaultWidth;
@@ -438,6 +439,7 @@ class _ResizableSplitBody extends ConsumerStatefulWidget {
 class _ResizableSplitBodyState extends ConsumerState<_ResizableSplitBody> {
   late double _todayWidth;
   late double _historyWidth;
+  late bool _todayVisible;
 
   @override
   void initState() {
@@ -453,6 +455,7 @@ class _ResizableSplitBodyState extends ConsumerState<_ResizableSplitBody> {
       _SplitWidthPrefs.history,
       _SplitWidthPrefs.historyDefault,
     );
+    _todayVisible = prefs?.getBool(_SplitWidthPrefs.todayVisible) ?? true;
   }
 
   static double _readWidth(
@@ -470,6 +473,12 @@ class _ResizableSplitBodyState extends ConsumerState<_ResizableSplitBody> {
     if (prefs == null) return;
     unawaited(prefs.setDouble(_SplitWidthPrefs.today, _todayWidth));
     unawaited(prefs.setDouble(_SplitWidthPrefs.history, _historyWidth));
+    unawaited(prefs.setBool(_SplitWidthPrefs.todayVisible, _todayVisible));
+  }
+
+  void _toggleTodayVisible() {
+    setState(() => _todayVisible = !_todayVisible);
+    _persist();
   }
 
   void _onTodayDrag(double dx) {
@@ -494,11 +503,51 @@ class _ResizableSplitBodyState extends ConsumerState<_ResizableSplitBody> {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        PhoneOrderTodayPanel(width: _todayWidth),
-        _ColumnResizeHandle(
-          onDrag: _onTodayDrag,
-          onDragEnd: _persist,
-        ),
+        if (_todayVisible) ...[
+          PhoneOrderTodayPanel(
+            width: _todayWidth,
+            onHide: _toggleTodayVisible,
+          ),
+          _ColumnResizeHandle(
+            onDrag: _onTodayDrag,
+            onDragEnd: _persist,
+          ),
+        ] else
+          Material(
+            color: palette.card,
+            child: InkWell(
+              key: const Key('phone-order-today-show'),
+              onTap: _toggleTodayVisible,
+              child: Tooltip(
+                message: 'إظهار طلبات اليوم',
+                child: SizedBox(
+                  width: 40,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.view_sidebar_rounded,
+                        color: palette.accent,
+                        size: 22,
+                      ),
+                      const SizedBox(height: 6),
+                      RotatedBox(
+                        quarterTurns: 3,
+                        child: Text(
+                          'إظهار طلبات اليوم',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: palette.accent,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
         if (widget.showOpenOrders) ...[
           const _OpenOrdersSidebar(),
           const VerticalDivider(width: 1),
@@ -1319,6 +1368,9 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   /// Staged +/- picks inside the search popup (not yet in the cart).
   final Map<String, StagedCartItem> _staged = {};
 
+  /// Blocks a leaked Enter from the weight dialog from also submitting search.
+  var _suppressSearchSubmit = false;
+
   /// The cart and delivery fee panel; closed, it is one summary line so the
   /// product results keep the height.
   bool _cartOpen = false;
@@ -1415,6 +1467,19 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
     _searchFocus.requestFocus();
   }
 
+  /// Restore search focus after a weight/product dialog without letting the
+  /// closing Enter also trigger [TextField.onSubmitted] / staged review.
+  void _restoreSearchFocusAfterDialog() {
+    _suppressSearchSubmit = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _restoreSearchFocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _suppressSearchSubmit = false;
+      });
+    });
+  }
+
   void _setPopupOpen(bool open) {
     if (_popupOpen == open) {
       ref.read(phoneOrderSearchOpenProvider.notifier).state = open;
@@ -1458,6 +1523,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
 
   /// Enter: staged review first; otherwise barcode → cart.
   Future<void> _onSubmitted(String text) async {
+    if (_suppressSearchSubmit) return;
     if (_staged.isNotEmpty) {
       await _openStagedReview();
       return;
@@ -1636,10 +1702,19 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   Future<void> _pickProduct(Product product) async {
     await _addProduct(context, ref, product);
     if (!mounted) return;
+    // Keep staged cache; suppress the Enter that may have closed a weight sheet.
+    _suppressSearchSubmit = true;
     _dismissSearch(clearStaged: false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _suppressSearchSubmit = false;
+      });
+    });
   }
 
-  /// Single tap opens the detail card; confirm stages into [_staged].
+  /// Single tap opens the detail card.
+  /// Unit confirm → stage into [_staged]. Weight confirm → cart directly
+  /// without touching any other pending staged items.
   Future<void> _openDetails(Product product) async {
     final staged = _staged[product.id];
     String? cartNotes;
@@ -1663,10 +1738,24 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
         _stageFromCard(product, quantity: quantity, notes: notes);
       },
       onConfirmWeight: (grams, notes) {
-        _stageFromCard(product, weightInGrams: grams, notes: notes);
+        // Straight into the active order cart — leave [_staged] intact.
+        ref.read(phoneOrderControllerProvider.notifier).setWeight(
+              product,
+              grams,
+              notes: notes,
+            );
+        _debounce?.cancel();
+        _search.clear();
+        if (!mounted) return;
+        setState(() {
+          _query = '';
+          _popupOpen = false;
+        });
+        ref.read(phoneOrderSearchOpenProvider.notifier).state = false;
       },
     );
-    if (mounted) _restoreSearchFocus();
+    if (!mounted) return;
+    _restoreSearchFocusAfterDialog();
   }
 
   @override
@@ -2645,14 +2734,20 @@ class _CartPanelState extends ConsumerState<_CartPanel> {
     void onFee(double fee) => controller.setDeliveryFee(fee);
     void onConfirm() => _confirmOrder(context, ref, widget.onPlaced);
     Future<void> onEditLine(PhoneOrderLine line) async {
-      await showCartLineEditDialog(
+      // Full «كارتة الصنف» (image / barcode / stock / weight↔price chips).
+      await showProductDetailsDialog(
         context,
-        line: line,
-        onSetQuantity: (q, notes) =>
-            controller.setQuantity(line.product, q, notes: notes),
-        onSetWeightGrams: (g, notes) =>
-            controller.setWeight(line.product, g, notes: notes),
-        onRemove: () => onDelete(line),
+        product: line.product,
+        initialNotes: line.notes,
+        initialGrams: line.weightInGrams,
+        initialQuantity: line.quantity,
+        onAddQuantity: (quantity, notes) {
+          controller.setQuantity(line.product, quantity, notes: notes);
+        },
+        onConfirmWeight: (grams, notes) {
+          controller.setWeight(line.product, grams, notes: notes);
+        },
+        onRemoveFromCart: () => onDelete(line),
       );
     }
 
@@ -3030,8 +3125,10 @@ class _CartLine extends StatelessWidget {
       borderRadius: BorderRadius.circular(10),
       child: InkWell(
         key: Key('phone-order-cart-line-$id'),
-        onTap: onSelect,
-        onDoubleTap: onEdit,
+        onTap: () {
+          onSelect?.call();
+          onEdit();
+        },
         borderRadius: BorderRadius.circular(10),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),

@@ -121,7 +121,7 @@ void main() {
 
   testWidgets('typing a target price fills weight (nearest gram)',
       (tester) async {
-    await _pumpSheet(tester, fastAdminEntry: true);
+    final result = await _pumpSheet(tester, fastAdminEntry: true);
 
     await tester.enterText(find.byKey(const Key('weight-sheet-price')), '50');
     await tester.pump();
@@ -135,11 +135,11 @@ void main() {
       isNotNull,
     );
 
+    // Admin one-tap: price chip calculates grams and submits immediately.
     await tester.tap(find.byKey(const Key('weight-sheet-price-chip-100')));
-    await tester.pump();
-    // 100 / 825 → 121 g → 0.121 kg.
-    expect(_weightText(tester), '0.121');
-    expect(_priceText(tester), '100.00');
+    await tester.pumpAndSettle();
+    // 100 / 825 → 121 g.
+    expect(result.value?.grams, 121);
   });
 
   testWidgets('price → جرام unit shows whole grams; submit stores grams',

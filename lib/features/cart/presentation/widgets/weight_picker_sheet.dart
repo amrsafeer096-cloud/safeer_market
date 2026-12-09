@@ -252,14 +252,9 @@ class _WeightPickerSheetState extends State<WeightPickerSheet> {
 
   void _selectPreset(int grams) {
     if (widget.fastAdminEntry) {
-      setState(() {
-        _fillAdmin(grams, selectChip: true);
-        _customCtrl.selection = TextSelection(
-          baseOffset: 0,
-          extentOffset: _customCtrl.text.length,
-        );
-      });
-      _customFocus.requestFocus();
+      // One-tap: pick weight → sync price → return selection immediately.
+      _fillAdmin(grams, selectChip: true);
+      _submit();
       return;
     }
     setState(() {
@@ -271,16 +266,19 @@ class _WeightPickerSheetState extends State<WeightPickerSheet> {
   }
 
   void _selectPricePick(double price) {
-    setState(() {
-      _selectedPricePick = price;
-      _syncWeightFromPrice(price);
-      // Keep the typed amount exactly as the chip (not the re-priced total).
-      if (!_isUpdatingFields) {
-        _isUpdatingFields = true;
-        _priceCtrl.text = WeightOptions.formatPriceInput(price);
-        _isUpdatingFields = false;
-      }
-    });
+    _selectedPricePick = price;
+    _syncWeightFromPrice(price);
+    // Keep the typed amount exactly as the chip (not the re-priced total).
+    if (!_isUpdatingFields) {
+      _isUpdatingFields = true;
+      _priceCtrl.text = WeightOptions.formatPriceInput(price);
+      _isUpdatingFields = false;
+    }
+    if (widget.fastAdminEntry) {
+      _submit();
+      return;
+    }
+    setState(() {});
     _customFocus.requestFocus();
   }
 
@@ -362,12 +360,20 @@ class _WeightPickerSheetState extends State<WeightPickerSheet> {
             keyboardType: const TextInputType.numberWithOptions(
               decimal: true,
             ),
-            textInputAction: TextInputAction.next,
+            textInputAction: widget.fastAdminEntry
+                ? TextInputAction.done
+                : TextInputAction.next,
             inputFormatters: [
               _WeightInputFormatter(inKilos: _unit == _WeightUnit.kilo),
             ],
             onChanged: _onWeightChanged,
-            onSubmitted: (_) => _priceFocus.requestFocus(),
+            onSubmitted: (_) {
+              if (widget.fastAdminEntry) {
+                if (_canSubmit) _submit();
+              } else {
+                _priceFocus.requestFocus();
+              }
+            },
             decoration: InputDecoration(
               hintText: _unit == _WeightUnit.kilo ? 'مثال: 0.125' : 'مثال: 125',
               isDense: true,

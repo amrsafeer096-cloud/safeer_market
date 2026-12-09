@@ -648,6 +648,8 @@ class OrderInfoCard extends ConsumerWidget {
       _ => 0,
     };
     final created = DateTime.tryParse('${order['created_at'] ?? ''}')?.toLocal();
+    final prepCompletedLabel = adminClockTime(order['prep_completed_at']);
+    final pickedUpLabel = adminClockTime(order['picked_up_at']);
     final orderSource = _text(order['order_source']);
     final isPhoneOrder = orderSource == 'phone';
     final isExternalOrder = orderSource == 'external';
@@ -1156,6 +1158,24 @@ class OrderInfoCard extends ConsumerWidget {
                     ),
                   ),
                 ]),
+                Divider(height: 1, thickness: 0.7, color: palette.border),
+                gridRow([
+                  gridCell(
+                    title: 'وقت إتمام المحضر',
+                    child: valueText(
+                      prepCompletedLabel,
+                      key: const Key('order-prep-completed-at'),
+                    ),
+                  ),
+                  gridCell(
+                    title: 'وقت استلام الطيار',
+                    showEndBorder: false,
+                    child: valueText(
+                      pickedUpLabel,
+                      key: const Key('order-picked-up-at'),
+                    ),
+                  ),
+                ]),
                 if (cancelled)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
@@ -1363,6 +1383,31 @@ class OrderInfoCard extends ConsumerWidget {
                   ),
                 ],
               ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: miniCell(
+                      icon: Icons.inventory_2_rounded,
+                      label: 'وقت إتمام المحضر',
+                      value: boldText(
+                        prepCompletedLabel,
+                        key: const Key('order-prep-completed-at'),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: miniCell(
+                      icon: Icons.motorcycle_outlined,
+                      label: 'وقت استلام الطيار',
+                      value: boldText(
+                        pickedUpLabel,
+                        key: const Key('order-picked-up-at'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
               ...footerExtras,
             ],
           );
@@ -1486,6 +1531,22 @@ class OrderInfoCard extends ConsumerWidget {
                   icon: Icons.motorcycle_rounded,
                   label: 'الطيار',
                   value: staffText(_text(order['driver_name'])),
+                )),
+                sized(cell(
+                  icon: Icons.inventory_2_rounded,
+                  label: 'وقت إتمام المحضر',
+                  value: boldText(
+                    prepCompletedLabel,
+                    key: const Key('order-prep-completed-at'),
+                  ),
+                )),
+                sized(cell(
+                  icon: Icons.motorcycle_outlined,
+                  label: 'وقت استلام الطيار',
+                  value: boldText(
+                    pickedUpLabel,
+                    key: const Key('order-picked-up-at'),
+                  ),
                 )),
                 sized(
                   cell(

@@ -8,6 +8,8 @@ import '../../../cart/domain/weight_options.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../domain/phone_order.dart';
 import '../providers/phone_order_providers.dart';
+import 'product_details_dialog.dart';
+import 'staff_product_search_tile.dart';
 
 /// Far-left Trusty-style panel: previous orders + frequent items.
 class PhoneOrderCustomerHistoryPanel extends ConsumerStatefulWidget {
@@ -221,6 +223,10 @@ class _FrequentItemsTab extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = context.palette;
     final async = ref.watch(phoneOrderCustomerHistoryProvider(customerKey));
+    final cart = ref.watch(phoneOrderControllerProvider);
+    final controller = ref.read(phoneOrderControllerProvider.notifier);
+    final readOnly = cart.isReadOnly || onAddProduct == null;
+
     return async.when(
       loading: () => const Center(child: CircularProgressIndicator()),
       error: (e, _) => Center(
@@ -246,63 +252,76 @@ class _FrequentItemsTab extends ConsumerWidget {
           itemBuilder: (context, i) {
             final item = items[i];
             final product = item.product;
-            return InkWell(
-              onTap: () => _addOrDetails(context, ref, product),
-              onDoubleTap: () => _addOrDetails(context, ref, product),
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      product.name,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w800, fontSize: 13),
-                    ),
-                    const SizedBox(height: 2),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            product.barcode ?? '—',
-                            style: TextStyle(
-                                fontSize: 11.5, color: palette.muted),
-                          ),
-                        ),
-                        Text(
-                          AppCurrency.of(product.effectivePrice),
-                          style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            color: palette.accent,
-                          ),
-                        ),
-                      ],
-                    ),
-                    Text(
-                      'طُلب ${item.timesOrdered} مرة',
-                      style: TextStyle(fontSize: 11, color: palette.muted),
-                    ),
-                  ],
+            final line = cart.lineOf(product.id);
+            final quantityLabel = switch (line) {
+              PhoneOrderLine(:final weightInGrams?) =>
+                WeightOptions.compactLabel(weightInGrams),
+              PhoneOrderLine(:final quantity) => '$quantity',
+              null => '0',
+            };
+            Future<void> openCard() async {
+              if (readOnly) return;
+              await showProductDetailsDialog(
+                context,
+                product: product,
+                initialNotes: line?.notes,
+                initialGrams: line?.weightInGrams,
+                initialQuantity: line?.quantity,
+                onAddQuantity: (quantity, notes) {
+                  controller.setQuantity(product, quantity, notes: notes);
+                },
+                onConfirmWeight: (grams, notes) {
+                  controller.setWeight(product, grams, notes: notes);
+                },
+                onRemoveFromCart: line == null
+                    ? null
+                    : () {
+                        if (product.isWeightBased) {
+                          controller.setWeight(product, 0);
+                        } else {
+                          controller.setQuantity(product, 0);
+                        }
+                      },
+              );
+            }
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                StaffProductSearchTile(
+                  product: product,
+                  quantityLabel: quantityLabel,
+                  inCart: line != null,
+                  keyPrefix: 'phone-order-history',
+                  imageSize: 52,
+                  readOnly: readOnly,
+                  onAdd: () {
+                    if (readOnly) return;
+                    if (product.isWeightBased && line == null) {
+                      openCard();
+                      return;
+                    }
+                    controller.add(product);
+                  },
+                  onRemove: () {
+                    if (readOnly || line == null) return;
+                    controller.remove(product);
+                  },
+                  onOpen: openCard,
                 ),
-              ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+                  child: Text(
+                    'طُلب ${item.timesOrdered} مرة',
+                    style: TextStyle(fontSize: 11, color: palette.muted),
+                  ),
+                ),
+              ],
             );
           },
         );
       },
     );
-  }
-
-  Future<void> _addOrDetails(
-    BuildContext context,
-    WidgetRef ref,
-    Product product,
-  ) async {
-    if (onAddProduct != null) {
-      await onAddProduct!(product);
-      return;
-    }
-    ref.read(phoneOrderControllerProvider.notifier).add(product);
   }
 }
 

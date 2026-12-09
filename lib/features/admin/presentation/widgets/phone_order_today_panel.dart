@@ -114,12 +114,16 @@ class PhoneOrderTodayPanel extends ConsumerWidget {
   const PhoneOrderTodayPanel({
     super.key,
     this.width = defaultWidth,
+    this.onHide,
   });
 
   static const defaultWidth = 200.0;
 
   /// Panel width (resizable from the receive-orders split layout).
   final double width;
+
+  /// Collapses this column so the main Reception workspace can expand.
+  final VoidCallback? onHide;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -134,15 +138,38 @@ class PhoneOrderTodayPanel extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
-              child: Text(
-                'طلبات اليوم',
-                key: const Key('phone-order-today-title'),
-                style: TextStyle(
-                  fontWeight: FontWeight.w900,
-                  fontSize: 14,
-                  color: palette.accent,
-                ),
+              padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'طلبات اليوم',
+                      key: const Key('phone-order-today-title'),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 14,
+                        color: palette.accent,
+                      ),
+                    ),
+                  ),
+                  if (onHide != null)
+                    IconButton(
+                      key: const Key('phone-order-today-hide'),
+                      tooltip: 'إخفاء طلبات اليوم',
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      onPressed: onHide,
+                      icon: Icon(
+                        Icons.view_sidebar_outlined,
+                        size: 20,
+                        color: palette.muted,
+                      ),
+                    ),
+                ],
               ),
             ),
             const Divider(height: 1),

@@ -9,6 +9,17 @@ import '../../domain/entities/order_status.dart';
 DateFormat get adminDateFormat =>
     DateFormat('d MMM yyyy • h:mm a', L10n.localeName)..useNativeDigits = false;
 
+/// Clock-only stamp for prep / driver times (e.g. `9:05 م`).
+String adminClockTime(Object? raw) {
+  final parsed = switch (raw) {
+    final DateTime dt => dt,
+    final String text => DateTime.tryParse(text),
+    _ => null,
+  };
+  if (parsed == null) return '—';
+  return DateFormat('h:mm a', 'ar').format(parsed.toLocal());
+}
+
 String paymentMethodLabel(String? method) {
   final l10n = L10n.current;
   return switch (method) {

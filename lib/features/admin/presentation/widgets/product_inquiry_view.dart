@@ -41,8 +41,8 @@ class _ProductInquiryViewState extends ConsumerState<ProductInquiryView> {
   Timer? _debounce;
   var _query = '';
 
-  // An inquiry is about any item, so the stock scope starts on «كل الأصناف».
-  var _scope = ProductSearchFilterMode.allItems;
+  // Default to in-stock items; «كل الأصناف» / «الغير متوفر» stay one tap away.
+  var _scope = ProductSearchFilterMode.inStock;
   var _offersOnly = false;
   final _packs = <_Pack>{};
 

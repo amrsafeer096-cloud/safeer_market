@@ -64,6 +64,7 @@ class SupabaseDriverOrdersRepository implements DriverOrdersRepository {
           .update({
             'status': 'out_for_delivery',
             'driver_id': _driverId,
+            'picked_up_at': DateTime.now().toUtc().toIso8601String(),
             if (name != null && name.isNotEmpty) 'driver_name': name,
             if (phone != null && phone.isNotEmpty) 'driver_phone': phone,
           })

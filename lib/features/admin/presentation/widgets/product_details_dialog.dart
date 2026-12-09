@@ -32,6 +32,7 @@ Future<void> showProductDetailsDialog(
   String? initialNotes,
   int? initialGrams,
   int? initialQuantity,
+  VoidCallback? onRemoveFromCart,
 }) {
   return showDialog<void>(
     context: context,
@@ -42,6 +43,7 @@ Future<void> showProductDetailsDialog(
       initialNotes: initialNotes,
       initialGrams: initialGrams,
       initialQuantity: initialQuantity,
+      onRemoveFromCart: onRemoveFromCart,
     ),
   );
 }
@@ -57,6 +59,7 @@ class ProductDetailsDialog extends ConsumerStatefulWidget {
     this.initialNotes,
     this.initialGrams,
     this.initialQuantity,
+    this.onRemoveFromCart,
   });
 
   final Product product;
@@ -65,6 +68,9 @@ class ProductDetailsDialog extends ConsumerStatefulWidget {
   final String? initialNotes;
   final int? initialGrams;
   final int? initialQuantity;
+
+  /// When set (item already in cart), shows «حذف من السلة».
+  final VoidCallback? onRemoveFromCart;
 
   @override
   ConsumerState<ProductDetailsDialog> createState() =>
@@ -384,28 +390,26 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
         duration: const Duration(seconds: 2),
-        content: Text('تمت إضافة $label × ${_product.name} للتأكيد'),
+        content: Text('تمت إضافة $label × ${_product.name} للسلة'),
       ));
   }
 
+  /// One-tap: fill grams → sync price → add to cart → close.
   void _onQuickPick(int grams) {
-    setState(() {
-      _error = null;
-      _fillWeight(grams, selectChip: true);
-    });
-    _weightFocus.requestFocus();
+    _error = null;
+    _fillWeight(grams, selectChip: true);
+    _addWeight();
   }
 
+  /// One-tap: fill price → sync grams → add to cart → close.
   void _onPricePick(double price) {
-    setState(() {
-      _error = null;
-      _selectedPricePick = price;
-      _syncWeightFromPrice(price);
-      _isUpdatingFields = true;
-      _price.text = WeightOptions.formatPriceInput(price);
-      _isUpdatingFields = false;
-    });
-    _weightFocus.requestFocus();
+    _error = null;
+    _selectedPricePick = price;
+    _syncWeightFromPrice(price);
+    _isUpdatingFields = true;
+    _price.text = WeightOptions.formatPriceInput(price);
+    _isUpdatingFields = false;
+    _addWeight();
   }
 
   void _onWeightChanged(String _) {
@@ -486,12 +490,12 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: true,
                 ),
-                textInputAction: TextInputAction.next,
+                textInputAction: TextInputAction.done,
                 inputFormatters: [
                   _WeightInputFormatter(inKilos: _unit == _WeightUnit.kilo),
                 ],
                 onChanged: _onWeightChanged,
-                onSubmitted: (_) => _priceFocus.requestFocus(),
+                onSubmitted: (_) => _addWeight(),
                 decoration: InputDecoration(
                   hintText:
                       _unit == _WeightUnit.kilo ? 'مثال: 0.125' : 'مثال: 125',
@@ -555,9 +559,7 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
           textDirection: TextDirection.rtl,
           inputFormatters: const [_PriceInputFormatter()],
           onChanged: _onPriceChanged,
-          onSubmitted: (_) {
-            if (_canSubmitWeight) _addWeight();
-          },
+          onSubmitted: (_) => _addWeight(),
           decoration: const InputDecoration(
             labelText: 'السعر المطلوب (ج.م)',
             hintText: 'مثال: 50.00',
@@ -891,6 +893,28 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
               ),
               const SizedBox(height: 12),
               bulk,
+              if (widget.onRemoveFromCart != null) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  height: 44,
+                  child: OutlinedButton.icon(
+                    key: const Key('product-dialog-remove'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.secondary,
+                    ),
+                    onPressed: () {
+                      widget.onRemoveFromCart!();
+                      Navigator.of(context).pop();
+                    },
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    label: const Text(
+                      'حذف من السلة',
+                      style: TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 10),
               TextButton(
                 key: const Key('product-dialog-close'),
