@@ -24,6 +24,8 @@ class ProductModel {
       stockQuantity: _parseInt(json['stock_quantity']) ?? 0,
       barcode: _parseText(json['barcode']?.toString()),
       discountPrice: _parseNumber(json['discount_price']),
+      offerStartDate: _parseDate(json['offer_start_date']),
+      offerEndDate: _parseDate(json['offer_end_date']),
       isActive: _parseBool(json['is_active']) ?? true,
       createdAt: _parseDate(json['created_at']),
       pieces: (_parseInt(json['pieces']) ?? 1).clamp(1, 999999),
@@ -47,6 +49,8 @@ class ProductModel {
         'stock_quantity': product.stockQuantity,
         'barcode': product.barcode,
         'discount_price': product.discountPrice,
+        'offer_start_date': product.offerStartDate?.toUtc().toIso8601String(),
+        'offer_end_date': product.offerEndDate?.toUtc().toIso8601String(),
         'is_active': product.isActive,
         if (product.createdAt case final createdAt?)
           'created_at': createdAt.toUtc().toIso8601String(),

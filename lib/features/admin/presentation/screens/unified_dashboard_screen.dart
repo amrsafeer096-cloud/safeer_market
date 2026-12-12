@@ -51,9 +51,12 @@ import '../widgets/phone_order_column.dart';
 import '../widgets/customer_order_share_sheet.dart';
 import '../widgets/invoice_compare_dialog.dart';
 import '../widgets/prep_receipt_sheet.dart';
+import '../widgets/promotional_magazine_generator.dart';
 import '../widgets/send_alternatives_sheet.dart';
+import '../../../catalog/domain/main_categories.dart';
 import '../../../orders/domain/order_editability.dart';
 import '../../../orders/presentation/widgets/edit_order_sheet.dart';
+import '../../domain/product_search_filter.dart';
 import 'admin_order_search_view.dart';
 import 'admin_reports_view.dart';
 import 'admin_system_view.dart';
@@ -326,18 +329,35 @@ final adminProductsProvider =
       query.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
   final firstPart = words.isNotEmpty ? words.first : '';
 
-  var request = Supabase.instance.client
-      .from('products')
-      .select(
-          'id, barcode, name, price, image_url, is_active, stock_quantity');
+  const withOfferDates =
+      'id, barcode, name, price, discount_price, image_url, is_active, '
+      'stock_quantity, unit, category, is_weight_based, pieces, '
+      'offer_start_date, offer_end_date';
+  const withoutOfferDates =
+      'id, barcode, name, price, discount_price, image_url, is_active, '
+      'stock_quantity, unit, category, is_weight_based, pieces';
 
-  // نسحب كمية كافية بناءً على أول كلمة لتشمل أي منتجات مشابهة
-  if (firstPart.isNotEmpty) request = request.ilike('name', '%$firstPart%');
-  if (filter == 1) request = request.eq('is_active', true);
-  if (filter == 2) request = request.eq('is_active', false);
+  Future<List<Map<String, dynamic>>> fetch(String columns) async {
+    var request = Supabase.instance.client.from('products').select(columns);
+    if (firstPart.isNotEmpty) {
+      request = request.ilike('name', '%$firstPart%');
+    }
+    if (filter == 1) request = request.eq('is_active', true);
+    if (filter == 2) request = request.eq('is_active', false);
+    final response = await request.limit(500);
+    return List<Map<String, dynamic>>.from(response);
+  }
 
-  final response = await request.limit(300);
-  final allProducts = List<Map<String, dynamic>>.from(response);
+  List<Map<String, dynamic>> allProducts;
+  try {
+    allProducts = await fetch(withOfferDates);
+  } on PostgrestException catch (error) {
+    final msg = error.message.toLowerCase();
+    if (!msg.contains('offer_start_date') && !msg.contains('offer_end_date')) {
+      rethrow;
+    }
+    allProducts = await fetch(withoutOfferDates);
+  }
 
   // إذا لم يكن هناك كلمات للبحث، نعرض المنتجات كما هي
   if (words.isEmpty) return allProducts;
@@ -3582,6 +3602,13 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
   /// Optimistic `image_url` overrides keyed by product id after upload.
   final Map<String, String> _imageOverrides = {};
 
+  /// Reception-style stock / unit filters (client-side on fetched rows).
+  var _stockScope = ProductSearchFilterMode.allItems;
+  var _offersOnly = false;
+  final _packs = <String>{}; // piece | box | weight
+  String? _categoryId; // MainCategory.id
+  final _selectedIds = <String>{};
+
   Product _asProduct(Map<String, dynamic> p) {
     final id = '${p['id']}';
     final stock = switch (p['stock_quantity']) {
@@ -3589,6 +3616,7 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
       final String t => int.tryParse(t) ?? 0,
       _ => 0,
     };
+    final discount = double.tryParse('${p['discount_price']}');
     return Product(
       id: id,
       name: p['name']?.toString() ?? '',
@@ -3597,7 +3625,80 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
       barcode: p['barcode']?.toString(),
       stockQuantity: stock,
       isActive: p['is_active'] as bool? ?? true,
+      unit: p['unit']?.toString() ?? Product.defaultUnit,
+      category: p['category']?.toString(),
+      discountPrice: discount,
+      offerStartDate: DateTime.tryParse('${p['offer_start_date'] ?? ''}'),
+      offerEndDate: DateTime.tryParse('${p['offer_end_date'] ?? ''}'),
+      pieces: switch (p['pieces']) {
+        final num n => n.round().clamp(1, 999999),
+        final String t => int.tryParse(t) ?? 1,
+        _ => 1,
+      },
+      isWeightBased: p['is_weight_based'] == true,
     );
+  }
+
+  List<Map<String, dynamic>> _applyExtraFilters(
+    List<Map<String, dynamic>> rows,
+  ) {
+    return [
+      for (final row in rows)
+        if (_matchesExtra(_asProduct(row))) row,
+    ];
+  }
+
+  bool _matchesExtra(Product product) {
+    if (_stockScope == ProductSearchFilterMode.inStock && !product.inStock) {
+      return false;
+    }
+    if (_stockScope == ProductSearchFilterMode.outOfStock &&
+        product.stockQuantity > 0) {
+      return false;
+    }
+    if (_offersOnly && !product.hasActiveOffer) return false;
+    if (_packs.isNotEmpty) {
+      final ok = (_packs.contains('piece') && product.isPieceUnit) ||
+          (_packs.contains('box') && product.isBoxUnit) ||
+          (_packs.contains('weight') && product.isWeightBased);
+      if (!ok) return false;
+    }
+    if (_categoryId != null) {
+      final cat = MainCategories.all
+          .where((c) => c.id == _categoryId)
+          .firstOrNull;
+      if (cat != null) {
+        final raw = product.category?.trim() ?? '';
+        if (!cat.subCategories.contains(raw)) return false;
+      }
+    }
+    return true;
+  }
+
+  void _togglePack(String pack) {
+    setState(() {
+      if (!_packs.remove(pack)) _packs.add(pack);
+    });
+  }
+
+  void _openMagazine({
+    required List<Map<String, dynamic>> visible,
+    required bool selectedOnly,
+  }) {
+    final source = selectedOnly
+        ? visible.where((r) => _selectedIds.contains('${r['id']}'))
+        : visible.where((r) {
+            final p = _asProduct(r);
+            return p.hasActiveOffer;
+          });
+    final products = [for (final r in source) _asProduct(r)];
+    if (products.isEmpty) {
+      _toast(selectedOnly
+          ? 'حدّد أصنافاً أولاً أو اختر العروض النشطة'
+          : 'لا توجد عروض نشطة مطابقة للفلاتر');
+      return;
+    }
+    showPromotionalMagazineGenerator(context, products: products);
   }
 
   void _toast(String message) {
@@ -3617,6 +3718,100 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
   Future<void> _copyBarcode(String barcode) async {
     await Clipboard.setData(ClipboardData(text: barcode));
     if (mounted) _toast('تم نسخ الباركود');
+  }
+
+  Future<void> _editOfferValidity(Product product) async {
+    var start = product.offerStartDate;
+    var end = product.offerEndDate;
+    var untilStock = start == null && end == null;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setLocal) {
+            Future<void> pick({required bool isStart}) async {
+              final picked = await showDatePicker(
+                context: ctx,
+                initialDate: (isStart ? start : end) ?? DateTime.now(),
+                firstDate: DateTime(2024),
+                lastDate: DateTime(2035),
+              );
+              if (picked == null) return;
+              setLocal(() {
+                untilStock = false;
+                if (isStart) {
+                  start = picked;
+                } else {
+                  end = picked;
+                }
+              });
+            }
+
+            String fmt(DateTime? d) => d == null
+                ? '—'
+                : '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+
+            return AlertDialog(
+              title: const Text('مدة سريان العرض'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    product.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 12),
+                  FilterChip(
+                    label: const Text('حتى نفاذ الكمية'),
+                    selected: untilStock,
+                    onSelected: (_) => setLocal(() {
+                      untilStock = true;
+                      start = null;
+                      end = null;
+                    }),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton(
+                    onPressed: () => pick(isStart: true),
+                    child: Text('من: ${fmt(start)}'),
+                  ),
+                  const SizedBox(height: 6),
+                  OutlinedButton(
+                    onPressed: () => pick(isStart: false),
+                    child: Text('إلى: ${fmt(end)}'),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('إلغاء'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('حفظ'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    if (saved != true || !mounted) return;
+    try {
+      await Supabase.instance.client.from('products').update({
+        'offer_start_date':
+            untilStock ? null : start?.toUtc().toIso8601String(),
+        'offer_end_date': untilStock ? null : end?.toUtc().toIso8601String(),
+      }).eq('id', product.id);
+      ref.invalidate(adminProductsProvider);
+      _toast('تم حفظ مدة سريان العرض');
+    } catch (e) {
+      _toast('تعذّر الحفظ — طبّق ترحيل قاعدة البيانات أولاً');
+    }
   }
 
   @override
@@ -3655,19 +3850,43 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(l10n.adminManageProducts,
-              style:
-                  const TextStyle(fontSize: 24, fontWeight: FontWeight.w900)),
-          const SizedBox(height: 24),
+          Row(
+            children: [
+              Expanded(
+                child: Text(l10n.adminManageProducts,
+                    style: const TextStyle(
+                        fontSize: 24, fontWeight: FontWeight.w900)),
+              ),
+              FilledButton.icon(
+                key: const Key('admin-create-offers-magazine'),
+                onPressed: () {
+                  final rows = productsAsync.valueOrNull ?? const [];
+                  _openMagazine(
+                    visible: _applyExtraFilters(rows),
+                    selectedOnly: _selectedIds.isNotEmpty,
+                  );
+                },
+                icon: const Icon(Icons.auto_awesome_rounded),
+                label: Text(
+                  _selectedIds.isEmpty
+                      ? 'إنشاء مجلة عروض'
+                      : 'إنشاء مجلة عروض (${_selectedIds.length})',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
           Wrap(
             crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 6,
+            runSpacing: 6,
             children: [
               filterBtn(0, l10n.all),
               filterBtn(1, l10n.adminActiveProducts),
               filterBtn(2, l10n.adminInactiveProducts),
-              const SizedBox(width: 16),
+              const SizedBox(width: 8),
               SizedBox(
-                  width: 300,
+                  width: 280,
                   child: TextField(
                       onChanged: (val) => ref
                           .read(adminProductSearchProvider.notifier)
@@ -3684,13 +3903,116 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                               borderSide: BorderSide.none)))),
             ],
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FilterChip(
+                label: const Text('المخزون الفعلي'),
+                selected: _stockScope == ProductSearchFilterMode.inStock,
+                onSelected: (_) => setState(
+                    () => _stockScope = ProductSearchFilterMode.inStock),
+              ),
+              FilterChip(
+                label: const Text('الغير متوفر'),
+                selected: _stockScope == ProductSearchFilterMode.outOfStock,
+                onSelected: (_) => setState(
+                    () => _stockScope = ProductSearchFilterMode.outOfStock),
+              ),
+              FilterChip(
+                label: const Text('العروض'),
+                selected: _offersOnly,
+                onSelected: (_) => setState(() => _offersOnly = !_offersOnly),
+              ),
+              FilterChip(
+                label: const Text('قطعة'),
+                selected: _packs.contains('piece'),
+                onSelected: (_) => _togglePack('piece'),
+              ),
+              FilterChip(
+                label: const Text('علبة'),
+                selected: _packs.contains('box'),
+                onSelected: (_) => _togglePack('box'),
+              ),
+              FilterChip(
+                label: const Text('وزن'),
+                selected: _packs.contains('weight'),
+                onSelected: (_) => _togglePack('weight'),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 220,
+                child: DropdownButtonFormField<String?>(
+                  key: const Key('admin-products-category-filter'),
+                  value: _categoryId,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: 'الأقسام',
+                    filled: true,
+                    fillColor: palette.card,
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('كل الأقسام'),
+                    ),
+                    for (final cat in MainCategories.all)
+                      DropdownMenuItem<String?>(
+                        value: cat.id,
+                        child: Text(cat.name, overflow: TextOverflow.ellipsis),
+                      ),
+                  ],
+                  onChanged: (v) => setState(() => _categoryId = v),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              TextButton(
+                onPressed: () {
+                  final rows = _applyExtraFilters(
+                      productsAsync.valueOrNull ?? const []);
+                  setState(() {
+                    _selectedIds
+                      ..clear()
+                      ..addAll(rows.map((r) => '${r['id']}'));
+                  });
+                },
+                child: const Text('تحديد الكل المعروض'),
+              ),
+              TextButton(
+                onPressed: _selectedIds.isEmpty
+                    ? null
+                    : () => setState(() => _selectedIds.clear()),
+                child: const Text('إلغاء التحديد'),
+              ),
+              if (_selectedIds.isNotEmpty)
+                Text(
+                  'محدد: ${_selectedIds.length}',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    color: palette.accent,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
           Expanded(
             child: productsAsync.when(
               loading: () => const Center(child: CircularProgressIndicator()),
               error: (err, stack) =>
                   Center(child: Text(l10n.adminErrorOccurred('$err'))),
-              data: (products) {
+              data: (rawProducts) {
+                final products = _applyExtraFilters(rawProducts);
                 if (products.isEmpty) {
                   return Center(
                       child: Text(l10n.adminNoProducts,
@@ -3701,7 +4023,7 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                     gridDelegate:
                         const SliverGridDelegateWithMaxCrossAxisExtent(
                             maxCrossAxisExtent: 240,
-                            mainAxisExtent: 340,
+                            mainAxisExtent: 360,
                             crossAxisSpacing: 16,
                             mainAxisSpacing: 16),
                     itemCount: products.length,
@@ -3709,6 +4031,7 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                       final p = products[index];
                       final product = _asProduct(p);
                       final isActive = product.isActive;
+                      final selected = _selectedIds.contains(product.id);
                       final barcode = (product.barcode?.trim().isNotEmpty == true)
                           ? product.barcode!.trim()
                           : product.id.substring(0, product.id.length.clamp(0, 6));
@@ -3720,7 +4043,12 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                         decoration: BoxDecoration(
                             color: palette.card,
                             borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: palette.border)),
+                            border: Border.all(
+                              color: selected
+                                  ? palette.accent
+                                  : palette.border,
+                              width: selected ? 2 : 1,
+                            )),
                         child: Column(
                           children: [
                             Expanded(
@@ -3763,6 +4091,27 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                                                 ),
                                               ),
                                             ),
+                                          ),
+                                        ),
+                                        PositionedDirectional(
+                                          top: 2,
+                                          end: 2,
+                                          child: Checkbox(
+                                            key: Key(
+                                                'admin-product-select-${product.id}'),
+                                            value: selected,
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            onChanged: (v) {
+                                              setState(() {
+                                                if (v == true) {
+                                                  _selectedIds.add(product.id);
+                                                } else {
+                                                  _selectedIds
+                                                      .remove(product.id);
+                                                }
+                                              });
+                                            },
                                           ),
                                         ),
                                         PositionedDirectional(
@@ -3872,6 +4221,33 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                                       style: TextStyle(
                                           color: palette.accent,
                                           fontWeight: FontWeight.bold)),
+                                  if (product.discountPrice != null &&
+                                      product.discountPrice! > 0) ...[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'عرض: ${AppCurrency.of(product.discountPrice!)}',
+                                      style: const TextStyle(
+                                        color: AppColors.secondary,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                    Text(
+                                      product.offerValidityLabel,
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: palette.muted,
+                                      ),
+                                    ),
+                                  ],
+                                  TextButton(
+                                    key: Key(
+                                        'admin-product-offer-dates-${product.id}'),
+                                    onPressed: () =>
+                                        _editOfferValidity(product),
+                                    child: const Text('مدة سريان العرض'),
+                                  ),
                                 ],
                               ),
                             ),

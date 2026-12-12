@@ -189,7 +189,13 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
 
   Future<void> _addProduct(Product product) async {
     if (product.isWeightBased) {
-      await _pickWeight(product);
+      // Same Reception ladder: 0 → 125 → 250 → 500 → 750 → 1000 → +250g.
+      final existing = _lineOf(product.id);
+      final next = WeightOptions.nextAdmin(
+        existing?.weightInGrams ?? 0,
+        maxGramsLimit: WeightOptions.adminMaxGrams,
+      );
+      _applyWeight(product, next, existing?.notes);
       return;
     }
     final existing = _lines.indexWhere((l) => l.productId == product.id);
@@ -564,7 +570,11 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
               line: line,
               onAdd: () {
                 if (line.soldByWeight) {
-                  unawaited(_pickWeight(line.toProduct()));
+                  final next = WeightOptions.nextAdmin(
+                    line.weightInGrams ?? 0,
+                    maxGramsLimit: WeightOptions.adminMaxGrams,
+                  );
+                  _applyWeight(line.toProduct(), next, line.notes);
                 } else {
                   setState(() => line.quantity += 1);
                 }

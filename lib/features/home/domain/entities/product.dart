@@ -15,6 +15,8 @@ class Product {
     this.stockQuantity = defaultStockQuantity,
     this.barcode,
     this.discountPrice,
+    this.offerStartDate,
+    this.offerEndDate,
     this.isActive = true,
     this.createdAt,
     this.pieces = 1,
@@ -58,6 +60,12 @@ class Product {
 
   /// `discount_price`: the sale price while discounted, else null.
   final double? discountPrice;
+
+  /// `offer_start_date`: when the discount becomes active (null = already).
+  final DateTime? offerStartDate;
+
+  /// `offer_end_date`: when the discount ends (null = until stock / manual).
+  final DateTime? offerEndDate;
 
   /// `is_active`: manual on/off switch, independent of [stockQuantity].
   final bool isActive;
@@ -188,12 +196,30 @@ class Product {
     return defaultUnit;
   }
 
-  /// Offers live on the product itself as `discount_price` (no separate
-  /// offers table or date range). One only counts when it's above zero and
-  /// below the regular price, so a bad import can't make an item free.
+  /// Offers live on the product as `discount_price` (+ optional validity
+  /// window). Counts when the discount is above zero, below the regular
+  /// price, and within [offerStartDate]…[offerEndDate] when set.
   bool get hasActiveOffer {
     final discount = discountPrice;
-    return discount != null && discount > 0 && discount < price;
+    if (discount == null || discount <= 0 || discount >= price) return false;
+    final now = DateTime.now();
+    if (offerStartDate != null && now.isBefore(offerStartDate!)) return false;
+    if (offerEndDate != null && now.isAfter(offerEndDate!)) return false;
+    return true;
+  }
+
+  /// Arabic validity banner for magazines / share cards.
+  String get offerValidityLabel {
+    final start = offerStartDate;
+    final end = offerEndDate;
+    if (start == null && end == null) return 'العرض ساري حتى نفاذ الكمية';
+    String fmt(DateTime d) =>
+        '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+    if (start != null && end != null) {
+      return 'العرض ساري من ${fmt(start)} إلى ${fmt(end)}';
+    }
+    if (end != null) return 'العرض ساري حتى ${fmt(end)}';
+    return 'العرض ساري من ${fmt(start!)}';
   }
 
   /// What is charged: the offer price while [hasActiveOffer], else [price].
@@ -227,6 +253,8 @@ class Product {
         subCategory: subCategory,
         stockQuantity: stockQuantity,
         barcode: barcode,
+        offerStartDate: offerStartDate,
+        offerEndDate: offerEndDate,
         discountPrice: discountPrice,
         isActive: isActive,
         createdAt: createdAt,
