@@ -12,6 +12,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/network/live_query.dart';
+import '../../../../core/network/postgrest_helpers.dart';
 import '../../../../core/network/realtime_session.dart';
 import '../../../../core/notifications/order_push_dispatcher.dart';
 import '../../../../core/notifications/system_alerts_service.dart';
@@ -319,10 +320,56 @@ final activeStaffProvider =
   return List<Map<String, dynamic>>.from(res);
 });
 
+/// Extra Product Management filters (drive server-side offer fetches).
+final adminProductOffersOnlyProvider = StateProvider<bool>((ref) => false);
+final adminProductStockScopeProvider =
+    StateProvider<ProductSearchFilterMode>((ref) => ProductSearchFilterMode.allItems);
+final adminProductPacksProvider = StateProvider<Set<String>>((ref) => {});
+final adminProductCategoryIdProvider = StateProvider<String?>((ref) => null);
+
+bool _rowLooksLikeOffer(Map<String, dynamic> row) {
+  final price = double.tryParse('${row['price']}') ?? 0;
+  final discount = double.tryParse('${row['discount_price'] ?? ''}');
+  if (discount == null || discount <= 0 || discount >= price) return false;
+  final now = DateTime.now();
+  final start = DateTime.tryParse('${row['offer_start_date'] ?? ''}');
+  final end = DateTime.tryParse('${row['offer_end_date'] ?? ''}');
+  if (start != null && now.isBefore(start)) return false;
+  if (end != null && now.isAfter(end)) return false;
+  return true;
+}
+
+/// Pages through PostgREST for every matching product row.
+Future<List<Map<String, dynamic>>> _pageAdminProducts({
+  required String columns,
+  required PostgrestFilterBuilder Function(PostgrestFilterBuilder) applyFilters,
+  bool offersOnly = false,
+}) async {
+  final out = <Map<String, dynamic>>[];
+  for (var start = 0;; start += postgrestMaxRows) {
+    var request = applyFilters(
+      Supabase.instance.client.from('products').select(columns),
+    );
+    if (offersOnly) {
+      request = request
+          .not('discount_price', 'is', null)
+          .gt('discount_price', 0);
+    }
+    final response =
+        await request.order('id').range(start, start + postgrestMaxRows - 1);
+    final page = List<Map<String, dynamic>>.from(response);
+    out.addAll(page);
+    if (page.length < postgrestMaxRows) break;
+  }
+  return out;
+}
+
 final adminProductsProvider =
     FutureProvider<List<Map<String, dynamic>>>((ref) async {
   final query = ref.watch(adminProductSearchProvider);
   final filter = ref.watch(adminProductFilterProvider);
+  final offersOnly = ref.watch(adminProductOffersOnlyProvider);
+  final stockScope = ref.watch(adminProductStockScopeProvider);
 
   // تقسيم كلمة البحث لكي نبحث بمرونة تامة عن أي كلمات مقطعة
   final words =
@@ -337,14 +384,40 @@ final adminProductsProvider =
       'id, barcode, name, price, discount_price, image_url, is_active, '
       'stock_quantity, unit, category, is_weight_based, pieces';
 
-  Future<List<Map<String, dynamic>>> fetch(String columns) async {
-    var request = Supabase.instance.client.from('products').select(columns);
+  PostgrestFilterBuilder applyCommon(PostgrestFilterBuilder request) {
     if (firstPart.isNotEmpty) {
       request = request.ilike('name', '%$firstPart%');
     }
     if (filter == 1) request = request.eq('is_active', true);
     if (filter == 2) request = request.eq('is_active', false);
-    final response = await request.limit(500);
+    if (stockScope == ProductSearchFilterMode.inStock) {
+      request = request.inStock();
+    } else if (stockScope == ProductSearchFilterMode.outOfStock) {
+      request = request.outOfStock();
+    }
+    return request;
+  }
+
+  Future<List<Map<String, dynamic>>> fetch(String columns) async {
+    // Offers (and stock scopes / search) must scan matching rows across the
+    // table — a bare `.limit(500)` only catches whatever PostgREST returns first.
+    final mustPageAll = offersOnly ||
+        stockScope != ProductSearchFilterMode.allItems ||
+        firstPart.isNotEmpty;
+    if (mustPageAll) {
+      final rows = await _pageAdminProducts(
+        columns: columns,
+        applyFilters: applyCommon,
+        offersOnly: offersOnly,
+      );
+      if (!offersOnly) return rows;
+      return [for (final row in rows) if (_rowLooksLikeOffer(row)) row];
+    }
+
+    final request = applyCommon(
+      Supabase.instance.client.from('products').select(columns),
+    );
+    final response = await request.order('name').limit(500);
     return List<Map<String, dynamic>>.from(response);
   }
 
@@ -359,15 +432,63 @@ final adminProductsProvider =
     allProducts = await fetch(withoutOfferDates);
   }
 
-  // إذا لم يكن هناك كلمات للبحث، نعرض المنتجات كما هي
-  if (words.isEmpty) return allProducts;
+  if (words.length <= 1) return allProducts;
 
-  // هنا نقوم بالفلترة الذكية: نعرض المنتج فقط إذا كانت جميع الكلمات المقطعة موجودة في اسمه بغض النظر عن الترتيب
+  // فلترة ذكية: كل الكلمات المقطعة موجودة بغض النظر عن الترتيب
   return allProducts.where((product) {
     final name = (product['name'] as String? ?? '').toLowerCase();
     return words.every((word) => name.contains(word.toLowerCase()));
   }).toList();
 });
+
+/// All active offers across the catalog (for magazine when nothing is selected).
+Future<List<Map<String, dynamic>>> fetchAllAdminOfferRows({
+  int? isActiveFilter,
+  ProductSearchFilterMode stockScope = ProductSearchFilterMode.allItems,
+  String? nameContains,
+}) async {
+  const withOfferDates =
+      'id, barcode, name, price, discount_price, image_url, is_active, '
+      'stock_quantity, unit, category, is_weight_based, pieces, '
+      'offer_start_date, offer_end_date';
+  const withoutOfferDates =
+      'id, barcode, name, price, discount_price, image_url, is_active, '
+      'stock_quantity, unit, category, is_weight_based, pieces';
+
+  PostgrestFilterBuilder apply(PostgrestFilterBuilder request) {
+    final part = nameContains?.trim() ?? '';
+    if (part.isNotEmpty) {
+      request = request.ilike('name', '%$part%');
+    }
+    if (isActiveFilter == 1) request = request.eq('is_active', true);
+    if (isActiveFilter == 2) request = request.eq('is_active', false);
+    if (stockScope == ProductSearchFilterMode.inStock) {
+      request = request.inStock();
+    } else if (stockScope == ProductSearchFilterMode.outOfStock) {
+      request = request.outOfStock();
+    }
+    return request;
+  }
+
+  Future<List<Map<String, dynamic>>> run(String columns) async {
+    final rows = await _pageAdminProducts(
+      columns: columns,
+      applyFilters: apply,
+      offersOnly: true,
+    );
+    return [for (final row in rows) if (_rowLooksLikeOffer(row)) row];
+  }
+
+  try {
+    return await run(withOfferDates);
+  } on PostgrestException catch (error) {
+    final msg = error.message.toLowerCase();
+    if (!msg.contains('offer_start_date') && !msg.contains('offer_end_date')) {
+      rethrow;
+    }
+    return run(withoutOfferDates);
+  }
+}
 
 // ==========================================
 // 2. الشاشة المركزية الموحدة (متجاوبة مع الموبايل)
@@ -3602,11 +3723,8 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
   /// Optimistic `image_url` overrides keyed by product id after upload.
   final Map<String, String> _imageOverrides = {};
 
-  /// Reception-style stock / unit filters (client-side on fetched rows).
-  var _stockScope = ProductSearchFilterMode.allItems;
-  var _offersOnly = false;
+  /// Pack filters stay client-side; stock/offers/category drive the provider.
   final _packs = <String>{}; // piece | box | weight
-  String? _categoryId; // MainCategory.id
   final _selectedIds = <String>{};
 
   Product _asProduct(Map<String, dynamic> p) {
@@ -3649,24 +3767,16 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
   }
 
   bool _matchesExtra(Product product) {
-    if (_stockScope == ProductSearchFilterMode.inStock && !product.inStock) {
-      return false;
-    }
-    if (_stockScope == ProductSearchFilterMode.outOfStock &&
-        product.stockQuantity > 0) {
-      return false;
-    }
-    if (_offersOnly && !product.hasActiveOffer) return false;
     if (_packs.isNotEmpty) {
       final ok = (_packs.contains('piece') && product.isPieceUnit) ||
           (_packs.contains('box') && product.isBoxUnit) ||
           (_packs.contains('weight') && product.isWeightBased);
       if (!ok) return false;
     }
-    if (_categoryId != null) {
-      final cat = MainCategories.all
-          .where((c) => c.id == _categoryId)
-          .firstOrNull;
+    final categoryId = ref.read(adminProductCategoryIdProvider);
+    if (categoryId != null) {
+      final cat =
+          MainCategories.all.where((c) => c.id == categoryId).firstOrNull;
       if (cat != null) {
         final raw = product.category?.trim() ?? '';
         if (!cat.subCategories.contains(raw)) return false;
@@ -3681,24 +3791,43 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
     });
   }
 
-  void _openMagazine({
+  Future<void> _openMagazine({
     required List<Map<String, dynamic>> visible,
     required bool selectedOnly,
-  }) {
-    final source = selectedOnly
-        ? visible.where((r) => _selectedIds.contains('${r['id']}'))
-        : visible.where((r) {
-            final p = _asProduct(r);
-            return p.hasActiveOffer;
-          });
-    final products = [for (final r in source) _asProduct(r)];
-    if (products.isEmpty) {
-      _toast(selectedOnly
-          ? 'حدّد أصنافاً أولاً أو اختر العروض النشطة'
-          : 'لا توجد عروض نشطة مطابقة للفلاتر');
-      return;
+  }) async {
+    List<Product> products;
+    if (selectedOnly) {
+      products = [
+        for (final r in visible)
+          if (_selectedIds.contains('${r['id']}')) _asProduct(r),
+      ];
+      if (products.isEmpty) {
+        _toast('حدّد أصنافاً أولاً أو اختر العروض النشطة');
+        return;
+      }
+    } else {
+      _toast('جاري تحميل كل العروض…');
+      try {
+        final rows = await fetchAllAdminOfferRows(
+          isActiveFilter: ref.read(adminProductFilterProvider),
+          stockScope: ref.read(adminProductStockScopeProvider),
+          nameContains: ref.read(adminProductSearchProvider),
+        );
+        final filtered = _applyExtraFilters(rows);
+        products = [for (final r in filtered) _asProduct(r)];
+      } catch (e) {
+        if (!mounted) return;
+        _toast('تعذّر تحميل العروض: $e');
+        return;
+      }
+      if (products.isEmpty) {
+        if (!mounted) return;
+        _toast('لا توجد عروض نشطة مطابقة للفلاتر');
+        return;
+      }
     }
-    showPromotionalMagazineGenerator(context, products: products);
+    if (!mounted) return;
+    await showPromotionalMagazineGenerator(context, products: products);
   }
 
   void _toast(String message) {
@@ -3819,6 +3948,9 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
     final l10n = AppLocalizations.of(context)!;
     final productsAsync = ref.watch(adminProductsProvider);
     final currentFilter = ref.watch(adminProductFilterProvider);
+    final stockScope = ref.watch(adminProductStockScopeProvider);
+    final offersOnly = ref.watch(adminProductOffersOnlyProvider);
+    final categoryId = ref.watch(adminProductCategoryIdProvider);
     final palette = context.palette;
 
     Widget filterBtn(int index, String title) {
@@ -3911,20 +4043,34 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
             children: [
               FilterChip(
                 label: const Text('المخزون الفعلي'),
-                selected: _stockScope == ProductSearchFilterMode.inStock,
-                onSelected: (_) => setState(
-                    () => _stockScope = ProductSearchFilterMode.inStock),
+                selected: stockScope == ProductSearchFilterMode.inStock,
+                onSelected: (_) {
+                  final next =
+                      stockScope == ProductSearchFilterMode.inStock
+                          ? ProductSearchFilterMode.allItems
+                          : ProductSearchFilterMode.inStock;
+                  ref.read(adminProductStockScopeProvider.notifier).state =
+                      next;
+                },
               ),
               FilterChip(
                 label: const Text('الغير متوفر'),
-                selected: _stockScope == ProductSearchFilterMode.outOfStock,
-                onSelected: (_) => setState(
-                    () => _stockScope = ProductSearchFilterMode.outOfStock),
+                selected: stockScope == ProductSearchFilterMode.outOfStock,
+                onSelected: (_) {
+                  final next =
+                      stockScope == ProductSearchFilterMode.outOfStock
+                          ? ProductSearchFilterMode.allItems
+                          : ProductSearchFilterMode.outOfStock;
+                  ref.read(adminProductStockScopeProvider.notifier).state =
+                      next;
+                },
               ),
               FilterChip(
                 label: const Text('العروض'),
-                selected: _offersOnly,
-                onSelected: (_) => setState(() => _offersOnly = !_offersOnly),
+                selected: offersOnly,
+                onSelected: (_) => ref
+                    .read(adminProductOffersOnlyProvider.notifier)
+                    .state = !offersOnly,
               ),
               FilterChip(
                 label: const Text('قطعة'),
@@ -3946,7 +4092,7 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                 width: 220,
                 child: DropdownButtonFormField<String?>(
                   key: const Key('admin-products-category-filter'),
-                  value: _categoryId,
+                  value: categoryId,
                   isExpanded: true,
                   decoration: InputDecoration(
                     labelText: 'الأقسام',
@@ -3969,7 +4115,9 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                         child: Text(cat.name, overflow: TextOverflow.ellipsis),
                       ),
                   ],
-                  onChanged: (v) => setState(() => _categoryId = v),
+                  onChanged: (v) => ref
+                      .read(adminProductCategoryIdProvider.notifier)
+                      .state = v,
                 ),
               ),
             ],
