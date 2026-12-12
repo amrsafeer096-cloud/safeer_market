@@ -1348,6 +1348,7 @@ enum _UnitPackFilter { piece, box, weight }
 class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
+  final _searchListController = ScrollController();
   Timer? _debounce;
   String _query = '';
 
@@ -1364,6 +1365,10 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
 
   /// Highlighted cart line for keyboard nav when the search popup is closed.
   int _cartSelectedIndex = 0;
+
+  /// Keyboard highlight in the product search results list.
+  int _searchHighlightIndex = 0;
+  List<Product> _visibleSearchProducts = const [];
 
   /// Staged +/- picks inside the search popup (not yet in the cart).
   final Map<String, StagedCartItem> _staged = {};
@@ -1401,15 +1406,17 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
     _debounce?.cancel();
     _search.dispose();
     _searchFocus.dispose();
+    _searchListController.dispose();
     super.dispose();
   }
 
-  /// Cart keyboard nav when the search popup is closed (Enter still stages).
+  /// Search-list arrows/Enter while the popup is open; cart nav when closed.
   bool _handleCartKey(KeyEvent event) {
-    if (!mounted || _popupOpen || event is! KeyDownEvent) return false;
+    if (!mounted || event is! KeyDownEvent) return false;
+    final key = event.logicalKey;
+    if (_popupOpen) return _handleSearchListKey(key);
     final lines = ref.read(phoneOrderControllerProvider).lines;
     if (lines.isEmpty) return false;
-    final key = event.logicalKey;
 
     void select(int index) {
       setState(() => _cartSelectedIndex = index.clamp(0, lines.length - 1));
@@ -1457,6 +1464,56 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
       return true;
     }
     return false;
+  }
+
+  bool _handleSearchListKey(LogicalKeyboardKey key) {
+    if (_visibleSearchProducts.isEmpty) return false;
+    final last = _visibleSearchProducts.length - 1;
+    if (key == LogicalKeyboardKey.arrowDown) {
+      setState(() {
+        _searchHighlightIndex = (_searchHighlightIndex + 1).clamp(0, last);
+      });
+      _scrollSearchHighlightIntoView();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      setState(() {
+        _searchHighlightIndex = (_searchHighlightIndex - 1).clamp(0, last);
+      });
+      _scrollSearchHighlightIntoView();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      final index = _searchHighlightIndex.clamp(0, last);
+      _suppressSearchSubmit = true;
+      unawaited(_openDetails(_visibleSearchProducts[index]));
+      return true;
+    }
+    return false;
+  }
+
+  void _resetSearchHighlight() {
+    _searchHighlightIndex = 0;
+    if (_searchListController.hasClients) {
+      _searchListController.jumpTo(0);
+    }
+  }
+
+  void _scrollSearchHighlightIntoView() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_searchListController.hasClients) return;
+      const itemExtent = 86.0;
+      final target = (_searchHighlightIndex * itemExtent).clamp(
+        0.0,
+        _searchListController.position.maxScrollExtent,
+      );
+      _searchListController.animateTo(
+        target,
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOut,
+      );
+    });
   }
 
   void _restoreSearchFocus() {
@@ -1514,6 +1571,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
     setState(() {
       _popupOpen = trimmed.isNotEmpty;
       if (trimmed.isEmpty) _query = '';
+      _resetSearchHighlight();
     });
     ref.read(phoneOrderSearchOpenProvider.notifier).state = trimmed.isNotEmpty;
     _debounce = Timer(PhoneOrderColumn.searchDebounce, () {
@@ -1655,7 +1713,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
       final existing = _staged[product.id];
       if (product.isWeightBased) {
         final grams = existing?.weightInGrams ?? 0;
-        final next = WeightOptions.next(
+        final next = WeightOptions.nextAdmin(
           grams,
           maxGramsLimit: WeightOptions.adminMaxGrams,
         );
@@ -1683,7 +1741,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
     if (existing == null) return;
     setState(() {
       if (existing.weightInGrams != null) {
-        final prev = WeightOptions.previous(existing.weightInGrams!);
+        final prev = WeightOptions.previousAdmin(existing.weightInGrams!);
         if (prev <= 0) {
           _staged.remove(product.id);
         } else {
@@ -1827,6 +1885,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
         } else if (!_unitPacks.remove(value)) {
           _unitPacks.add(value);
         }
+        _resetSearchHighlight();
       });
       _restoreSearchFocus();
     }

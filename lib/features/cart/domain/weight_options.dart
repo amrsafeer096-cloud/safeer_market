@@ -14,10 +14,13 @@ abstract final class WeightOptions {
   static const defaultGrams = 250;
 
   /// Admin dashboard («تلقي الطلبات» / «تعديل الطلب») quick-picks.
-  static const adminQuickPicksInGrams = [125, 250, 500, 1000];
+  static const adminQuickPicksInGrams = [125, 250, 500, 750, 1000];
 
   /// Above the largest preset the cart steps by half a kilo.
   static const _bulkStep = 500;
+
+  /// Reception `+` / `-` above 1 kg: 0.25 kg (250 g) per click.
+  static const _adminBulkStep = 250;
 
   /// Customer app: generous bulk limit (50 kg).
   static const customerMaxGrams = 50000;
@@ -53,6 +56,30 @@ abstract final class WeightOptions {
           : grams - _bulkStep;
     }
     for (final preset in presetsInGrams.reversed) {
+      if (preset < grams) return preset;
+    }
+    return 0;
+  }
+
+  /// Reception / admin weight ladder:
+  /// `0 → 125 → 250 → 500 → 750 → 1000`, then +250 g.
+  static int nextAdmin(int grams, {int maxGramsLimit = adminMaxGrams}) {
+    for (final preset in adminQuickPicksInGrams) {
+      if (preset > grams) return preset;
+    }
+    final stepped = grams + _adminBulkStep;
+    return stepped > maxGramsLimit ? grams : stepped;
+  }
+
+  /// Inverse of [nextAdmin]. `125 g` → `0` (remove the line).
+  static int previousAdmin(int grams) {
+    if (grams > adminQuickPicksInGrams.last) {
+      final stepped = grams - _adminBulkStep;
+      return stepped < adminQuickPicksInGrams.last
+          ? adminQuickPicksInGrams.last
+          : stepped;
+    }
+    for (final preset in adminQuickPicksInGrams.reversed) {
       if (preset < grams) return preset;
     }
     return 0;
@@ -128,11 +155,12 @@ abstract final class WeightOptions {
         _ => compactLabel(grams),
       };
 
-  /// Compact admin quick-pick labels (125g / ربع / نص / 1 كيلو).
+  /// Compact admin quick-pick labels (125 / 250 / 500 / 750 / 1 كيلو).
   static String adminQuickPickLabel(int grams) => switch (grams) {
         125 => '125 جرام',
-        250 => 'ربع كيلو',
-        500 => 'نص كيلو',
+        250 => '250 جرام',
+        500 => '500 جرام',
+        750 => '750 جرام',
         1000 => '1 كيلو',
         _ => phoneOrderLabel(grams),
       };

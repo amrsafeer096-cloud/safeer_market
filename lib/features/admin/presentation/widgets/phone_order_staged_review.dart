@@ -80,7 +80,7 @@ class _StagedReviewDialogState extends State<_StagedReviewDialog> {
     if (item == null) return;
     setState(() {
       if (item.weightInGrams != null) {
-        item.weightInGrams = WeightOptions.next(
+        item.weightInGrams = WeightOptions.nextAdmin(
           item.weightInGrams!,
           maxGramsLimit: WeightOptions.adminMaxGrams,
         );
@@ -334,12 +334,12 @@ class _CartLineEditDialogState extends State<_CartLineEditDialog> {
     if (_isWeight) {
       setState(() {
         if (delta > 0) {
-          _weight = WeightOptions.next(
+          _weight = WeightOptions.nextAdmin(
             _weight!,
             maxGramsLimit: WeightOptions.adminMaxGrams,
           );
         } else {
-          final prev = WeightOptions.previous(_weight!);
+          final prev = WeightOptions.previousAdmin(_weight!);
           _weight = prev <= 0 ? _weight : prev;
         }
         _qty.text = '$_weight';

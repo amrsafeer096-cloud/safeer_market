@@ -429,10 +429,13 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
   void add(Product product) {
     if (state.isReadOnly) return;
     if (product.isWeightBased) {
-      final grams = state.weightOf(product.id) ?? WeightOptions.defaultGrams;
+      final grams = state.weightOf(product.id) ?? 0;
       setWeight(
         product,
-        WeightOptions.next(grams, maxGramsLimit: WeightOptions.adminMaxGrams),
+        WeightOptions.nextAdmin(
+          grams,
+          maxGramsLimit: WeightOptions.adminMaxGrams,
+        ),
       );
       return;
     }
@@ -455,7 +458,7 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
     if (product.isWeightBased) {
       final grams = state.weightOf(product.id);
       if (grams == null) return;
-      setWeight(product, WeightOptions.previous(grams));
+      setWeight(product, WeightOptions.previousAdmin(grams));
       return;
     }
     setQuantity(product, state.quantityOf(product.id) - 1);

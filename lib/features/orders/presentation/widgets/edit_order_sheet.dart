@@ -267,7 +267,7 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
     setState(() {
       if (line.soldByWeight) {
         final grams = line.weightInGrams ?? 0;
-        final prev = WeightOptions.previous(grams);
+        final prev = WeightOptions.previousAdmin(grams);
         if (prev <= 0) {
           _lines.removeAt(i);
         } else {
