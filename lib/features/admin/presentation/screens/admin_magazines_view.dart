@@ -12,6 +12,7 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../magazines/data/models/magazine_model.dart';
 import '../../../magazines/domain/entities/magazine.dart';
 import '../../../magazines/presentation/providers/magazines_provider.dart';
+import '../widgets/promo_magazine_branding_dialog.dart';
 
 /// The dashboard's «المجلات» page: every magazine with its date range and
 /// status, plus a form to upload a new one.
@@ -66,13 +67,27 @@ class AdminMagazinesView extends ConsumerWidget {
 
     return Scaffold(
       backgroundColor: Colors.transparent,
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => showDialog<void>(
-          context: context,
-          builder: (_) => const MagazineFormDialog(),
-        ),
-        icon: const Icon(Icons.add_rounded),
-        label: Text(l10n.addMagazine),
+      floatingActionButton: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          FloatingActionButton.extended(
+            heroTag: 'magazine-branding',
+            onPressed: () => showPromoMagazineBrandingDialog(context),
+            icon: const Icon(Icons.image_outlined),
+            label: const Text('تخصيص هيدر وغلاف المجلة'),
+          ),
+          const SizedBox(height: 10),
+          FloatingActionButton.extended(
+            heroTag: 'magazine-add',
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => const MagazineFormDialog(),
+            ),
+            icon: const Icon(Icons.add_rounded),
+            label: Text(l10n.addMagazine),
+          ),
+        ],
       ),
       body: magazinesAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),

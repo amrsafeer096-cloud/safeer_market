@@ -2,9 +2,10 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:pasteboard/pasteboard.dart';
 import 'package:pdf/pdf.dart';
@@ -18,6 +19,7 @@ import '../../../../core/web/web_image_clipboard.dart';
 import '../../../../core/widgets/app_logo.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../../home/presentation/widgets/product_image.dart';
+import '../../data/promo_magazine_branding_store.dart';
 
 /// Safeer Market branch line printed on every flyer page.
 const _branchAddress =
@@ -118,6 +120,26 @@ Future<void> showPromotionalMagazineGenerator(
   );
 }
 
+class _FlyerPageModel {
+  const _FlyerPageModel._({
+    required this.isCover,
+    required this.products,
+    required this.halfHero,
+  });
+
+  const _FlyerPageModel.cover()
+      : this._(isCover: true, products: const [], halfHero: false);
+
+  const _FlyerPageModel.products(
+    List<Product> products, {
+    bool halfHero = false,
+  }) : this._(isCover: false, products: products, halfHero: halfHero);
+
+  final bool isCover;
+  final List<Product> products;
+  final bool halfHero;
+}
+
 class _PromoMagazineDialog extends StatefulWidget {
   const _PromoMagazineDialog({
     required this.products,
@@ -139,21 +161,49 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
 
   var _theme = PromoMagazineTheme.classic;
   var _itemsPerPage = 9; // 3×3 default; 12 = 3×4
+  var _page1Layout = PromoMagazinePage1Layout.standard;
+  var _showDatesOnCover = true;
   late DateTime? _start;
   late DateTime? _end;
   var _untilStock = false;
   var _pageIndex = 0;
   var _busy = false;
   final _keys = <GlobalKey>[];
+  PromoMagazineBranding _branding = const PromoMagazineBranding();
 
-  List<List<Product>> get _pages {
+  List<_FlyerPageModel> get _pages {
     final items = widget.products;
-    if (items.isEmpty) return const [];
+    if (items.isEmpty) {
+      if (_page1Layout == PromoMagazinePage1Layout.fullCover) {
+        return const [_FlyerPageModel.cover()];
+      }
+      return const [];
+    }
+
+    final pages = <_FlyerPageModel>[];
+    var offset = 0;
+
+    switch (_page1Layout) {
+      case PromoMagazinePage1Layout.fullCover:
+        pages.add(const _FlyerPageModel.cover());
+      case PromoMagazinePage1Layout.halfCover:
+        final take = items.length < 6 ? items.length : 6;
+        pages.add(_FlyerPageModel.products(
+          items.sublist(0, take),
+          halfHero: true,
+        ));
+        offset = take;
+      case PromoMagazinePage1Layout.standard:
+        break;
+    }
+
     final per = _itemsPerPage;
-    return [
-      for (var i = 0; i < items.length; i += per)
-        items.sublist(i, (i + per).clamp(0, items.length)),
-    ];
+    while (offset < items.length) {
+      final end = (offset + per).clamp(0, items.length);
+      pages.add(_FlyerPageModel.products(items.sublist(offset, end)));
+      offset = end;
+    }
+    return pages;
   }
 
   String get _validityBanner {
@@ -175,9 +225,33 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _end = widget.initialEnd;
     _untilStock = _start == null && _end == null;
     _ensureKeys();
+    unawaited(_loadBranding());
     if (widget.initialStart == null && widget.initialEnd == null) {
       unawaited(_loadDefaultPeriod());
     }
+  }
+
+  Future<void> _loadBranding() async {
+    final branding = await PromoMagazineBrandingStore.loadAll();
+    if (!mounted) return;
+    setState(() => _branding = branding);
+  }
+
+  Future<void> _pickAndSaveSlot(String key) async {
+    final file = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+    );
+    if (file == null) return;
+    final bytes = await file.readAsBytes();
+    if (bytes.isEmpty) return;
+    await PromoMagazineBrandingStore.saveBytes(key, bytes);
+    await _loadBranding();
+  }
+
+  Future<void> _clearSlot(String key) async {
+    await PromoMagazineBrandingStore.clear(key);
+    await _loadBranding();
   }
 
   Future<void> _loadDefaultPeriod() async {
@@ -504,6 +578,78 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                         ),
                         const SizedBox(height: 12),
                         Text(
+                          'تخطيط الصفحة الأولى',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            color: palette.muted,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final mode in PromoMagazinePage1Layout.values)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: FilterChip(
+                              label: Text(switch (mode) {
+                                PromoMagazinePage1Layout.standard =>
+                                  'قياسي (هيدر علوي + منتجات)',
+                                PromoMagazinePage1Layout.halfCover =>
+                                  'نصف صفحة غلاف/هيدر + 6 منتجات',
+                                PromoMagazinePage1Layout.fullCover =>
+                                  'صفحة غلاف كاملة (منتجات من صفحة 2)',
+                              }),
+                              selected: _page1Layout == mode,
+                              onSelected: (_) => setState(() {
+                                _page1Layout = mode;
+                                _pageIndex = 0;
+                                _ensureKeys();
+                              }),
+                            ),
+                          ),
+                        if (_page1Layout == PromoMagazinePage1Layout.fullCover ||
+                            _page1Layout == PromoMagazinePage1Layout.halfCover)
+                          FilterChip(
+                            label: const Text('إظهار تاريخ سريان العرض على الغلاف'),
+                            selected: _showDatesOnCover,
+                            onSelected: (_) => setState(
+                                () => _showDatesOnCover = !_showDatesOnCover),
+                          ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'صور مخصصة',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            color: palette.muted,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        _BrandingUploadRow(
+                          label: 'رفع صورة هيدر علوي مخصص',
+                          hasImage: _branding.headerBytes != null,
+                          onUpload: () => unawaited(
+                              _pickAndSaveSlot(PromoMagazineBrandingStore.headerKey)),
+                          onClear: () => unawaited(
+                              _clearSlot(PromoMagazineBrandingStore.headerKey)),
+                        ),
+                        const SizedBox(height: 6),
+                        _BrandingUploadRow(
+                          label: 'رفع صورة فوتر سفلي مخصصة',
+                          hasImage: _branding.footerBytes != null,
+                          onUpload: () => unawaited(
+                              _pickAndSaveSlot(PromoMagazineBrandingStore.footerKey)),
+                          onClear: () => unawaited(
+                              _clearSlot(PromoMagazineBrandingStore.footerKey)),
+                        ),
+                        const SizedBox(height: 6),
+                        _BrandingUploadRow(
+                          label: 'رفع غلاف كامل للمجلة',
+                          hasImage: _branding.coverBytes != null,
+                          onUpload: () => unawaited(
+                              _pickAndSaveSlot(PromoMagazineBrandingStore.coverKey)),
+                          onClear: () => unawaited(
+                              _clearSlot(PromoMagazineBrandingStore.coverKey)),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
                           'مدة سريان العرض',
                           style: TextStyle(
                             fontWeight: FontWeight.w900,
@@ -599,8 +745,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                 key: _keys[i],
                                                 child: _FlyerPage(
                                                   theme: _theme,
-                                                  products: pages[i],
+                                                  model: pages[i],
                                                   itemsPerPage: _itemsPerPage,
+                                                  branding: _branding,
+                                                  showDatesOnCover:
+                                                      _showDatesOnCover,
                                                   validity: _validityBanner,
                                                   pageLabel:
                                                       'صفحة ${i + 1} من $pageCount',
@@ -653,28 +802,73 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 }
 
+class _BrandingUploadRow extends StatelessWidget {
+  const _BrandingUploadRow({
+    required this.label,
+    required this.hasImage,
+    required this.onUpload,
+    required this.onClear,
+  });
+
+  final String label;
+  final bool hasImage;
+  final VoidCallback onUpload;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        OutlinedButton.icon(
+          onPressed: onUpload,
+          icon: const Icon(Icons.upload_rounded, size: 18),
+          label: Text(label, overflow: TextOverflow.ellipsis),
+        ),
+        if (hasImage)
+          TextButton(
+            onPressed: onClear,
+            child: const Text('إزالة / استعادة الافتراضي'),
+          ),
+      ],
+    );
+  }
+}
+
 class _FlyerPage extends StatelessWidget {
   const _FlyerPage({
     required this.theme,
-    required this.products,
+    required this.model,
     required this.itemsPerPage,
+    required this.branding,
+    required this.showDatesOnCover,
     required this.validity,
     required this.pageLabel,
   });
 
   final PromoMagazineTheme theme;
-  final List<Product> products;
+  final _FlyerPageModel model;
   final int itemsPerPage;
+  final PromoMagazineBranding branding;
+  final bool showDatesOnCover;
   final String validity;
   final String pageLabel;
 
   static const _headerH = 307.0; // ~16% of 1920
+  static const _halfHeroH = 922.0; // ~48% of 1920
   static const _footerH = 154.0; // ~8% of 1920
 
   @override
   Widget build(BuildContext context) {
+    if (model.isCover) {
+      return _buildFullCover();
+    }
+    final products = model.products;
     final cols = 3;
-    final rows = itemsPerPage ~/ cols; // 3 or 4
+    final rows = model.halfHero ? 2 : (itemsPerPage ~/ cols);
+    final headerH = model.halfHero ? _halfHeroH : _headerH;
+    final compact = model.halfHero || itemsPerPage == 12;
+
     return Directionality(
       textDirection: TextDirection.rtl,
       child: SizedBox(
@@ -683,92 +877,9 @@ class _FlyerPage extends StatelessWidget {
         child: Column(
           children: [
             SizedBox(
-              height: _headerH,
+              height: headerH,
               width: double.infinity,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topRight,
-                    end: Alignment.bottomLeft,
-                    colors: [theme.primary, theme.secondary],
-                  ),
-                ),
-                child: Stack(
-                  children: [
-                    Positioned(
-                      left: -40,
-                      top: -30,
-                      child: _ThemeAccentOrb(color: theme.accent, size: 160),
-                    ),
-                    Positioned(
-                      right: -20,
-                      bottom: -40,
-                      child: _ThemeAccentOrb(
-                        color: Colors.white.withValues(alpha: 0.12),
-                        size: 180,
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(40, 28, 40, 20),
-                      child: Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(18),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.15),
-                                  blurRadius: 10,
-                                ),
-                              ],
-                            ),
-                            child: const AppLogo(size: 72),
-                          ),
-                          const SizedBox(width: 24),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                const Text(
-                                  'أقوى العروض بأفضل سعر',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 40,
-                                    fontWeight: FontWeight.w900,
-                                    height: 1.15,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: theme.accent,
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    theme.headline,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 24,
-                                      fontWeight: FontWeight.w900,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              child: _buildHeader(large: model.halfHero),
             ),
             Expanded(
               child: ColoredBox(
@@ -794,7 +905,7 @@ class _FlyerPage extends StatelessWidget {
                                       }
                                       return _FlyerProductCard(
                                         product: products[i],
-                                        compact: itemsPerPage == 12,
+                                        compact: compact,
                                       );
                                     },
                                   ),
@@ -812,62 +923,329 @@ class _FlyerPage extends StatelessWidget {
             SizedBox(
               height: _footerH,
               width: double.infinity,
-              child: ColoredBox(
-                color: _offerPriceRed,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 16),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        _branchAddress,
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          height: 1.25,
-                        ),
+              child: _buildFooter(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFullCover() {
+    final cover = branding.coverBytes ?? branding.headerBytes;
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: SizedBox(
+        width: 1080,
+        height: 1920,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (cover != null)
+              Image.memory(cover, fit: BoxFit.cover)
+            else
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topRight,
+                    end: Alignment.bottomLeft,
+                    colors: [theme.primary, theme.secondary, theme.primary],
+                  ),
+                ),
+              ),
+            if (cover == null)
+              Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(24),
                       ),
-                      const SizedBox(height: 10),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                      child: const AppLogo(size: 120),
+                    ),
+                    const SizedBox(height: 28),
+                    const Text(
+                      'أقوى العروض بأفضل سعر',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 52,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      theme.headline,
+                      style: TextStyle(
+                        color: theme.accent,
+                        fontSize: 34,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (showDatesOnCover)
+              Positioned(
+                left: 40,
+                right: 40,
+                bottom: 56,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Text(
+                    validity,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 26,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ),
+            Positioned(
+              top: 28,
+              left: 36,
+              child: Text(
+                pageLabel,
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.85),
+                  fontWeight: FontWeight.w800,
+                  fontSize: 18,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader({required bool large}) {
+    final custom = large
+        ? (branding.coverBytes ?? branding.headerBytes)
+        : branding.headerBytes;
+    if (custom != null) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Image.memory(custom, fit: BoxFit.cover),
+          if (large && showDatesOnCover)
+            Positioned(
+              left: 36,
+              right: 36,
+              bottom: 24,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  validity,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+          colors: [theme.primary, theme.secondary],
+        ),
+      ),
+      child: Stack(
+        children: [
+          Positioned(
+            left: -40,
+            top: -30,
+            child: _ThemeAccentOrb(color: theme.accent, size: 160),
+          ),
+          Positioned(
+            right: -20,
+            bottom: -40,
+            child: _ThemeAccentOrb(
+              color: Colors.white.withValues(alpha: 0.12),
+              size: 180,
+            ),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(40, large ? 48 : 28, 40, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: AppLogo(size: large ? 96 : 72),
+                    ),
+                    const SizedBox(width: 24),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          Text(
+                            'أقوى العروض بأفضل سعر',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: large ? 48 : 40,
+                              fontWeight: FontWeight.w900,
+                              height: 1.15,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
                           Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
+                              horizontal: 14,
                               vertical: 6,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.18),
+                              color: theme.accent,
                               borderRadius: BorderRadius.circular(999),
                             ),
                             child: Text(
-                              validity,
-                              style: const TextStyle(
+                              theme.headline,
+                              style: TextStyle(
                                 color: Colors.white,
-                                fontSize: 18,
+                                fontSize: large ? 28 : 24,
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
                           ),
-                          const SizedBox(width: 14),
-                          Text(
-                            pageLabel,
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.9),
-                              fontSize: 18,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
                         ],
                       ),
-                    ],
+                    ),
+                  ],
+                ),
+                if (large) ...[
+                  const SizedBox(height: 28),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.28),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      validity,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 24,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFooter() {
+    final custom = branding.footerBytes;
+    if (custom != null) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Image.memory(custom, fit: BoxFit.cover),
+          Positioned(
+            left: 24,
+            right: 24,
+            bottom: 12,
+            child: Text(
+              pageLabel,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w900,
+                fontSize: 18,
+                shadows: [Shadow(blurRadius: 6, color: Colors.black54)],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return ColoredBox(
+      color: _offerPriceRed,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 16),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Text(
+              _branchAddress,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                height: 1.25,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    validity,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w900,
+                    ),
                   ),
                 ),
-              ),
+                const SizedBox(width: 14),
+                Text(
+                  pageLabel,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.9),
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
             ),
           ],
         ),

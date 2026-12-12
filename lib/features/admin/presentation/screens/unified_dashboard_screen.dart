@@ -53,6 +53,7 @@ import '../widgets/customer_order_share_sheet.dart';
 import '../widgets/invoice_compare_dialog.dart';
 import '../widgets/prep_receipt_sheet.dart';
 import '../widgets/promotional_magazine_generator.dart';
+import '../widgets/promo_magazine_branding_dialog.dart';
 import '../widgets/send_alternatives_sheet.dart';
 import '../../../catalog/domain/main_categories.dart';
 import '../../../orders/domain/order_editability.dart';
@@ -327,6 +328,14 @@ final adminProductStockScopeProvider =
 final adminProductPacksProvider = StateProvider<Set<String>>((ref) => {});
 final adminProductCategoryIdProvider = StateProvider<String?>((ref) => null);
 
+const _adminProductColumnsWithOffers =
+    'id, barcode, name, price, discount_price, image_url, is_active, '
+    'stock_quantity, unit, category, is_weight_based, pieces, '
+    'offer_start_date, offer_end_date';
+const _adminProductColumnsPlain =
+    'id, barcode, name, price, discount_price, image_url, is_active, '
+    'stock_quantity, unit, category, is_weight_based, pieces';
+
 bool _rowLooksLikeOffer(Map<String, dynamic> row) {
   final price = double.tryParse('${row['price']}') ?? 0;
   final discount = double.tryParse('${row['discount_price'] ?? ''}');
@@ -337,6 +346,13 @@ bool _rowLooksLikeOffer(Map<String, dynamic> row) {
   if (start != null && now.isBefore(start)) return false;
   if (end != null && now.isAfter(end)) return false;
   return true;
+}
+
+List<String>? _categorySpellingsFor(String? categoryId) {
+  if (categoryId == null) return null;
+  final cat = MainCategories.byId(categoryId);
+  if (cat == null) return null;
+  return MainCategories.querySpellingsFor(cat.subCategories);
 }
 
 /// Pages through PostgREST for every matching product row.
@@ -364,45 +380,71 @@ Future<List<Map<String, dynamic>>> _pageAdminProducts({
   return out;
 }
 
+PostgrestFilterBuilder _applyAdminProductFilters(
+  PostgrestFilterBuilder request, {
+  required String? namePart,
+  required int isActiveFilter,
+  required ProductSearchFilterMode stockScope,
+  required String? categoryId,
+  required Set<String> packs,
+}) {
+  if (namePart != null && namePart.isNotEmpty) {
+    request = request.ilike('name', '%$namePart%');
+  }
+  if (isActiveFilter == 1) request = request.eq('is_active', true);
+  if (isActiveFilter == 2) request = request.eq('is_active', false);
+  if (stockScope == ProductSearchFilterMode.inStock) {
+    request = request.inStock();
+  } else if (stockScope == ProductSearchFilterMode.outOfStock) {
+    request = request.outOfStock();
+  }
+  final spellings = _categorySpellingsFor(categoryId);
+  if (spellings != null && spellings.isNotEmpty) {
+    request = request.inFilter('category', spellings);
+  }
+  // Unit chips: push what PostgREST can express; client still refines.
+  if (packs.length == 1 && packs.contains('weight')) {
+    request = request.eq('is_weight_based', true);
+  } else if (packs.length == 1 && packs.contains('box')) {
+    request = request.gt('pieces', 1);
+  } else if (packs.length == 1 && packs.contains('piece')) {
+    request = request.eq('is_weight_based', false).lte('pieces', 1);
+  }
+  return request;
+}
+
 final adminProductsProvider =
     FutureProvider<List<Map<String, dynamic>>>((ref) async {
   final query = ref.watch(adminProductSearchProvider);
   final filter = ref.watch(adminProductFilterProvider);
   final offersOnly = ref.watch(adminProductOffersOnlyProvider);
   final stockScope = ref.watch(adminProductStockScopeProvider);
+  final categoryId = ref.watch(adminProductCategoryIdProvider);
+  final packs = ref.watch(adminProductPacksProvider);
 
   // تقسيم كلمة البحث لكي نبحث بمرونة تامة عن أي كلمات مقطعة
   final words =
       query.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
   final firstPart = words.isNotEmpty ? words.first : '';
 
-  const withOfferDates =
-      'id, barcode, name, price, discount_price, image_url, is_active, '
-      'stock_quantity, unit, category, is_weight_based, pieces, '
-      'offer_start_date, offer_end_date';
-  const withoutOfferDates =
-      'id, barcode, name, price, discount_price, image_url, is_active, '
-      'stock_quantity, unit, category, is_weight_based, pieces';
-
   PostgrestFilterBuilder applyCommon(PostgrestFilterBuilder request) {
-    if (firstPart.isNotEmpty) {
-      request = request.ilike('name', '%$firstPart%');
-    }
-    if (filter == 1) request = request.eq('is_active', true);
-    if (filter == 2) request = request.eq('is_active', false);
-    if (stockScope == ProductSearchFilterMode.inStock) {
-      request = request.inStock();
-    } else if (stockScope == ProductSearchFilterMode.outOfStock) {
-      request = request.outOfStock();
-    }
-    return request;
+    return _applyAdminProductFilters(
+      request,
+      namePart: firstPart,
+      isActiveFilter: filter,
+      stockScope: stockScope,
+      categoryId: categoryId,
+      packs: packs,
+    );
   }
 
   Future<List<Map<String, dynamic>>> fetch(String columns) async {
-    // Offers (and stock scopes / search) must scan matching rows across the
-    // table — a bare `.limit(500)` only catches whatever PostgREST returns first.
+    // Any active filter must page the full matching set — never cap at 500/1000
+    // then filter category client-side (that dropped ~200 sweets offers to ~14).
     final mustPageAll = offersOnly ||
         stockScope != ProductSearchFilterMode.allItems ||
+        categoryId != null ||
+        packs.isNotEmpty ||
         firstPart.isNotEmpty;
     if (mustPageAll) {
       final rows = await _pageAdminProducts(
@@ -423,13 +465,13 @@ final adminProductsProvider =
 
   List<Map<String, dynamic>> allProducts;
   try {
-    allProducts = await fetch(withOfferDates);
+    allProducts = await fetch(_adminProductColumnsWithOffers);
   } on PostgrestException catch (error) {
     final msg = error.message.toLowerCase();
     if (!msg.contains('offer_start_date') && !msg.contains('offer_end_date')) {
       rethrow;
     }
-    allProducts = await fetch(withoutOfferDates);
+    allProducts = await fetch(_adminProductColumnsPlain);
   }
 
   if (words.length <= 1) return allProducts;
@@ -446,28 +488,18 @@ Future<List<Map<String, dynamic>>> fetchAllAdminOfferRows({
   int? isActiveFilter,
   ProductSearchFilterMode stockScope = ProductSearchFilterMode.allItems,
   String? nameContains,
+  String? categoryId,
+  Set<String> packs = const {},
 }) async {
-  const withOfferDates =
-      'id, barcode, name, price, discount_price, image_url, is_active, '
-      'stock_quantity, unit, category, is_weight_based, pieces, '
-      'offer_start_date, offer_end_date';
-  const withoutOfferDates =
-      'id, barcode, name, price, discount_price, image_url, is_active, '
-      'stock_quantity, unit, category, is_weight_based, pieces';
-
   PostgrestFilterBuilder apply(PostgrestFilterBuilder request) {
-    final part = nameContains?.trim() ?? '';
-    if (part.isNotEmpty) {
-      request = request.ilike('name', '%$part%');
-    }
-    if (isActiveFilter == 1) request = request.eq('is_active', true);
-    if (isActiveFilter == 2) request = request.eq('is_active', false);
-    if (stockScope == ProductSearchFilterMode.inStock) {
-      request = request.inStock();
-    } else if (stockScope == ProductSearchFilterMode.outOfStock) {
-      request = request.outOfStock();
-    }
-    return request;
+    return _applyAdminProductFilters(
+      request,
+      namePart: nameContains?.trim(),
+      isActiveFilter: isActiveFilter ?? 0,
+      stockScope: stockScope,
+      categoryId: categoryId,
+      packs: packs,
+    );
   }
 
   Future<List<Map<String, dynamic>>> run(String columns) async {
@@ -480,13 +512,13 @@ Future<List<Map<String, dynamic>>> fetchAllAdminOfferRows({
   }
 
   try {
-    return await run(withOfferDates);
+    return await run(_adminProductColumnsWithOffers);
   } on PostgrestException catch (error) {
     final msg = error.message.toLowerCase();
     if (!msg.contains('offer_start_date') && !msg.contains('offer_end_date')) {
       rethrow;
     }
-    return run(withoutOfferDates);
+    return run(_adminProductColumnsPlain);
   }
 }
 
@@ -3723,9 +3755,16 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
   /// Optimistic `image_url` overrides keyed by product id after upload.
   final Map<String, String> _imageOverrides = {};
 
-  /// Pack filters stay client-side; stock/offers/category drive the provider.
-  final _packs = <String>{}; // piece | box | weight
-  final _selectedIds = <String>{};
+  /// Hand-picked products across category/filter changes (never cleared on
+  /// filter change — only via «إلغاء التحديد»).
+  final _selectedProductsMap = <String, Map<String, dynamic>>{};
+
+  /// When true (or when any product is already selected), card taps toggle
+  /// selection instead of opening كارتة الصنف.
+  var _quickSelectMode = false;
+
+  bool get _selectionModeActive =>
+      _quickSelectMode || _selectedProductsMap.isNotEmpty;
 
   Product _asProduct(Map<String, dynamic> p) {
     final id = '${p['id']}';
@@ -3760,46 +3799,43 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
   List<Map<String, dynamic>> _applyExtraFilters(
     List<Map<String, dynamic>> rows,
   ) {
+    final packs = ref.read(adminProductPacksProvider);
+    if (packs.isEmpty) return rows;
     return [
       for (final row in rows)
-        if (_matchesExtra(_asProduct(row))) row,
+        if (_matchesPack(_asProduct(row), packs)) row,
     ];
   }
 
-  bool _matchesExtra(Product product) {
-    if (_packs.isNotEmpty) {
-      final ok = (_packs.contains('piece') && product.isPieceUnit) ||
-          (_packs.contains('box') && product.isBoxUnit) ||
-          (_packs.contains('weight') && product.isWeightBased);
-      if (!ok) return false;
-    }
-    final categoryId = ref.read(adminProductCategoryIdProvider);
-    if (categoryId != null) {
-      final cat =
-          MainCategories.all.where((c) => c.id == categoryId).firstOrNull;
-      if (cat != null) {
-        final raw = product.category?.trim() ?? '';
-        if (!cat.subCategories.contains(raw)) return false;
-      }
-    }
-    return true;
+  bool _matchesPack(Product product, Set<String> packs) {
+    if (packs.isEmpty) return true;
+    return (packs.contains('piece') && product.isPieceUnit) ||
+        (packs.contains('box') && product.isBoxUnit) ||
+        (packs.contains('weight') && product.isWeightBased);
   }
 
   void _togglePack(String pack) {
+    final current = {...ref.read(adminProductPacksProvider)};
+    if (!current.remove(pack)) current.add(pack);
+    ref.read(adminProductPacksProvider.notifier).state = current;
+  }
+
+  void _toggleSelected(Map<String, dynamic> row) {
+    final id = '${row['id']}';
     setState(() {
-      if (!_packs.remove(pack)) _packs.add(pack);
+      if (_selectedProductsMap.containsKey(id)) {
+        _selectedProductsMap.remove(id);
+      } else {
+        _selectedProductsMap[id] = Map<String, dynamic>.from(row);
+      }
     });
   }
 
-  Future<void> _openMagazine({
-    required List<Map<String, dynamic>> visible,
-    required bool selectedOnly,
-  }) async {
+  Future<void> _openMagazine({required bool selectedOnly}) async {
     List<Product> products;
     if (selectedOnly) {
       products = [
-        for (final r in visible)
-          if (_selectedIds.contains('${r['id']}')) _asProduct(r),
+        for (final row in _selectedProductsMap.values) _asProduct(row),
       ];
       if (products.isEmpty) {
         _toast('حدّد أصنافاً أولاً أو اختر العروض النشطة');
@@ -3812,6 +3848,8 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
           isActiveFilter: ref.read(adminProductFilterProvider),
           stockScope: ref.read(adminProductStockScopeProvider),
           nameContains: ref.read(adminProductSearchProvider),
+          categoryId: ref.read(adminProductCategoryIdProvider),
+          packs: ref.read(adminProductPacksProvider),
         );
         final filtered = _applyExtraFilters(rows);
         products = [for (final r in filtered) _asProduct(r)];
@@ -3951,7 +3989,9 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
     final stockScope = ref.watch(adminProductStockScopeProvider);
     final offersOnly = ref.watch(adminProductOffersOnlyProvider);
     final categoryId = ref.watch(adminProductCategoryIdProvider);
+    final packs = ref.watch(adminProductPacksProvider);
     final palette = context.palette;
+    final selectedCount = _selectedProductsMap.length;
 
     Widget filterBtn(int index, String title) {
       final isSelected = currentFilter == index;
@@ -3989,20 +4029,22 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                     style: const TextStyle(
                         fontSize: 24, fontWeight: FontWeight.w900)),
               ),
+              OutlinedButton.icon(
+                key: const Key('admin-magazine-branding'),
+                onPressed: () => showPromoMagazineBrandingDialog(context),
+                icon: const Icon(Icons.image_outlined),
+                label: const Text('تخصيص هيدر وغلاف المجلة'),
+              ),
+              const SizedBox(width: 8),
               FilledButton.icon(
                 key: const Key('admin-create-offers-magazine'),
-                onPressed: () {
-                  final rows = productsAsync.valueOrNull ?? const [];
-                  _openMagazine(
-                    visible: _applyExtraFilters(rows),
-                    selectedOnly: _selectedIds.isNotEmpty,
-                  );
-                },
+                onPressed: () =>
+                    _openMagazine(selectedOnly: selectedCount > 0),
                 icon: const Icon(Icons.auto_awesome_rounded),
                 label: Text(
-                  _selectedIds.isEmpty
+                  selectedCount == 0
                       ? 'إنشاء مجلة عروض'
-                      : 'إنشاء مجلة عروض (${_selectedIds.length})',
+                      : 'إنشاء مجلة عروض ($selectedCount)',
                 ),
               ),
             ],
@@ -4074,17 +4116,17 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
               ),
               FilterChip(
                 label: const Text('قطعة'),
-                selected: _packs.contains('piece'),
+                selected: packs.contains('piece'),
                 onSelected: (_) => _togglePack('piece'),
               ),
               FilterChip(
                 label: const Text('علبة'),
-                selected: _packs.contains('box'),
+                selected: packs.contains('box'),
                 onSelected: (_) => _togglePack('box'),
               ),
               FilterChip(
                 label: const Text('وزن'),
-                selected: _packs.contains('weight'),
+                selected: packs.contains('weight'),
                 onSelected: (_) => _togglePack('weight'),
               ),
               const SizedBox(width: 8),
@@ -4123,29 +4165,43 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
             ],
           ),
           const SizedBox(height: 10),
-          Row(
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
+              FilterChip(
+                key: const Key('admin-products-quick-select'),
+                label: const Text('وضع التحديد السريع'),
+                selected: _selectionModeActive,
+                onSelected: (v) => setState(() => _quickSelectMode = v),
+              ),
               TextButton(
                 onPressed: () {
                   final rows = _applyExtraFilters(
                       productsAsync.valueOrNull ?? const []);
                   setState(() {
-                    _selectedIds
-                      ..clear()
-                      ..addAll(rows.map((r) => '${r['id']}'));
+                    for (final row in rows) {
+                      _selectedProductsMap['${row['id']}'] =
+                          Map<String, dynamic>.from(row);
+                    }
+                    _quickSelectMode = true;
                   });
                 },
                 child: const Text('تحديد الكل المعروض'),
               ),
               TextButton(
-                onPressed: _selectedIds.isEmpty
+                onPressed: selectedCount == 0
                     ? null
-                    : () => setState(() => _selectedIds.clear()),
+                    : () => setState(() {
+                          _selectedProductsMap.clear();
+                          _quickSelectMode = false;
+                        }),
                 child: const Text('إلغاء التحديد'),
               ),
-              if (_selectedIds.isNotEmpty)
+              if (selectedCount > 0)
                 Text(
-                  'محدد: ${_selectedIds.length}',
+                  'محدد: $selectedCount',
                   style: TextStyle(
                     fontWeight: FontWeight.w800,
                     color: palette.accent,
@@ -4179,7 +4235,8 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                       final p = products[index];
                       final product = _asProduct(p);
                       final isActive = product.isActive;
-                      final selected = _selectedIds.contains(product.id);
+                      final selected =
+                          _selectedProductsMap.containsKey(product.id);
                       final barcode = (product.barcode?.trim().isNotEmpty == true)
                           ? product.barcode!.trim()
                           : product.id.substring(0, product.id.length.clamp(0, 6));
@@ -4187,18 +4244,31 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                       final imageUrl = product.hasValidImageUrl
                           ? product.imageUrl
                           : null;
-                      return Container(
-                        decoration: BoxDecoration(
-                            color: palette.card,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: selected
-                                  ? palette.accent
-                                  : palette.border,
-                              width: selected ? 2 : 1,
-                            )),
-                        child: Column(
-                          children: [
+                      void openCard() => showProductImageViewer(
+                            context,
+                            product,
+                            imageUrl: imageUrl,
+                          );
+                      return Material(
+                        color: palette.card,
+                        borderRadius: BorderRadius.circular(12),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: _selectionModeActive
+                              ? () => _toggleSelected(p)
+                              : openCard,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: selected
+                                    ? palette.accent
+                                    : palette.border,
+                                width: selected ? 2 : 1,
+                              ),
+                            ),
+                            child: Column(
+                              children: [
                             Expanded(
                               child: Padding(
                                 padding:
@@ -4214,54 +4284,57 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                                     child: Stack(
                                       fit: StackFit.expand,
                                       children: [
-                                        Material(
-                                          color: Colors.transparent,
-                                          child: InkWell(
-                                            key: Key(
-                                                'admin-product-image-${product.id}'),
-                                            onTap: () => showProductImageViewer(
-                                              context,
-                                              product,
-                                              imageUrl: imageUrl,
-                                            ),
-                                            child: Padding(
-                                              padding: const EdgeInsets.all(6),
-                                              child: DraggableProductImage(
-                                                imageUrl: imageUrl,
-                                                fit: BoxFit.contain,
-                                                iconSize: 40,
-                                                padding: EdgeInsets.zero,
-                                                onTap: () =>
-                                                    showProductImageViewer(
-                                                  context,
-                                                  product,
-                                                  imageUrl: imageUrl,
-                                                ),
-                                              ),
-                                            ),
+                                        Padding(
+                                          padding: const EdgeInsets.all(6),
+                                          child: DraggableProductImage(
+                                            imageUrl: imageUrl,
+                                            fit: BoxFit.contain,
+                                            iconSize: 40,
+                                            padding: EdgeInsets.zero,
+                                            onTap: _selectionModeActive
+                                                ? () => _toggleSelected(p)
+                                                : openCard,
                                           ),
                                         ),
                                         PositionedDirectional(
-                                          top: 2,
-                                          end: 2,
-                                          child: Checkbox(
-                                            key: Key(
-                                                'admin-product-select-${product.id}'),
-                                            value: selected,
-                                            visualDensity:
-                                                VisualDensity.compact,
-                                            onChanged: (v) {
-                                              setState(() {
-                                                if (v == true) {
-                                                  _selectedIds.add(product.id);
-                                                } else {
-                                                  _selectedIds
-                                                      .remove(product.id);
-                                                }
-                                              });
-                                            },
+                                          top: 0,
+                                          end: 0,
+                                          child: SizedBox(
+                                            width: 36,
+                                            height: 36,
+                                            child: Checkbox(
+                                              key: Key(
+                                                  'admin-product-select-${product.id}'),
+                                              value: selected,
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              onChanged: (_) =>
+                                                  _toggleSelected(p),
+                                            ),
                                           ),
                                         ),
+                                        if (_selectionModeActive)
+                                          PositionedDirectional(
+                                            top: 2,
+                                            start: 2,
+                                            child: IconButton(
+                                              key: Key(
+                                                  'admin-product-open-card-${product.id}'),
+                                              tooltip: 'كارتة الصنف',
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              style: IconButton.styleFrom(
+                                                backgroundColor: Colors.white
+                                                    .withValues(alpha: 0.92),
+                                              ),
+                                              onPressed: openCard,
+                                              icon: Icon(
+                                                Icons.open_in_new_rounded,
+                                                size: 18,
+                                                color: palette.accent,
+                                              ),
+                                            ),
+                                          ),
                                         PositionedDirectional(
                                           bottom: 6,
                                           start: 6,
@@ -4435,8 +4508,10 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                                         fontWeight: FontWeight.bold,
                                         fontSize: 13)),
                               ),
-                            )
-                          ],
+                            ),
+                              ],
+                            ),
+                          ),
                         ),
                       );
                     });
