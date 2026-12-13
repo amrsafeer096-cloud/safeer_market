@@ -13,20 +13,15 @@ import '../../../home/presentation/providers/products_providers.dart';
 import '../../../profile/domain/entities/user_role.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
 
-/// Premium Safeer Market splash — ribbons, 3D gold logo spin, then home reveal.
+/// Premium Safeer Market splash — blue ribbons + 3D gold medallion spin.
 ///
-/// Timeline (~2.4s): ribbons + 360° logo spin (0–1.2) → titles (1.0–1.6) →
+/// Timeline (~2.4s): ribbons + 360° logo spin (0–1.25) → titles (1.1–1.7) →
 /// hold while init finishes then [exitTransition] into home.
 class SplashScreen extends ConsumerStatefulWidget {
   const SplashScreen({super.key});
 
-  /// Full brand beat before navigating away (tests pump this duration).
   static const duration = Duration(milliseconds: 2400);
-
-  /// Home / auth reveal after the splash content holds.
   static const exitTransition = Duration(milliseconds: 400);
-
-  /// Kept for older call sites; intro aligns with logo spin.
   static const introDuration = Duration(milliseconds: 1200);
 
   static const _bgCenter = Color(0xFFFAFBFD);
@@ -34,9 +29,11 @@ class SplashScreen extends ConsumerStatefulWidget {
   static const _navy = Color(0xFF1B3664);
   static const _ribbonCyan = Color(0xFF00A8E8);
   static const _ribbonRoyal = Color(0xFF1D4ED8);
-  static const _goldDeep = Color(0xFFB8860B);
-  static const _gold = Color(0xFFD4A017);
-  static const _goldBright = Color(0xFFF5E6A8);
+
+  /// Metallic gold palette for the 3D emblem.
+  static const _goldHighlight = Color(0xFFFFF3B0);
+  static const _gold = Color(0xFFD4AF37);
+  static const _goldDeep = Color(0xFF8C6209);
 
   @override
   ConsumerState<SplashScreen> createState() => _SplashScreenState();
@@ -45,7 +42,6 @@ class SplashScreen extends ConsumerStatefulWidget {
 class _SplashScreenState extends ConsumerState<SplashScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
-
   late final Animation<double> _logoOpacity;
   late final Animation<double> _logoSpin;
   late final Animation<double> _logoSettle;
@@ -53,7 +49,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
   late final Animation<double> _sheen;
   late final Animation<double> _titleOpacity;
   late final Animation<Offset> _titleSlide;
-  late final Animation<double> _glowPulse;
 
   @override
   void initState() {
@@ -65,32 +60,29 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
     _ribbons = CurvedAnimation(
       parent: _controller,
-      curve: const Interval(0.0, 0.55, curve: Curves.easeInOutCubic),
+      curve: const Interval(0.0, 0.58, curve: Curves.easeInOutCubic),
     );
     _logoOpacity = CurvedAnimation(
       parent: _controller,
-      curve: const Interval(0.0, 0.18, curve: Curves.easeOut),
+      curve: const Interval(0.0, 0.16, curve: Curves.easeOut),
     );
-
-    // Full 360° Y-spin with depth.
     _logoSpin = Tween<double>(begin: 0, end: 1).animate(
       CurvedAnimation(
         parent: _controller,
         curve: const Interval(0.0, 0.52, curve: Curves.easeInOutCubic),
       ),
     );
-    // Scale settle with a gentle bounce as the spin completes.
     _logoSettle = TweenSequence<double>([
-      TweenSequenceItem(tween: Tween(begin: 0.92, end: 1.0), weight: 70),
+      TweenSequenceItem(tween: Tween(begin: 0.9, end: 1.0), weight: 72),
       TweenSequenceItem(
-        tween: Tween(begin: 1.0, end: 1.045)
+        tween: Tween(begin: 1.0, end: 1.04)
             .chain(CurveTween(curve: Curves.easeOut)),
-        weight: 15,
+        weight: 14,
       ),
       TweenSequenceItem(
-        tween: Tween(begin: 1.045, end: 1.0)
+        tween: Tween(begin: 1.04, end: 1.0)
             .chain(CurveTween(curve: Curves.easeOutBack)),
-        weight: 15,
+        weight: 14,
       ),
     ]).animate(
       CurvedAnimation(
@@ -98,24 +90,15 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
         curve: const Interval(0.0, 0.62, curve: Curves.linear),
       ),
     );
-
-    _sheen = Tween<double>(begin: -0.4, end: 1.4).animate(
+    _sheen = Tween<double>(begin: -0.45, end: 1.45).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.28, 0.58, curve: Curves.easeInOutCubic),
+        curve: const Interval(0.3, 0.58, curve: Curves.easeInOutCubic),
       ),
     );
-    _glowPulse = Tween<double>(begin: 0.55, end: 1.0).animate(
-      CurvedAnimation(
-        parent: _controller,
-        curve: const Interval(0.0, 0.55, curve: Curves.easeInOut),
-      ),
-    );
-
-    // Titles fade / slide up as the spin completes.
     _titleOpacity = CurvedAnimation(
       parent: _controller,
-      curve: const Interval(0.48, 0.72, curve: Curves.easeOut),
+      curve: const Interval(0.5, 0.74, curve: Curves.easeOut),
     );
     _titleSlide = Tween<Offset>(
       begin: const Offset(0, 0.28),
@@ -123,7 +106,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
     ).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.48, 0.75, curve: Curves.easeOutCubic),
+        curve: const Interval(0.5, 0.76, curve: Curves.easeOutCubic),
       ),
     );
 
@@ -131,7 +114,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
     _bootstrapAndLeave();
   }
 
-  /// Warm auth / catalog in parallel with the animation, then leave.
   Future<void> _bootstrapAndLeave() async {
     final roleFuture = ref
         .read(userRoleProvider.future)
@@ -171,10 +153,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
           gradient: RadialGradient(
             center: Alignment.center,
             radius: 1.08,
-            colors: [
-              SplashScreen._bgCenter,
-              SplashScreen._bgEdge,
-            ],
+            colors: [SplashScreen._bgCenter, SplashScreen._bgEdge],
             stops: [0.32, 1.0],
           ),
         ),
@@ -182,7 +161,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
           animation: _controller,
           builder: (context, _) {
             final angle = _logoSpin.value * math.pi * 2;
-
             return Stack(
               fit: StackFit.expand,
               children: [
@@ -204,12 +182,12 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                           child: Transform(
                             alignment: Alignment.center,
                             transform: Matrix4.identity()
-                              ..setEntry(3, 2, 0.0015)
+                              ..setEntry(3, 2, 0.0018)
                               ..rotateY(angle),
-                            child: _Golden3DLogo(
+                            child: _GoldMedallion(
                               size: logoSize,
+                              angle: angle,
                               sheen: _sheen.value,
-                              glow: _glowPulse.value,
                             ),
                           ),
                         ),
@@ -256,7 +234,7 @@ class _BrandTitles extends StatelessWidget {
                 SplashScreen._navy,
                 SplashScreen._goldDeep,
               ],
-              stops: [0.0, 0.72, 1.0],
+              stops: [0.0, 0.7, 1.0],
             ).createShader(bounds);
           },
           child: Text(
@@ -280,12 +258,6 @@ class _BrandTitles extends StatelessWidget {
             fontWeight: FontWeight.w800,
             letterSpacing: 2.6,
             color: SplashScreen._goldDeep,
-            shadows: [
-              Shadow(
-                color: SplashScreen._gold.withValues(alpha: 0.35),
-                blurRadius: 8,
-              ),
-            ],
           ),
         ),
       ],
@@ -293,102 +265,130 @@ class _BrandTitles extends StatelessWidget {
   }
 }
 
-/// Free-floating gold/metallic logo — no card, border, or white square frame.
-class _Golden3DLogo extends StatelessWidget {
-  const _Golden3DLogo({
+/// Transparent oval Safeer emblem with extruded gold depth — no white card.
+class _GoldMedallion extends StatelessWidget {
+  const _GoldMedallion({
     required this.size,
+    required this.angle,
     required this.sheen,
-    required this.glow,
   });
 
   final double size;
+  final double angle;
   final double sheen;
-  final double glow;
+
+  static const _asset = 'assets/images/logo_transparent.png';
+
+  /// Fake Z-extrusion: layers shift sideways with sin(angle).
+  static const _depthLayers = 7;
 
   @override
   Widget build(BuildContext context) {
-    final logo = Image.asset(
-      'assets/images/logo_source.webp',
-      width: size,
-      height: size,
-      fit: BoxFit.contain,
-      filterQuality: FilterQuality.high,
-      errorBuilder: (_, __, ___) => AppLogo(size: size),
-    );
+    final edge = math.sin(angle);
+
+    Widget face({
+      required ColorFilter? filter,
+      required double opacity,
+    }) {
+      Widget child = Image.asset(
+        _asset,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.high,
+        errorBuilder: (_, __, ___) => AppLogo(size: size),
+      );
+      if (filter != null) {
+        child = ColorFiltered(colorFilter: filter, child: child);
+      }
+      return Opacity(
+        opacity: opacity,
+        child: ClipOval(child: SizedBox.square(dimension: size, child: child)),
+      );
+    }
+
+    // Gold grade: highlight → rich gold → bronze shadow.
+    const goldFaceFilter = ColorFilter.matrix(<double>[
+      0.92, 0.55, 0.08, 0, 36,
+      0.62, 0.58, 0.05, 0, 22,
+      0.10, 0.22, 0.12, 0, 2,
+      0, 0, 0, 1, 0,
+    ]);
+    const antiqueFilter = ColorFilter.matrix(<double>[
+      0.45, 0.28, 0.05, 0, 18,
+      0.28, 0.30, 0.04, 0, 10,
+      0.05, 0.10, 0.06, 0, 0,
+      0, 0, 0, 1, 0,
+    ]);
 
     return SizedBox(
-      width: size * 1.15,
-      height: size * 1.15,
+      width: size,
+      height: size,
       child: Stack(
         alignment: Alignment.center,
         clipBehavior: Clip.none,
         children: [
-          // Soft oval gold aura — not a rectangular card.
-          Container(
-            width: size * 0.92,
-            height: size * 0.92,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: SplashScreen._gold.withValues(alpha: 0.28 * glow),
-                  blurRadius: 36 * glow,
-                  spreadRadius: 4 * glow,
-                ),
-                BoxShadow(
-                  color: SplashScreen._goldBright.withValues(alpha: 0.18 * glow),
-                  blurRadius: 18,
-                  spreadRadius: 1,
-                ),
-              ],
+          // Extruded antique-gold rim layers (visible when turned sideways).
+          for (var i = _depthLayers; i >= 1; i--)
+            Transform.translate(
+              offset: Offset(-edge * i * 1.35, i * 0.12),
+              child: face(
+                filter: antiqueFilter,
+                opacity: 0.55 + (0.35 * (1 - i / _depthLayers)),
+              ),
             ),
-          ),
-          // Metallic gold tint over the emblem (no white pad).
-          ColorFiltered(
-            colorFilter: const ColorFilter.matrix(<double>[
-              // Warm gold remapping of RGB channels.
-              0.85, 0.45, 0.10, 0, 28,
-              0.55, 0.55, 0.08, 0, 18,
-              0.12, 0.22, 0.18, 0, 4,
-              0, 0, 0, 1, 0,
-            ]),
-            child: logo,
-          ),
-          // Specular gold shimmer sweep.
-          ShaderMask(
-            blendMode: BlendMode.softLight,
-            shaderCallback: (bounds) {
-              return LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  SplashScreen._goldBright.withValues(alpha: 0.0),
-                  SplashScreen._goldBright.withValues(alpha: 0.0),
-                  SplashScreen._goldBright.withValues(alpha: 0.85),
-                  SplashScreen._gold.withValues(alpha: 0.35),
-                  SplashScreen._goldBright.withValues(alpha: 0.0),
-                  SplashScreen._goldBright.withValues(alpha: 0.0),
-                ],
-                stops: const [0.0, 0.34, 0.48, 0.55, 0.68, 1.0],
-                transform: _SlideGradientTransform(sheen),
-              ).createShader(bounds);
-            },
-            child: SizedBox(width: size, height: size, child: logo),
-          ),
-          // Subtle emboss highlight along the top edge.
+          // Beveled outer gold ring (thin oval stroke via soft glow — no cream disc).
           IgnorePointer(
             child: Container(
-              width: size,
-              height: size,
+              width: size * 0.98,
+              height: size * 0.98,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  center: const Alignment(-0.35, -0.45),
-                  radius: 0.85,
-                  colors: [
-                    Colors.white.withValues(alpha: 0.22),
-                    Colors.transparent,
-                  ],
+                border: Border.all(
+                  color: SplashScreen._gold.withValues(alpha: 0.55),
+                  width: 1.4,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: SplashScreen._goldDeep.withValues(alpha: 0.22),
+                    blurRadius: 10,
+                    spreadRadius: 0.5,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          // Front metallic face.
+          face(filter: goldFaceFilter, opacity: 1),
+          // Specular glint sweep.
+          ClipOval(
+            child: SizedBox.square(
+              dimension: size,
+              child: ShaderMask(
+                blendMode: BlendMode.softLight,
+                shaderCallback: (bounds) {
+                  return LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      SplashScreen._goldHighlight.withValues(alpha: 0),
+                      SplashScreen._goldHighlight.withValues(alpha: 0),
+                      SplashScreen._goldHighlight.withValues(alpha: 0.9),
+                      SplashScreen._gold.withValues(alpha: 0.35),
+                      SplashScreen._goldHighlight.withValues(alpha: 0),
+                      SplashScreen._goldHighlight.withValues(alpha: 0),
+                    ],
+                    stops: const [0.0, 0.32, 0.46, 0.54, 0.68, 1.0],
+                    transform: _SlideGradientTransform(sheen),
+                  ).createShader(bounds);
+                },
+                child: Image.asset(
+                  _asset,
+                  width: size,
+                  height: size,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.high,
+                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                 ),
               ),
             ),
@@ -409,7 +409,6 @@ class _SlideGradientTransform extends GradientTransform {
   }
 }
 
-/// Soft cyan / royal ribbons sweeping behind the logo.
 class _LightRibbonsPainter extends CustomPainter {
   _LightRibbonsPainter({
     required this.progress,
@@ -439,7 +438,7 @@ class _LightRibbonsPainter extends CustomPainter {
       final path = Path();
       final w = size.width * 1.15;
       final startX = cx - w * 0.5;
-      final steps = 48;
+      const steps = 48;
       for (var i = 0; i <= steps; i++) {
         final t = i / steps;
         if (t > reach) break;
