@@ -3,9 +3,10 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:pasteboard/pasteboard.dart';
 import 'package:pdf/pdf.dart';
@@ -28,6 +29,7 @@ const _branchAddress =
 const _offerPriceRed = Color(0xFFD32F2F);
 const _oldPriceAmber = Color(0xFFF59E0B);
 const _cardBorder = Color(0xFFE5E7EB);
+const _titleNavy = Color(0xFF0F172A);
 
 /// Seasonal / occasion flyer themes for WhatsApp-ready 9:16 pages.
 enum PromoMagazineTheme {
@@ -103,6 +105,41 @@ enum PromoMagazineTheme {
   final Color accent;
 }
 
+class PageCustomOverride {
+  const PageCustomOverride({
+    this.headerBytes,
+    this.headerAspect,
+    this.footerBytes,
+    this.footerAspect,
+    this.sectionTitle,
+  });
+
+  final Uint8List? headerBytes;
+  final double? headerAspect;
+  final Uint8List? footerBytes;
+  final double? footerAspect;
+  final String? sectionTitle;
+
+  PageCustomOverride copyWith({
+    Uint8List? headerBytes,
+    double? headerAspect,
+    Uint8List? footerBytes,
+    double? footerAspect,
+    String? sectionTitle,
+    bool clearHeader = false,
+    bool clearFooter = false,
+    bool clearTitle = false,
+  }) {
+    return PageCustomOverride(
+      headerBytes: clearHeader ? null : (headerBytes ?? this.headerBytes),
+      headerAspect: clearHeader ? null : (headerAspect ?? this.headerAspect),
+      footerBytes: clearFooter ? null : (footerBytes ?? this.footerBytes),
+      footerAspect: clearFooter ? null : (footerAspect ?? this.footerAspect),
+      sectionTitle: clearTitle ? null : (sectionTitle ?? this.sectionTitle),
+    );
+  }
+}
+
 Future<void> showPromotionalMagazineGenerator(
   BuildContext context, {
   required List<Product> products,
@@ -140,6 +177,25 @@ class _FlyerPageModel {
   final bool halfHero;
 }
 
+Uint8List _encodeJpegIsolate(Uint8List pngBytes) {
+  final decoded = img.decodeImage(pngBytes);
+  if (decoded == null) return pngBytes;
+  return Uint8List.fromList(img.encodeJpg(decoded, quality: 88));
+}
+
+Future<(Uint8List bytes, double aspect)> _readImageAspect(
+  Uint8List bytes,
+) async {
+  final codec = await ui.instantiateImageCodec(bytes);
+  final frame = await codec.getNextFrame();
+  final image = frame.image;
+  final aspect = image.width / image.height;
+  image.dispose();
+  return (bytes, aspect);
+}
+
+double _clampHeaderAspect(double aspect) => aspect.clamp(1.8, 6.0);
+
 class _PromoMagazineDialog extends StatefulWidget {
   const _PromoMagazineDialog({
     required this.products,
@@ -156,20 +212,29 @@ class _PromoMagazineDialog extends StatefulWidget {
 }
 
 class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
-  static const _pageW = 1080.0;
-  static const _pageH = 1920.0;
+  /// Logical 9:16 canvas → 1080×1920 at pixelRatio 1.5.
+  static const _pageW = 720.0;
+  static const _pageH = 1280.0;
+  static const _capturePixelRatio = 1.5;
 
   var _theme = PromoMagazineTheme.classic;
-  var _itemsPerPage = 9; // 3×3 default; 12 = 3×4
+  var _itemsPerPage = 9;
   var _page1Layout = PromoMagazinePage1Layout.standard;
   var _showDatesOnCover = true;
+  var _preferDesignedCover = false;
+  final _coverTitleCtrl =
+      TextEditingController(text: 'أقوى عروض سفير ماركت');
   late DateTime? _start;
   late DateTime? _end;
   var _untilStock = false;
   var _pageIndex = 0;
   var _busy = false;
+  String? _progressLabel;
   final _keys = <GlobalKey>[];
   PromoMagazineBranding _branding = const PromoMagazineBranding();
+  double? _globalHeaderAspect;
+  double? _globalFooterAspect;
+  final _pageOverrides = <int, PageCustomOverride>{};
 
   List<_FlyerPageModel> get _pages {
     final items = widget.products;
@@ -218,6 +283,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     return 'العرض ساري من ${fmt.format(_start!)}';
   }
 
+  PageCustomOverride? get _currentOverride =>
+      _pageOverrides[_pageIndex.clamp(0, (_pages.length - 1).clamp(0, 9999))];
+
   @override
   void initState() {
     super.initState();
@@ -231,10 +299,36 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     }
   }
 
+  @override
+  void dispose() {
+    _coverTitleCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadBranding() async {
     final branding = await PromoMagazineBrandingStore.loadAll();
+    double? headerAspect;
+    double? footerAspect;
+    if (branding.headerBytes != null) {
+      headerAspect =
+          _clampHeaderAspect((await _readImageAspect(branding.headerBytes!)).$2);
+    }
+    if (branding.footerBytes != null) {
+      footerAspect =
+          _clampHeaderAspect((await _readImageAspect(branding.footerBytes!)).$2);
+    }
     if (!mounted) return;
-    setState(() => _branding = branding);
+    setState(() {
+      _branding = branding;
+      _globalHeaderAspect = headerAspect;
+      _globalFooterAspect = footerAspect;
+      if (branding.coverBytes != null) {
+        _page1Layout = PromoMagazinePage1Layout.fullCover;
+        _preferDesignedCover = false;
+        _pageIndex = 0;
+      }
+    });
+    _ensureKeys();
   }
 
   Future<void> _pickAndSaveSlot(String key) async {
@@ -246,12 +340,69 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final bytes = await file.readAsBytes();
     if (bytes.isEmpty) return;
     await PromoMagazineBrandingStore.saveBytes(key, bytes);
+    if (key == PromoMagazineBrandingStore.coverKey && mounted) {
+      setState(() {
+        _page1Layout = PromoMagazinePage1Layout.fullCover;
+        _preferDesignedCover = false;
+        _pageIndex = 0;
+      });
+      _ensureKeys();
+    }
     await _loadBranding();
   }
 
   Future<void> _clearSlot(String key) async {
     await PromoMagazineBrandingStore.clear(key);
     await _loadBranding();
+  }
+
+  Future<void> _pickPageHeader() async {
+    final file = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+    );
+    if (file == null) return;
+    final bytes = await file.readAsBytes();
+    if (bytes.isEmpty) return;
+    final aspect = _clampHeaderAspect((await _readImageAspect(bytes)).$2);
+    final page = _pageIndex;
+    setState(() {
+      final current = _pageOverrides[page] ?? const PageCustomOverride();
+      _pageOverrides[page] = current.copyWith(
+        headerBytes: bytes,
+        headerAspect: aspect,
+      );
+    });
+  }
+
+  Future<void> _pickPageFooter() async {
+    final file = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+    );
+    if (file == null) return;
+    final bytes = await file.readAsBytes();
+    if (bytes.isEmpty) return;
+    final aspect = _clampHeaderAspect((await _readImageAspect(bytes)).$2);
+    final page = _pageIndex;
+    setState(() {
+      final current = _pageOverrides[page] ?? const PageCustomOverride();
+      _pageOverrides[page] = current.copyWith(
+        footerBytes: bytes,
+        footerAspect: aspect,
+      );
+    });
+  }
+
+  void _applyCurrentOverrideToAllPages() {
+    final current = _pageOverrides[_pageIndex];
+    if (current == null) return;
+    setState(() {
+      for (var i = 0; i < _pages.length; i++) {
+        if (_pages[i].isCover) continue;
+        _pageOverrides[i] = current;
+      }
+    });
   }
 
   Future<void> _loadDefaultPeriod() async {
@@ -308,16 +459,25 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final boundary =
         key.currentContext?.findRenderObject() as RenderRepaintBoundary?;
     if (boundary == null) return null;
-    final image = await boundary.toImage(pixelRatio: 2.5);
+    final image = await boundary.toImage(pixelRatio: _capturePixelRatio);
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
     return bytes?.buffer.asUint8List();
+  }
+
+  Future<void> _setProgress(String? label) async {
+    if (!mounted) return;
+    setState(() => _progressLabel = label);
+    await Future<void>.delayed(const Duration(milliseconds: 16));
   }
 
   Future<void> _copyCurrent() async {
     if (_keys.isEmpty) return;
     setState(() => _busy = true);
     try {
-      final bytes = await _capture(_keys[_pageIndex.clamp(0, _keys.length - 1)]);
+      await _setProgress('جاري نسخ الصفحة…');
+      final bytes =
+          await _capture(_keys[_pageIndex.clamp(0, _keys.length - 1)]);
       if (bytes == null) throw Exception('capture failed');
       var ok = false;
       if (kIsWeb) {
@@ -342,17 +502,31 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         ));
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progressLabel = null;
+        });
+      }
     }
   }
 
-  Future<List<Uint8List>> _captureAllPages() async {
+  Future<List<Uint8List>> _captureAllPages({required bool forPdf}) async {
     final out = <Uint8List>[];
-    for (var i = 0; i < _keys.length; i++) {
+    final total = _keys.length;
+    for (var i = 0; i < total; i++) {
+      await _setProgress('جاري تجهيز صفحة ${i + 1} من $total...');
       setState(() => _pageIndex = i);
       await Future<void>.delayed(const Duration(milliseconds: 80));
-      final bytes = await _capture(_keys[i]);
-      if (bytes != null) out.add(bytes);
+      final png = await _capture(_keys[i]);
+      if (png == null) continue;
+      if (forPdf) {
+        final jpeg = await compute(_encodeJpegIsolate, png);
+        out.add(jpeg);
+      } else {
+        out.add(png);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 80));
     }
     return out;
   }
@@ -361,13 +535,15 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (_keys.isEmpty) return;
     setState(() => _busy = true);
     try {
-      final pages = await _captureAllPages();
+      final pages = await _captureAllPages(forPdf: false);
       for (var i = 0; i < pages.length; i++) {
+        await _setProgress('جاري تحميل صفحة ${i + 1} من ${pages.length}...');
         await downloadBytesToDevice(
           pages[i],
           filename: 'safeer-offers-p${i + 1}.png',
           mimeType: 'image/png',
         );
+        await Future<void>.delayed(const Duration(milliseconds: 40));
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -382,7 +558,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         ));
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progressLabel = null;
+        });
+      }
     }
   }
 
@@ -390,7 +571,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (_keys.isEmpty) return;
     setState(() => _busy = true);
     try {
-      final pages = await _captureAllPages();
+      final pages = await _captureAllPages(forPdf: true);
+      await _setProgress('جاري تجميع ملف PDF...');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
       final doc = pw.Document();
       const pageFormat = PdfPageFormat(1080, 1920);
       for (final bytes in pages) {
@@ -406,8 +589,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             ),
           ),
         );
+        await Future<void>.delayed(const Duration(milliseconds: 16));
       }
+      await _setProgress('جاري حفظ PDF...');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
       final pdfBytes = await doc.save();
+      await Future<void>.delayed(const Duration(milliseconds: 80));
       await downloadBytesToDevice(
         Uint8List.fromList(pdfBytes),
         filename: 'safeer-offers-magazine.pdf',
@@ -426,7 +613,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         ));
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progressLabel = null;
+        });
+      }
     }
   }
 
@@ -441,9 +633,54 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         },
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       });
-    } catch (_) {
-      // Table may not exist yet — magazine still works locally.
-    }
+    } catch (_) {}
+  }
+
+  Future<void> _editSectionTitle() async {
+    final page = _pageIndex;
+    final current = _pageOverrides[page]?.sectionTitle ?? '';
+    final ctrl = TextEditingController(text: current);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('عنوان قسم الصفحة ${page + 1}'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'مثال: عروض الأجبان والألبان',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, ''),
+            child: const Text('مسح'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (result == null || !mounted) return;
+    setState(() {
+      final existing = _pageOverrides[page] ?? const PageCustomOverride();
+      _pageOverrides[page] = existing.copyWith(
+        sectionTitle: result.isEmpty ? null : result,
+        clearTitle: result.isEmpty,
+      );
+      if (result.isEmpty &&
+          existing.headerBytes == null &&
+          existing.footerBytes == null) {
+        _pageOverrides.remove(page);
+      }
+    });
   }
 
   @override
@@ -452,348 +689,536 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final pages = _pages;
     _ensureKeys();
     final pageCount = pages.length;
+    final safeIndex = pageCount == 0 ? 0 : _pageIndex.clamp(0, pageCount - 1);
 
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1100, maxHeight: 860),
-        child: Column(
+        child: Stack(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'إنشاء مجلة عروض',
-                      style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
-                    ),
-                  ),
-                  Text(
-                    '${widget.products.length} صنف · $pageCount صفحة',
-                    style: TextStyle(color: palette.muted, fontWeight: FontWeight.w700),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
-                    width: 300,
-                    child: ListView(
-                      padding: const EdgeInsets.all(12),
-                      children: [
-                        Text(
-                          'اختر القالب',
+            Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'إنشاء مجلة عروض',
                           style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            color: palette.muted,
-                          ),
+                              fontWeight: FontWeight.w900, fontSize: 18),
                         ),
-                        const SizedBox(height: 8),
-                        for (final theme in PromoMagazineTheme.values)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Material(
-                              color: _theme == theme
-                                  ? theme.primary.withValues(alpha: 0.12)
-                                  : palette.card,
-                              borderRadius: BorderRadius.circular(10),
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(10),
-                                onTap: () => setState(() => _theme = theme),
-                                child: Container(
-                                  padding: const EdgeInsets.all(10),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(
-                                      color: _theme == theme
-                                          ? theme.primary
-                                          : palette.border,
-                                      width: _theme == theme ? 2 : 1,
+                      ),
+                      Text(
+                        '${widget.products.length} صنف · $pageCount صفحة',
+                        style: TextStyle(
+                            color: palette.muted, fontWeight: FontWeight.w700),
+                      ),
+                      IconButton(
+                        onPressed: _busy ? null : () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 300,
+                        child: ListView(
+                          padding: const EdgeInsets.all(12),
+                          children: [
+                            Text(
+                              'الثيم',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w900,
+                                color: palette.muted,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            for (final theme in PromoMagazineTheme.values)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(10),
+                                  onTap: () => setState(() => _theme = theme),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: _theme == theme
+                                            ? palette.accent
+                                            : palette.border,
+                                        width: _theme == theme ? 2 : 1,
+                                      ),
                                     ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Container(
-                                        width: 28,
-                                        height: 28,
-                                        decoration: BoxDecoration(
-                                          gradient: LinearGradient(
-                                            colors: [theme.primary, theme.secondary],
-                                          ),
-                                          borderRadius: BorderRadius.circular(8),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Text(
-                                          theme.label,
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w800,
-                                            fontSize: 13,
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          width: 28,
+                                          height: 28,
+                                          decoration: BoxDecoration(
+                                            gradient: LinearGradient(
+                                              colors: [
+                                                theme.primary,
+                                                theme.secondary
+                                              ],
+                                            ),
+                                            borderRadius:
+                                                BorderRadius.circular(8),
                                           ),
                                         ),
-                                      ),
-                                    ],
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            theme.label,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w800,
+                                              fontSize: 13,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
+                            const SizedBox(height: 12),
+                            Text(
+                              'كثافة الصفحة',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w900,
+                                color: palette.muted,
+                              ),
                             ),
-                          ),
-                        const SizedBox(height: 12),
-                        Text(
-                          'كثافة الصفحة',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            color: palette.muted,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        FilterChip(
-                          label: const Text('9 أصناف في الصفحة (3×3)'),
-                          selected: _itemsPerPage == 9,
-                          onSelected: (_) => setState(() {
-                            _itemsPerPage = 9;
-                            _pageIndex = 0;
-                            _ensureKeys();
-                          }),
-                        ),
-                        const SizedBox(height: 6),
-                        FilterChip(
-                          label: const Text('12 صنف في الصفحة (3×4)'),
-                          selected: _itemsPerPage == 12,
-                          onSelected: (_) => setState(() {
-                            _itemsPerPage = 12;
-                            _pageIndex = 0;
-                            _ensureKeys();
-                          }),
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          'تخطيط الصفحة الأولى',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            color: palette.muted,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        for (final mode in PromoMagazinePage1Layout.values)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: FilterChip(
-                              label: Text(switch (mode) {
-                                PromoMagazinePage1Layout.standard =>
-                                  'قياسي (هيدر علوي + منتجات)',
-                                PromoMagazinePage1Layout.halfCover =>
-                                  'نصف صفحة غلاف/هيدر + 6 منتجات',
-                                PromoMagazinePage1Layout.fullCover =>
-                                  'صفحة غلاف كاملة (منتجات من صفحة 2)',
-                              }),
-                              selected: _page1Layout == mode,
+                            const SizedBox(height: 8),
+                            FilterChip(
+                              label: const Text('9 أصناف في الصفحة (3×3)'),
+                              selected: _itemsPerPage == 9,
                               onSelected: (_) => setState(() {
-                                _page1Layout = mode;
+                                _itemsPerPage = 9;
                                 _pageIndex = 0;
                                 _ensureKeys();
                               }),
                             ),
-                          ),
-                        if (_page1Layout == PromoMagazinePage1Layout.fullCover ||
-                            _page1Layout == PromoMagazinePage1Layout.halfCover)
-                          FilterChip(
-                            label: const Text('إظهار تاريخ سريان العرض على الغلاف'),
-                            selected: _showDatesOnCover,
-                            onSelected: (_) => setState(
-                                () => _showDatesOnCover = !_showDatesOnCover),
-                          ),
-                        const SizedBox(height: 12),
-                        Text(
-                          'صور مخصصة',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            color: palette.muted,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        _BrandingUploadRow(
-                          label: 'رفع صورة هيدر علوي مخصص',
-                          hasImage: _branding.headerBytes != null,
-                          onUpload: () => unawaited(
-                              _pickAndSaveSlot(PromoMagazineBrandingStore.headerKey)),
-                          onClear: () => unawaited(
-                              _clearSlot(PromoMagazineBrandingStore.headerKey)),
-                        ),
-                        const SizedBox(height: 6),
-                        _BrandingUploadRow(
-                          label: 'رفع صورة فوتر سفلي مخصصة',
-                          hasImage: _branding.footerBytes != null,
-                          onUpload: () => unawaited(
-                              _pickAndSaveSlot(PromoMagazineBrandingStore.footerKey)),
-                          onClear: () => unawaited(
-                              _clearSlot(PromoMagazineBrandingStore.footerKey)),
-                        ),
-                        const SizedBox(height: 6),
-                        _BrandingUploadRow(
-                          label: 'رفع غلاف كامل للمجلة',
-                          hasImage: _branding.coverBytes != null,
-                          onUpload: () => unawaited(
-                              _pickAndSaveSlot(PromoMagazineBrandingStore.coverKey)),
-                          onClear: () => unawaited(
-                              _clearSlot(PromoMagazineBrandingStore.coverKey)),
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          'مدة سريان العرض',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            color: palette.muted,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        FilterChip(
-                          label: const Text('حتى نفاذ الكمية'),
-                          selected: _untilStock,
-                          onSelected: (_) => setState(() {
-                            _untilStock = true;
-                            _start = null;
-                            _end = null;
-                          }),
-                        ),
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          onPressed: () => _pickDate(start: true),
-                          icon: const Icon(Icons.event_rounded, size: 18),
-                          label: Text(
-                            _start == null
-                                ? 'من تاريخ…'
-                                : 'من ${DateFormat('dd/MM/yyyy').format(_start!)}',
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        OutlinedButton.icon(
-                          onPressed: () => _pickDate(start: false),
-                          icon: const Icon(Icons.event_available_rounded, size: 18),
-                          label: Text(
-                            _end == null
-                                ? 'إلى تاريخ…'
-                                : 'إلى ${DateFormat('dd/MM/yyyy').format(_end!)}',
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        FilledButton.icon(
-                          onPressed: _busy || pageCount == 0 ? null : _copyCurrent,
-                          icon: const Icon(Icons.copy_rounded),
-                          label: const Text('نسخ الصورة'),
-                        ),
-                        const SizedBox(height: 8),
-                        FilledButton.tonalIcon(
-                          onPressed: _busy || pageCount == 0
-                              ? null
-                              : () async {
-                                  await _downloadAllPng();
-                                  await _persistDefaultPeriod();
-                                },
-                          icon: const Icon(Icons.download_rounded),
-                          label: const Text('تحميل الصورة'),
-                        ),
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          onPressed: _busy || pageCount == 0
-                              ? null
-                              : () async {
-                                  await _downloadPdf();
-                                  await _persistDefaultPeriod();
-                                },
-                          icon: const Icon(Icons.picture_as_pdf_rounded),
-                          label: const Text('تحميل PDF'),
-                        ),
-                      ],
-                    ),
-                  ),
-                  VerticalDivider(width: 1, color: palette.border),
-                  Expanded(
-                    child: pageCount == 0
-                        ? Center(
-                            child: Text(
-                              'لا توجد أصناف لإنشاء المجلة',
-                              style: TextStyle(color: palette.muted),
+                            const SizedBox(height: 6),
+                            FilterChip(
+                              label: const Text('12 صنف في الصفحة (3×4)'),
+                              selected: _itemsPerPage == 12,
+                              onSelected: (_) => setState(() {
+                                _itemsPerPage = 12;
+                                _pageIndex = 0;
+                                _ensureKeys();
+                              }),
                             ),
-                          )
-                        : Column(
-                            children: [
-                              Expanded(
-                                child: Center(
-                                  child: AspectRatio(
-                                    aspectRatio: 9 / 16,
-                                    child: FittedBox(
-                                      fit: BoxFit.contain,
-                                      child: SizedBox(
-                                        width: _pageW,
-                                        height: _pageH,
-                                        child: IndexedStack(
-                                          index: _pageIndex.clamp(0, pageCount - 1),
-                                          children: [
-                                            for (var i = 0; i < pageCount; i++)
-                                              RepaintBoundary(
-                                                key: _keys[i],
-                                                child: _FlyerPage(
-                                                  theme: _theme,
-                                                  model: pages[i],
-                                                  itemsPerPage: _itemsPerPage,
-                                                  branding: _branding,
-                                                  showDatesOnCover:
-                                                      _showDatesOnCover,
-                                                  validity: _validityBanner,
-                                                  pageLabel:
-                                                      'صفحة ${i + 1} من $pageCount',
-                                                ),
-                                              ),
-                                          ],
+                            const SizedBox(height: 12),
+                            Text(
+                              'تخطيط الصفحة الأولى',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w900,
+                                color: palette.muted,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            for (final mode in PromoMagazinePage1Layout.values)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: FilterChip(
+                                  label: Text(switch (mode) {
+                                    PromoMagazinePage1Layout.standard =>
+                                      'قياسي (هيدر علوي + منتجات)',
+                                    PromoMagazinePage1Layout.halfCover =>
+                                      'نصف صفحة غلاف/هيدر + 6 منتجات',
+                                    PromoMagazinePage1Layout.fullCover =>
+                                      'صفحة غلاف كاملة (منتجات من صفحة 2)',
+                                  }),
+                                  selected: _page1Layout == mode,
+                                  onSelected: (_) => setState(() {
+                                    _page1Layout = mode;
+                                    _pageIndex = 0;
+                                    _ensureKeys();
+                                  }),
+                                ),
+                              ),
+                            if (_page1Layout ==
+                                    PromoMagazinePage1Layout.fullCover ||
+                                _page1Layout ==
+                                    PromoMagazinePage1Layout.halfCover) ...[
+                              FilterChip(
+                                label: const Text(
+                                    'إظهار تاريخ سريان العرض على الغلاف'),
+                                selected: _showDatesOnCover,
+                                onSelected: (_) => setState(() =>
+                                    _showDatesOnCover = !_showDatesOnCover),
+                              ),
+                              const SizedBox(height: 6),
+                              FilterChip(
+                                label:
+                                    const Text('تصميم غلاف جاهز بدون صورة'),
+                                selected: _preferDesignedCover ||
+                                    (_page1Layout ==
+                                            PromoMagazinePage1Layout
+                                                .fullCover &&
+                                        _branding.coverBytes == null),
+                                onSelected: (_) => setState(() {
+                                  _preferDesignedCover = !_preferDesignedCover;
+                                  _page1Layout =
+                                      PromoMagazinePage1Layout.fullCover;
+                                  _pageIndex = 0;
+                                  _ensureKeys();
+                                }),
+                              ),
+                              const SizedBox(height: 8),
+                              TextField(
+                                controller: _coverTitleCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'عنوان الغلاف',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                                onChanged: (_) => setState(() {}),
+                              ),
+                            ],
+                            const SizedBox(height: 12),
+                            Text(
+                              'صور مخصصة',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w900,
+                                color: palette.muted,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            _BrandingUploadRow(
+                              label: 'رفع صورة هيدر علوي مخصص',
+                              bytes: _branding.headerBytes,
+                              onUpload: () => unawaited(_pickAndSaveSlot(
+                                  PromoMagazineBrandingStore.headerKey)),
+                              onClear: () => unawaited(_clearSlot(
+                                  PromoMagazineBrandingStore.headerKey)),
+                            ),
+                            const SizedBox(height: 6),
+                            _BrandingUploadRow(
+                              label: 'رفع صورة فوتر سفلي مخصصة',
+                              bytes: _branding.footerBytes,
+                              onUpload: () => unawaited(_pickAndSaveSlot(
+                                  PromoMagazineBrandingStore.footerKey)),
+                              onClear: () => unawaited(_clearSlot(
+                                  PromoMagazineBrandingStore.footerKey)),
+                            ),
+                            const SizedBox(height: 6),
+                            _BrandingUploadRow(
+                              label: 'رفع غلاف كامل للمجلة',
+                              bytes: _branding.coverBytes,
+                              onUpload: () => unawaited(_pickAndSaveSlot(
+                                  PromoMagazineBrandingStore.coverKey)),
+                              onClear: () => unawaited(_clearSlot(
+                                  PromoMagazineBrandingStore.coverKey)),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              'مدة سريان العرض',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w900,
+                                color: palette.muted,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            FilterChip(
+                              label: const Text('حتى نفاذ الكمية'),
+                              selected: _untilStock,
+                              onSelected: (_) => setState(() {
+                                _untilStock = true;
+                                _start = null;
+                                _end = null;
+                              }),
+                            ),
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              onPressed: () => _pickDate(start: true),
+                              icon: const Icon(Icons.event_rounded, size: 18),
+                              label: Text(
+                                _start == null
+                                    ? 'من تاريخ…'
+                                    : 'من ${DateFormat('dd/MM/yyyy').format(_start!)}',
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            OutlinedButton.icon(
+                              onPressed: () => _pickDate(start: false),
+                              icon: const Icon(Icons.event_available_rounded,
+                                  size: 18),
+                              label: Text(
+                                _end == null
+                                    ? 'إلى تاريخ…'
+                                    : 'إلى ${DateFormat('dd/MM/yyyy').format(_end!)}',
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            FilledButton.icon(
+                              onPressed:
+                                  _busy || pageCount == 0 ? null : _copyCurrent,
+                              icon: const Icon(Icons.copy_rounded),
+                              label: const Text('نسخ الصورة'),
+                            ),
+                            const SizedBox(height: 8),
+                            FilledButton.tonalIcon(
+                              onPressed: _busy || pageCount == 0
+                                  ? null
+                                  : () async {
+                                      await _downloadAllPng();
+                                      await _persistDefaultPeriod();
+                                    },
+                              icon: const Icon(Icons.download_rounded),
+                              label: const Text('تحميل الصورة'),
+                            ),
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              onPressed: _busy || pageCount == 0
+                                  ? null
+                                  : () async {
+                                      await _downloadPdf();
+                                      await _persistDefaultPeriod();
+                                    },
+                              icon: const Icon(Icons.picture_as_pdf_rounded),
+                              label: const Text('تحميل PDF'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      VerticalDivider(width: 1, color: palette.border),
+                      Expanded(
+                        child: pageCount == 0
+                            ? Center(
+                                child: Text(
+                                  'لا توجد أصناف لإنشاء المجلة',
+                                  style: TextStyle(color: palette.muted),
+                                ),
+                              )
+                            : Column(
+                                children: [
+                                  _PageCustomizeBar(
+                                    pageNumber: safeIndex + 1,
+                                    hasPageHeader:
+                                        _currentOverride?.headerBytes != null,
+                                    hasPageFooter:
+                                        _currentOverride?.footerBytes != null,
+                                    sectionTitle:
+                                        _currentOverride?.sectionTitle,
+                                    onUploadHeader: _pickPageHeader,
+                                    onClearHeader: () => setState(() {
+                                      final o = _pageOverrides[safeIndex];
+                                      if (o == null) return;
+                                      _pageOverrides[safeIndex] =
+                                          o.copyWith(clearHeader: true);
+                                    }),
+                                    onUploadFooter: _pickPageFooter,
+                                    onClearFooter: () => setState(() {
+                                      final o = _pageOverrides[safeIndex];
+                                      if (o == null) return;
+                                      _pageOverrides[safeIndex] =
+                                          o.copyWith(clearFooter: true);
+                                    }),
+                                    onEditTitle: _editSectionTitle,
+                                    onApplyAll: _applyCurrentOverrideToAllPages,
+                                  ),
+                                  Expanded(
+                                    child: Center(
+                                      child: AspectRatio(
+                                        aspectRatio: 9 / 16,
+                                        child: FittedBox(
+                                          fit: BoxFit.contain,
+                                          child: SizedBox(
+                                            width: _pageW,
+                                            height: _pageH,
+                                            child: IndexedStack(
+                                              index: safeIndex,
+                                              children: [
+                                                for (var i = 0;
+                                                    i < pageCount;
+                                                    i++)
+                                                  RepaintBoundary(
+                                                    key: _keys[i],
+                                                    child: _FlyerPage(
+                                                      theme: _theme,
+                                                      model: pages[i],
+                                                      itemsPerPage:
+                                                          _itemsPerPage,
+                                                      branding: _branding,
+                                                      pageOverride:
+                                                          _pageOverrides[i],
+                                                      globalHeaderAspect:
+                                                          _globalHeaderAspect,
+                                                      globalFooterAspect:
+                                                          _globalFooterAspect,
+                                                      showDatesOnCover:
+                                                          _showDatesOnCover,
+                                                      preferDesignedCover:
+                                                          _preferDesignedCover,
+                                                      coverTitle:
+                                                          _coverTitleCtrl.text
+                                                                  .trim()
+                                                                  .isEmpty
+                                                              ? 'أقوى عروض سفير ماركت'
+                                                              : _coverTitleCtrl
+                                                                  .text
+                                                                  .trim(),
+                                                      validity:
+                                                          _validityBanner,
+                                                      pageLabel:
+                                                          'صفحة ${i + 1} من $pageCount',
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
+                                  if (pageCount > 1)
+                                    Padding(
+                                      padding: const EdgeInsets.all(10),
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          IconButton(
+                                            onPressed: _pageIndex <= 0
+                                                ? null
+                                                : () => setState(
+                                                    () => _pageIndex--),
+                                            icon: const Icon(
+                                                Icons.chevron_right),
+                                          ),
+                                          Text(
+                                            '${safeIndex + 1} / $pageCount',
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w900,
+                                            ),
+                                          ),
+                                          IconButton(
+                                            onPressed: _pageIndex >=
+                                                    pageCount - 1
+                                                ? null
+                                                : () => setState(
+                                                    () => _pageIndex++),
+                                            icon: const Icon(
+                                                Icons.chevron_left),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                ],
                               ),
-                              if (pageCount > 1)
-                                Padding(
-                                  padding: const EdgeInsets.all(10),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      IconButton(
-                                        onPressed: _pageIndex <= 0
-                                            ? null
-                                            : () => setState(() => _pageIndex--),
-                                        icon: const Icon(Icons.chevron_right),
-                                      ),
-                                      Text(
-                                        '${_pageIndex + 1} / $pageCount',
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w900,
-                                        ),
-                                      ),
-                                      IconButton(
-                                        onPressed: _pageIndex >= pageCount - 1
-                                            ? null
-                                            : () => setState(() => _pageIndex++),
-                                        icon: const Icon(Icons.chevron_left),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                            ],
-                          ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
+              ],
+            ),
+            if (_busy)
+              Positioned.fill(
+                child: ColoredBox(
+                  color: Colors.black.withValues(alpha: 0.35),
+                  child: Center(
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 28, vertical: 22),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CircularProgressIndicator(),
+                            const SizedBox(height: 14),
+                            Text(
+                              _progressLabel ?? 'جاري التجهيز…',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PageCustomizeBar extends StatelessWidget {
+  const _PageCustomizeBar({
+    required this.pageNumber,
+    required this.hasPageHeader,
+    required this.hasPageFooter,
+    required this.sectionTitle,
+    required this.onUploadHeader,
+    required this.onClearHeader,
+    required this.onUploadFooter,
+    required this.onClearFooter,
+    required this.onEditTitle,
+    required this.onApplyAll,
+  });
+
+  final int pageNumber;
+  final bool hasPageHeader;
+  final bool hasPageFooter;
+  final String? sectionTitle;
+  final VoidCallback onUploadHeader;
+  final VoidCallback onClearHeader;
+  final VoidCallback onUploadFooter;
+  final VoidCallback onClearFooter;
+  final VoidCallback onEditTitle;
+  final VoidCallback onApplyAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Material(
+      color: palette.card,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+        child: Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              'تخصيص هذه الصفحة (صفحة $pageNumber)',
+              style: const TextStyle(fontWeight: FontWeight.w900),
+            ),
+            OutlinedButton(
+              onPressed: onUploadHeader,
+              child: Text(hasPageHeader ? 'تغيير هيدر الصفحة' : 'هيدر لهذه الصفحة'),
+            ),
+            if (hasPageHeader)
+              TextButton(onPressed: onClearHeader, child: const Text('مسح هيدر الصفحة')),
+            OutlinedButton(
+              onPressed: onEditTitle,
+              child: Text(
+                sectionTitle == null || sectionTitle!.isEmpty
+                    ? 'عنوان القسم'
+                    : sectionTitle!,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            OutlinedButton(
+              onPressed: onUploadFooter,
+              child: Text(hasPageFooter ? 'تغيير فوتر الصفحة' : 'فوتر لهذه الصفحة'),
+            ),
+            if (hasPageFooter)
+              TextButton(onPressed: onClearFooter, child: const Text('مسح فوتر الصفحة')),
+            TextButton(
+              onPressed: onApplyAll,
+              child: const Text('تطبيق على كل الصفحات'),
             ),
           ],
         ),
@@ -805,13 +1230,13 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
 class _BrandingUploadRow extends StatelessWidget {
   const _BrandingUploadRow({
     required this.label,
-    required this.hasImage,
+    required this.bytes,
     required this.onUpload,
     required this.onClear,
   });
 
   final String label;
-  final bool hasImage;
+  final Uint8List? bytes;
   final VoidCallback onUpload;
   final VoidCallback onClear;
 
@@ -820,15 +1245,37 @@ class _BrandingUploadRow extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        OutlinedButton.icon(
-          onPressed: onUpload,
-          icon: const Icon(Icons.upload_rounded, size: 18),
-          label: Text(label, overflow: TextOverflow.ellipsis),
+        Row(
+          children: [
+            if (bytes != null) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: Image.memory(
+                  bytes!,
+                  width: 48,
+                  height: 48,
+                  fit: BoxFit.cover,
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: onUpload,
+                icon: const Icon(Icons.upload_rounded, size: 18),
+                label: Text(label, overflow: TextOverflow.ellipsis),
+              ),
+            ),
+          ],
         ),
-        if (hasImage)
-          TextButton(
-            onPressed: onClear,
-            child: const Text('إزالة / استعادة الافتراضي'),
+        if (bytes != null)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: IconButton(
+              tooltip: 'إزالة / استعادة الافتراضي',
+              onPressed: onClear,
+              icon: const Icon(Icons.delete_outline_rounded, size: 20),
+            ),
           ),
       ],
     );
@@ -841,7 +1288,12 @@ class _FlyerPage extends StatelessWidget {
     required this.model,
     required this.itemsPerPage,
     required this.branding,
+    required this.pageOverride,
+    required this.globalHeaderAspect,
+    required this.globalFooterAspect,
     required this.showDatesOnCover,
+    required this.preferDesignedCover,
+    required this.coverTitle,
     required this.validity,
     required this.pageLabel,
   });
@@ -850,52 +1302,83 @@ class _FlyerPage extends StatelessWidget {
   final _FlyerPageModel model;
   final int itemsPerPage;
   final PromoMagazineBranding branding;
+  final PageCustomOverride? pageOverride;
+  final double? globalHeaderAspect;
+  final double? globalFooterAspect;
   final bool showDatesOnCover;
+  final bool preferDesignedCover;
+  final String coverTitle;
   final String validity;
   final String pageLabel;
 
-  static const _headerH = 307.0; // ~16% of 1920
-  static const _halfHeroH = 922.0; // ~48% of 1920
-  static const _footerH = 154.0; // ~8% of 1920
+  static const _defaultHeaderH = 204.0; // ~16% of 1280
+  static const _halfHeroH = 614.0; // ~48% of 1280
+  static const _defaultFooterH = 102.0; // ~8% of 1280
 
   @override
   Widget build(BuildContext context) {
-    if (model.isCover) {
-      return _buildFullCover();
-    }
+    if (model.isCover) return _buildFullCover();
+
     final products = model.products;
     final cols = 3;
     final rows = model.halfHero ? 2 : (itemsPerPage ~/ cols);
-    final headerH = model.halfHero ? _halfHeroH : _headerH;
     final compact = model.halfHero || itemsPerPage == 12;
+    final sectionTitle = pageOverride?.sectionTitle;
+
+    final headerBytes =
+        pageOverride?.headerBytes ?? branding.headerBytes;
+    final headerAspect =
+        pageOverride?.headerAspect ?? globalHeaderAspect;
+    final footerBytes =
+        pageOverride?.footerBytes ?? branding.footerBytes;
+    final footerAspect =
+        pageOverride?.footerAspect ?? globalFooterAspect;
 
     return Directionality(
       textDirection: TextDirection.rtl,
       child: SizedBox(
-        width: 1080,
-        height: 1920,
+        width: 720,
+        height: 1280,
         child: Column(
           children: [
-            SizedBox(
-              height: headerH,
-              width: double.infinity,
-              child: _buildHeader(large: model.halfHero),
+            _buildHeaderBand(
+              large: model.halfHero,
+              customBytes: model.halfHero
+                  ? (branding.coverBytes ?? headerBytes)
+                  : headerBytes,
+              customAspect: model.halfHero ? null : headerAspect,
             ),
+            if (sectionTitle != null && sectionTitle.trim().isNotEmpty)
+              Container(
+                width: double.infinity,
+                color: theme.primary,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Text(
+                  sectionTitle.trim(),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 18,
+                  ),
+                ),
+              ),
             Expanded(
               child: ColoredBox(
                 color: Colors.white,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(28, 20, 28, 12),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                   child: Column(
                     children: [
                       for (var row = 0; row < rows; row++) ...[
-                        if (row > 0) const SizedBox(height: 12),
+                        if (row > 0) const SizedBox(height: 8),
                         Expanded(
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               for (var col = 0; col < cols; col++) ...[
-                                if (col > 0) const SizedBox(width: 12),
+                                if (col > 0) const SizedBox(width: 8),
                                 Expanded(
                                   child: Builder(
                                     builder: (_) {
@@ -920,10 +1403,9 @@ class _FlyerPage extends StatelessWidget {
                 ),
               ),
             ),
-            SizedBox(
-              height: _footerH,
-              width: double.infinity,
-              child: _buildFooter(),
+            _buildFooterBand(
+              customBytes: footerBytes,
+              customAspect: footerAspect,
             ),
           ],
         ),
@@ -932,17 +1414,18 @@ class _FlyerPage extends StatelessWidget {
   }
 
   Widget _buildFullCover() {
-    final cover = branding.coverBytes ?? branding.headerBytes;
+    final useDesigned =
+        preferDesignedCover || branding.coverBytes == null;
     return Directionality(
       textDirection: TextDirection.rtl,
       child: SizedBox(
-        width: 1080,
-        height: 1920,
+        width: 720,
+        height: 1280,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (cover != null)
-              Image.memory(cover, fit: BoxFit.cover)
+            if (!useDesigned && branding.coverBytes != null)
+              Image.memory(branding.coverBytes!, fit: BoxFit.cover)
             else
               DecoratedBox(
                 decoration: BoxDecoration(
@@ -953,282 +1436,70 @@ class _FlyerPage extends StatelessWidget {
                   ),
                 ),
               ),
-            if (cover == null)
+            if (useDesigned)
               Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(18),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(24),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 36),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const AppLogo(size: 88),
                       ),
-                      child: const AppLogo(size: 120),
-                    ),
-                    const SizedBox(height: 28),
-                    const Text(
-                      'أقوى العروض بأفضل سعر',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 52,
-                        fontWeight: FontWeight.w900,
+                      const SizedBox(height: 22),
+                      Text(
+                        coverTitle,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 36,
+                          fontWeight: FontWeight.w900,
+                          height: 1.2,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      theme.headline,
-                      style: TextStyle(
-                        color: theme.accent,
-                        fontSize: 34,
-                        fontWeight: FontWeight.w900,
+                      const SizedBox(height: 12),
+                      Text(
+                        theme.headline,
+                        style: TextStyle(
+                          color: theme.accent,
+                          fontSize: 24,
+                          fontWeight: FontWeight.w900,
+                        ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 18),
+                      Text(
+                        _branchAddress,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.92),
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             if (showDatesOnCover)
               Positioned(
-                left: 40,
-                right: 40,
-                bottom: 56,
+                left: 28,
+                right: 28,
+                bottom: 40,
                 child: Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                   decoration: BoxDecoration(
                     color: Colors.black.withValues(alpha: 0.55),
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(14),
                   ),
                   child: Text(
                     validity,
                     textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 26,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-              ),
-            Positioned(
-              top: 28,
-              left: 36,
-              child: Text(
-                pageLabel,
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.85),
-                  fontWeight: FontWeight.w800,
-                  fontSize: 18,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeader({required bool large}) {
-    final custom = large
-        ? (branding.coverBytes ?? branding.headerBytes)
-        : branding.headerBytes;
-    if (custom != null) {
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          Image.memory(custom, fit: BoxFit.cover),
-          if (large && showDatesOnCover)
-            Positioned(
-              left: 36,
-              right: 36,
-              bottom: 24,
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.5),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Text(
-                  validity,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 22,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ),
-            ),
-        ],
-      );
-    }
-
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topRight,
-          end: Alignment.bottomLeft,
-          colors: [theme.primary, theme.secondary],
-        ),
-      ),
-      child: Stack(
-        children: [
-          Positioned(
-            left: -40,
-            top: -30,
-            child: _ThemeAccentOrb(color: theme.accent, size: 160),
-          ),
-          Positioned(
-            right: -20,
-            bottom: -40,
-            child: _ThemeAccentOrb(
-              color: Colors.white.withValues(alpha: 0.12),
-              size: 180,
-            ),
-          ),
-          Padding(
-            padding: EdgeInsets.fromLTRB(40, large ? 48 : 28, 40, 20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: AppLogo(size: large ? 96 : 72),
-                    ),
-                    const SizedBox(width: 24),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'أقوى العروض بأفضل سعر',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: large ? 48 : 40,
-                              fontWeight: FontWeight.w900,
-                              height: 1.15,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: theme.accent,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              theme.headline,
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: large ? 28 : 24,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                if (large) ...[
-                  const SizedBox(height: 28),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.28),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Text(
-                      validity,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 24,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFooter() {
-    final custom = branding.footerBytes;
-    if (custom != null) {
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          Image.memory(custom, fit: BoxFit.cover),
-          Positioned(
-            left: 24,
-            right: 24,
-            bottom: 12,
-            child: Text(
-              pageLabel,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w900,
-                fontSize: 18,
-                shadows: [Shadow(blurRadius: 6, color: Colors.black54)],
-              ),
-            ),
-          ),
-        ],
-      );
-    }
-
-    return ColoredBox(
-      color: _offerPriceRed,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 16),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Text(
-              _branchAddress,
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                height: 1.25,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    validity,
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 18,
@@ -1236,39 +1507,255 @@ class _FlyerPage extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 14),
-                Text(
-                  pageLabel,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.9),
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                  ),
+              ),
+            Positioned(
+              top: 20,
+              left: 24,
+              child: Text(
+                pageLabel,
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.85),
+                  fontWeight: FontWeight.w800,
+                  fontSize: 13,
                 ),
-              ],
+              ),
             ),
           ],
         ),
       ),
     );
   }
-}
 
-class _ThemeAccentOrb extends StatelessWidget {
-  const _ThemeAccentOrb({required this.color, required this.size});
+  Widget _buildHeaderBand({
+    required bool large,
+    required Uint8List? customBytes,
+    required double? customAspect,
+  }) {
+    if (customBytes != null && !large) {
+      final aspect = customAspect ?? 3.2;
+      return ColoredBox(
+        color: Colors.white,
+        child: AspectRatio(
+          aspectRatio: aspect,
+          child: Image.memory(customBytes, fit: BoxFit.contain),
+        ),
+      );
+    }
 
-  final Color color;
-  final double size;
+    if (customBytes != null && large) {
+      return SizedBox(
+        height: _halfHeroH,
+        width: double.infinity,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Image.memory(customBytes, fit: BoxFit.contain),
+            if (showDatesOnCover)
+              Positioned(
+                left: 24,
+                right: 24,
+                bottom: 16,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.5),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    validity,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
 
-  @override
-  Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: Container(
-        width: size,
-        height: size,
+    return SizedBox(
+      height: large ? _halfHeroH : _defaultHeaderH,
+      width: double.infinity,
+      child: DecoratedBox(
         decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: color.withValues(alpha: color.a < 1 ? color.a : 0.22),
+          gradient: LinearGradient(
+            begin: Alignment.topRight,
+            end: Alignment.bottomLeft,
+            colors: [theme.primary, theme.secondary],
+          ),
+        ),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(24, large ? 28 : 18, 24, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: AppLogo(size: large ? 64 : 48),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'أقوى العروض بأفضل سعر',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: large ? 28 : 22,
+                            fontWeight: FontWeight.w900,
+                            height: 1.15,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: theme.accent,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            theme.headline,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: large ? 16 : 14,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (large) ...[
+                const SizedBox(height: 18),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.28),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    validity,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFooterBand({
+    required Uint8List? customBytes,
+    required double? customAspect,
+  }) {
+    if (customBytes != null) {
+      final aspect = customAspect ?? 4.5;
+      return ColoredBox(
+        color: Colors.white,
+        child: Stack(
+          alignment: Alignment.bottomCenter,
+          children: [
+            AspectRatio(
+              aspectRatio: aspect,
+              child: Image.memory(customBytes, fit: BoxFit.contain),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(
+                pageLabel,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 12,
+                  shadows: [Shadow(blurRadius: 6, color: Colors.black54)],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: _defaultFooterH,
+      width: double.infinity,
+      child: ColoredBox(
+        color: _offerPriceRed,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Text(
+                _branchAddress,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  height: 1.25,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      validity,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    pageLabel,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.9),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1286,16 +1773,18 @@ class _FlyerProductCard extends StatelessWidget {
 
   String? get _packBadge {
     if (product.isWeightBased) return '1 KG';
-    if (product.effectivePieces > 1) return '${product.effectivePieces}';
+    if (product.effectivePieces > 1) return '${product.effectivePieces} قطعة';
     final unit = product.unit.trim();
-    if (unit.isEmpty || unit == Product.defaultUnit) return null;
     final grams = RegExp(r'(\d+)\s*(g|gm|جم|جرام)', caseSensitive: false)
         .firstMatch(product.name);
     if (grams != null) return '${grams.group(1)} GM';
-    final kilos = RegExp(r'(\d+(?:[.,]\d+)?)\s*(kg|كجم|كيلو)', caseSensitive: false)
-        .firstMatch(product.name);
+    final kilos =
+        RegExp(r'(\d+(?:[.,]\d+)?)\s*(kg|كجم|كيلو)', caseSensitive: false)
+            .firstMatch(product.name);
     if (kilos != null) return '${kilos.group(1)} KG';
     if (unit.contains('علبة') || unit.contains('كرتون')) return unit;
+    if (unit == Product.defaultUnit || unit == 'قطعة') return 'قطعة';
+    if (unit.isNotEmpty) return unit;
     return null;
   }
 
@@ -1311,33 +1800,33 @@ class _FlyerProductCard extends StatelessWidget {
             product.discountPrice! < product.price
         ? product.discountPrice!
         : product.effectivePrice;
-    final nameSize = compact ? 13.0 : 15.0;
-    final priceSize = compact ? 22.0 : 26.0;
+    final pct = listPrice != null && listPrice > 0
+        ? (((listPrice - offerPrice) / listPrice) * 100).round()
+        : 0;
+    final nameSize = compact ? 13.5 : 15.5;
     final badge = _packBadge;
+    final pounds = offerPrice.floor();
+    final piasters =
+        ((offerPrice - pounds) * 100).round().toString().padLeft(2, '0');
 
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: _cardBorder, width: 1.5),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _cardBorder, width: 1.2),
       ),
       clipBehavior: Clip.hardEdge,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
-            flex: 58,
+            flex: 56,
             child: Stack(
               fit: StackFit.expand,
               children: [
                 const ColoredBox(color: Colors.white),
                 Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    10,
-                    badge == null ? 10 : 28,
-                    10,
-                    6,
-                  ),
+                  padding: EdgeInsets.fromLTRB(8, badge == null ? 8 : 22, 8, 4),
                   child: ProductImage(
                     imageUrl:
                         product.hasValidImageUrl ? product.imageUrl : null,
@@ -1347,13 +1836,11 @@ class _FlyerProductCard extends StatelessWidget {
                 ),
                 if (badge != null)
                   PositionedDirectional(
-                    top: 8,
-                    start: 8,
+                    top: 6,
+                    start: 6,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
+                          horizontal: 7, vertical: 3),
                       decoration: BoxDecoration(
                         color: AppColors.primary,
                         borderRadius: BorderRadius.circular(999),
@@ -1363,7 +1850,7 @@ class _FlyerProductCard extends StatelessWidget {
                         style: const TextStyle(
                           color: Colors.white,
                           fontWeight: FontWeight.w900,
-                          fontSize: 12,
+                          fontSize: 10,
                         ),
                       ),
                     ),
@@ -1372,9 +1859,9 @@ class _FlyerProductCard extends StatelessWidget {
             ),
           ),
           Expanded(
-            flex: 42,
+            flex: 44,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
+              padding: const EdgeInsets.fromLTRB(6, 2, 6, 6),
               child: Column(
                 children: [
                   Expanded(
@@ -1385,54 +1872,109 @@ class _FlyerProductCard extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                          fontWeight: FontWeight.w900,
+                          fontWeight: FontWeight.w800,
                           fontSize: nameSize,
-                          height: 1.2,
-                          color: const Color(0xFF111827),
+                          height: 1.15,
+                          color: _titleNavy,
                         ),
                       ),
                     ),
                   ),
                   if (listPrice != null) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Flexible(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: _oldPriceAmber.withValues(alpha: 0.2),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              'بدلاً من ${listPrice.toStringAsFixed(2)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: compact ? 9.5 : 10.5,
+                                color: const Color(0xFF92400E),
+                                decoration: TextDecoration.lineThrough,
+                                decorationColor: const Color(0xFF92400E),
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (pct > 0) ...[
+                          const SizedBox(width: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 5, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AppColors.primary,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              'وفر $pct%',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 9,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                  ],
+                  Transform.rotate(
+                    angle: -0.035,
+                    child: Container(
+                      width: double.infinity,
+                      padding: EdgeInsets.symmetric(
+                        vertical: compact ? 5 : 6,
+                        horizontal: 6,
                       ),
                       decoration: BoxDecoration(
-                        color: _oldPriceAmber.withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(999),
+                        color: _offerPriceRed,
+                        borderRadius: BorderRadius.circular(8),
+                        boxShadow: [
+                          BoxShadow(
+                            color: _offerPriceRed.withValues(alpha: 0.28),
+                            blurRadius: 4,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
                       ),
-                      child: Text(
-                        'بدلاً من ${listPrice.toStringAsFixed(2)}',
-                        style: TextStyle(
-                          fontSize: compact ? 11 : 12,
-                          color: const Color(0xFF92400E),
-                          decoration: TextDecoration.lineThrough,
-                          decorationColor: const Color(0xFF92400E),
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                  ],
-                  Container(
-                    width: double.infinity,
-                    padding: EdgeInsets.symmetric(
-                      vertical: compact ? 6 : 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _offerPriceRed,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      '${offerPrice.toStringAsFixed(2)} ج.م',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w900,
-                        fontSize: priceSize,
-                        height: 1,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            '$pounds',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w900,
+                              fontSize: compact ? 20 : 24,
+                              height: 1,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 2),
+                            child: Text(
+                              '.$piasters ج.م',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.95),
+                                fontWeight: FontWeight.w800,
+                                fontSize: compact ? 10 : 11,
+                                height: 1,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
