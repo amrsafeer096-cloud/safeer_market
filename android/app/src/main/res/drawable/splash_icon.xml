@@ -1,15 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Centered brand mark on the same soft white as the Flutter splash. -->
+<!-- Android 12+ animated splash icon: logo only; plate color comes from theme. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item>
-        <shape android:shape="oval">
-            <solid android:color="@color/splash_background" />
-            <size android:width="192dp" android:height="192dp" />
-        </shape>
-    </item>
     <item
-        android:drawable="@mipmap/ic_launcher"
+        android:drawable="@drawable/ic_launcher_foreground"
         android:gravity="center"
-        android:width="128dp"
-        android:height="128dp" />
+        android:width="192dp"
+        android:height="192dp" />
 </layer-list>

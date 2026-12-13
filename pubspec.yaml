@@ -93,6 +93,9 @@ flutter_launcher_icons:
   image_path: "assets/images/logo_source.webp"
   android: true
   ios: true
+  # Pure white adaptive icon plate — kills the black launch circle.
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/images/logo_source.webp"
   # The App Store rejects icons with transparency.
   remove_alpha_ios: true
   windows:
