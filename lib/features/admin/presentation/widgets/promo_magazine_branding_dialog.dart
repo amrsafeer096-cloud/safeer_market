@@ -172,7 +172,15 @@ class _SlotCard extends StatelessWidget {
                       style: TextStyle(color: palette.muted),
                     ),
                   )
-                : Image.memory(bytes!, fit: BoxFit.cover, width: double.infinity),
+                : ColoredBox(
+                    color: Colors.white,
+                    child: Image.memory(
+                      bytes!,
+                      fit: BoxFit.contain,
+                      width: double.infinity,
+                      height: double.infinity,
+                    ),
+                  ),
           ),
           const SizedBox(height: 8),
           Row(

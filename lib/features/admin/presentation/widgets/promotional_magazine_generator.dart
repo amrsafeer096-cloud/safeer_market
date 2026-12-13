@@ -18,6 +18,7 @@ import '../../../../core/theme/app_palette.dart';
 import '../../../../core/web/web_file_download.dart';
 import '../../../../core/web/web_image_clipboard.dart';
 import '../../../../core/widgets/app_logo.dart';
+import '../../../catalog/domain/main_categories.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../../home/presentation/widgets/product_image.dart';
 import '../../data/promo_magazine_branding_store.dart';
@@ -112,6 +113,7 @@ class PageCustomOverride {
     this.footerBytes,
     this.footerAspect,
     this.sectionTitle,
+    this.categoryId,
   });
 
   final Uint8List? headerBytes;
@@ -120,15 +122,20 @@ class PageCustomOverride {
   final double? footerAspect;
   final String? sectionTitle;
 
+  /// Optional MainCategory.id assigned to this page.
+  final String? categoryId;
+
   PageCustomOverride copyWith({
     Uint8List? headerBytes,
     double? headerAspect,
     Uint8List? footerBytes,
     double? footerAspect,
     String? sectionTitle,
+    String? categoryId,
     bool clearHeader = false,
     bool clearFooter = false,
     bool clearTitle = false,
+    bool clearCategory = false,
   }) {
     return PageCustomOverride(
       headerBytes: clearHeader ? null : (headerBytes ?? this.headerBytes),
@@ -136,6 +143,7 @@ class PageCustomOverride {
       footerBytes: clearFooter ? null : (footerBytes ?? this.footerBytes),
       footerAspect: clearFooter ? null : (footerAspect ?? this.footerAspect),
       sectionTitle: clearTitle ? null : (sectionTitle ?? this.sectionTitle),
+      categoryId: clearCategory ? null : (categoryId ?? this.categoryId),
     );
   }
 }
@@ -162,19 +170,32 @@ class _FlyerPageModel {
     required this.isCover,
     required this.products,
     required this.halfHero,
+    required this.categoryLabel,
   });
 
   const _FlyerPageModel.cover()
-      : this._(isCover: true, products: const [], halfHero: false);
+      : this._(
+          isCover: true,
+          products: const [],
+          halfHero: false,
+          categoryLabel: null,
+        );
 
   const _FlyerPageModel.products(
     List<Product> products, {
     bool halfHero = false,
-  }) : this._(isCover: false, products: products, halfHero: halfHero);
+    String? categoryLabel,
+  }) : this._(
+          isCover: false,
+          products: products,
+          halfHero: halfHero,
+          categoryLabel: categoryLabel,
+        );
 
   final bool isCover;
   final List<Product> products;
   final bool halfHero;
+  final String? categoryLabel;
 }
 
 Uint8List _encodeJpegIsolate(Uint8List pngBytes) {
@@ -222,6 +243,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   var _page1Layout = PromoMagazinePage1Layout.standard;
   var _showDatesOnCover = true;
   var _preferDesignedCover = false;
+  var _separateCategoriesByPage = true;
   final _coverTitleCtrl =
       TextEditingController(text: 'أقوى عروض سفير ماركت');
   late DateTime? _start;
@@ -236,8 +258,69 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   double? _globalFooterAspect;
   final _pageOverrides = <int, PageCustomOverride>{};
 
+  static String _categorySortKey(Product p) {
+    final main = MainCategories.byProductCategory(p.category);
+    if (main != null) return main.name;
+    final raw = p.category?.trim();
+    if (raw != null && raw.isNotEmpty) return raw;
+    return 'أخرى';
+  }
+
+  static String _categoryPill(String key) => 'قسم: $key';
+
+  List<Product> get _sortedProducts {
+    final list = [...widget.products];
+    list.sort((a, b) {
+      final byCat = _categorySortKey(a).compareTo(_categorySortKey(b));
+      if (byCat != 0) return byCat;
+      return a.name.compareTo(b.name);
+    });
+    return list;
+  }
+
+  int get _uniqueCategoryCount =>
+      {for (final p in widget.products) _categorySortKey(p)}.length;
+
+  List<_FlyerPageModel> _paginateGrouped(List<Product> items) {
+    if (items.isEmpty) return const [];
+    final per = _itemsPerPage;
+    final pages = <_FlyerPageModel>[];
+
+    if (_separateCategoriesByPage) {
+      final orderedKeys = <String>[];
+      final groups = <String, List<Product>>{};
+      for (final p in items) {
+        final key = _categorySortKey(p);
+        if (!orderedKeys.contains(key)) orderedKeys.add(key);
+        (groups[key] ??= []).add(p);
+      }
+      for (final key in orderedKeys) {
+        final group = groups[key]!;
+        for (var i = 0; i < group.length; i += per) {
+          final end = (i + per).clamp(0, group.length);
+          pages.add(_FlyerPageModel.products(
+            group.sublist(i, end),
+            categoryLabel: _categoryPill(key),
+          ));
+        }
+      }
+      return pages;
+    }
+
+    for (var i = 0; i < items.length; i += per) {
+      final end = (i + per).clamp(0, items.length);
+      final chunk = items.sublist(i, end);
+      final keys = {for (final p in chunk) _categorySortKey(p)};
+      pages.add(_FlyerPageModel.products(
+        chunk,
+        categoryLabel: keys.length == 1 ? _categoryPill(keys.first) : null,
+      ));
+    }
+    return pages;
+  }
+
   List<_FlyerPageModel> get _pages {
-    final items = widget.products;
+    final items = _sortedProducts;
     if (items.isEmpty) {
       if (_page1Layout == PromoMagazinePage1Layout.fullCover) {
         return const [_FlyerPageModel.cover()];
@@ -246,29 +329,55 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     }
 
     final pages = <_FlyerPageModel>[];
-    var offset = 0;
+    var remaining = items;
 
     switch (_page1Layout) {
       case PromoMagazinePage1Layout.fullCover:
         pages.add(const _FlyerPageModel.cover());
       case PromoMagazinePage1Layout.halfCover:
         final take = items.length < 6 ? items.length : 6;
+        final first = items.sublist(0, take);
+        final keys = {for (final p in first) _categorySortKey(p)};
         pages.add(_FlyerPageModel.products(
-          items.sublist(0, take),
+          first,
           halfHero: true,
+          categoryLabel: keys.length == 1 ? _categoryPill(keys.first) : null,
         ));
-        offset = take;
+        remaining = items.sublist(take);
       case PromoMagazinePage1Layout.standard:
         break;
     }
 
-    final per = _itemsPerPage;
-    while (offset < items.length) {
-      final end = (offset + per).clamp(0, items.length);
-      pages.add(_FlyerPageModel.products(items.sublist(offset, end)));
-      offset = end;
-    }
+    pages.addAll(_paginateGrouped(remaining));
     return pages;
+  }
+
+  List<Product> _productsForPage(int index, _FlyerPageModel model) {
+    final override = _pageOverrides[index];
+    final categoryId = override?.categoryId;
+    if (categoryId == null || model.isCover) return model.products;
+    final cat = MainCategories.byId(categoryId);
+    if (cat == null) return model.products;
+    final filtered = [
+      for (final p in _sortedProducts)
+        if (MainCategories.byProductCategory(p.category)?.id == categoryId) p,
+    ];
+    if (filtered.isEmpty) return model.products;
+    final end = filtered.length < _itemsPerPage
+        ? filtered.length
+        : _itemsPerPage;
+    return filtered.sublist(0, end);
+  }
+
+  String? _labelForPage(int index, _FlyerPageModel model) {
+    final override = _pageOverrides[index];
+    final custom = override?.sectionTitle?.trim();
+    if (custom != null && custom.isNotEmpty) return custom;
+    if (override?.categoryId != null) {
+      final cat = MainCategories.byId(override!.categoryId!);
+      if (cat != null) return _categoryPill(cat.name);
+    }
+    return model.categoryLabel;
   }
 
   String get _validityBanner {
@@ -283,15 +392,13 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     return 'العرض ساري من ${fmt.format(_start!)}';
   }
 
-  PageCustomOverride? get _currentOverride =>
-      _pageOverrides[_pageIndex.clamp(0, (_pages.length - 1).clamp(0, 9999))];
-
   @override
   void initState() {
     super.initState();
     _start = widget.initialStart;
     _end = widget.initialEnd;
     _untilStock = _start == null && _end == null;
+    _separateCategoriesByPage = _uniqueCategoryCount > 1;
     _ensureKeys();
     unawaited(_loadBranding());
     if (widget.initialStart == null && widget.initialEnd == null) {
@@ -391,17 +498,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         footerBytes: bytes,
         footerAspect: aspect,
       );
-    });
-  }
-
-  void _applyCurrentOverrideToAllPages() {
-    final current = _pageOverrides[_pageIndex];
-    if (current == null) return;
-    setState(() {
-      for (var i = 0; i < _pages.length; i++) {
-        if (_pages[i].isCover) continue;
-        _pageOverrides[i] = current;
-      }
     });
   }
 
@@ -636,48 +732,168 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     } catch (_) {}
   }
 
-  Future<void> _editSectionTitle() async {
-    final page = _pageIndex;
-    final current = _pageOverrides[page]?.sectionTitle ?? '';
-    final ctrl = TextEditingController(text: current);
-    final result = await showDialog<String>(
+  Future<void> _openPageCustomizeDialog(int page) async {
+    var draft = _pageOverrides[page] ?? const PageCustomOverride();
+    final titleCtrl = TextEditingController(text: draft.sectionTitle ?? '');
+    final saved = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('عنوان قسم الصفحة ${page + 1}'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'مثال: عروض الأجبان والألبان',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('إلغاء'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, ''),
-            child: const Text('مسح'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: const Text('حفظ'),
-          ),
-        ],
-      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setLocal) {
+            return AlertDialog(
+              title: Text('تخصيص صفحة ${page + 1}'),
+              content: SizedBox(
+                width: 420,
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      DropdownButtonFormField<String?>(
+                        value: draft.categoryId,
+                        decoration: const InputDecoration(
+                          labelText: 'تحديد قسم معين لهذه الصفحة',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: [
+                          const DropdownMenuItem<String?>(
+                            value: null,
+                            child: Text('تلقائي (حسب التجميع)'),
+                          ),
+                          for (final cat in MainCategories.all)
+                            DropdownMenuItem<String?>(
+                              value: cat.id,
+                              child: Text(cat.name),
+                            ),
+                        ],
+                        onChanged: (v) => setLocal(() {
+                          draft = draft.copyWith(
+                            categoryId: v,
+                            clearCategory: v == null,
+                            sectionTitle: v == null
+                                ? draft.sectionTitle
+                                : (titleCtrl.text.trim().isEmpty
+                                    ? _categoryPill(
+                                        MainCategories.byId(v)?.name ?? '')
+                                    : draft.sectionTitle),
+                          );
+                          if (v != null && titleCtrl.text.trim().isEmpty) {
+                            titleCtrl.text = _categoryPill(
+                                MainCategories.byId(v)?.name ?? '');
+                          }
+                        }),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: titleCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'عنوان القسم للصفحة',
+                          hintText: 'مثال: عروض الأجبان والألبان',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          Navigator.pop(ctx, false);
+                          await _pickPageHeader();
+                          if (mounted) unawaited(_openPageCustomizeDialog(page));
+                        },
+                        icon: const Icon(Icons.upload_rounded, size: 18),
+                        label: Text(
+                          draft.headerBytes != null
+                              ? 'تغيير هيدر مخصص لهذه الصفحة'
+                              : 'رفع هيدر مخصص لهذه الصفحة',
+                        ),
+                      ),
+                      if (draft.headerBytes != null)
+                        TextButton(
+                          onPressed: () => setLocal(() {
+                            draft = draft.copyWith(clearHeader: true);
+                          }),
+                          child: const Text('مسح هيدر الصفحة'),
+                        ),
+                      const SizedBox(height: 6),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          Navigator.pop(ctx, false);
+                          await _pickPageFooter();
+                          if (mounted) unawaited(_openPageCustomizeDialog(page));
+                        },
+                        icon: const Icon(Icons.upload_rounded, size: 18),
+                        label: Text(
+                          draft.footerBytes != null
+                              ? 'تغيير فوتر مخصص لهذه الصفحة'
+                              : 'رفع فوتر مخصص لهذه الصفحة',
+                        ),
+                      ),
+                      if (draft.footerBytes != null)
+                        TextButton(
+                          onPressed: () => setLocal(() {
+                            draft = draft.copyWith(clearFooter: true);
+                          }),
+                          child: const Text('مسح فوتر الصفحة'),
+                        ),
+                      const SizedBox(height: 8),
+                      FilledButton.tonal(
+                        onPressed: () {
+                          final title = titleCtrl.text.trim();
+                          draft = draft.copyWith(
+                            sectionTitle: title.isEmpty ? null : title,
+                            clearTitle: title.isEmpty,
+                          );
+                          setState(() {
+                            _pageOverrides[page] = draft;
+                            for (var i = 0; i < _pages.length; i++) {
+                              if (_pages[i].isCover) continue;
+                              _pageOverrides[i] = draft;
+                            }
+                          });
+                          Navigator.pop(ctx, true);
+                        },
+                        child: const Text('تطبيق على كل الصفحات'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('إلغاء'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    final title = titleCtrl.text.trim();
+                    draft = draft.copyWith(
+                      sectionTitle: title.isEmpty ? null : title,
+                      clearTitle: title.isEmpty,
+                    );
+                    Navigator.pop(ctx, true);
+                  },
+                  child: const Text('حفظ'),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
-    ctrl.dispose();
-    if (result == null || !mounted) return;
+    titleCtrl.dispose();
+    if (saved != true || !mounted) return;
     setState(() {
-      final existing = _pageOverrides[page] ?? const PageCustomOverride();
-      _pageOverrides[page] = existing.copyWith(
-        sectionTitle: result.isEmpty ? null : result,
-        clearTitle: result.isEmpty,
+      final title = draft.sectionTitle?.trim();
+      _pageOverrides[page] = draft.copyWith(
+        sectionTitle: (title == null || title.isEmpty) ? null : title,
+        clearTitle: title == null || title.isEmpty,
       );
-      if (result.isEmpty &&
-          existing.headerBytes == null &&
-          existing.footerBytes == null) {
+      final o = _pageOverrides[page]!;
+      if (o.headerBytes == null &&
+          o.footerBytes == null &&
+          (o.sectionTitle == null || o.sectionTitle!.isEmpty) &&
+          o.categoryId == null) {
         _pageOverrides.remove(page);
       }
     });
@@ -811,6 +1027,17 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                               selected: _itemsPerPage == 12,
                               onSelected: (_) => setState(() {
                                 _itemsPerPage = 12;
+                                _pageIndex = 0;
+                                _ensureKeys();
+                              }),
+                            ),
+                            const SizedBox(height: 12),
+                            FilterChip(
+                              label: const Text('فصل كل قسم في صفحات مستقلة'),
+                              selected: _separateCategoriesByPage,
+                              onSelected: (_) => setState(() {
+                                _separateCategoriesByPage =
+                                    !_separateCategoriesByPage;
                                 _pageIndex = 0;
                                 _ensureKeys();
                               }),
@@ -1000,31 +1227,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                               )
                             : Column(
                                 children: [
-                                  _PageCustomizeBar(
-                                    pageNumber: safeIndex + 1,
-                                    hasPageHeader:
-                                        _currentOverride?.headerBytes != null,
-                                    hasPageFooter:
-                                        _currentOverride?.footerBytes != null,
-                                    sectionTitle:
-                                        _currentOverride?.sectionTitle,
-                                    onUploadHeader: _pickPageHeader,
-                                    onClearHeader: () => setState(() {
-                                      final o = _pageOverrides[safeIndex];
-                                      if (o == null) return;
-                                      _pageOverrides[safeIndex] =
-                                          o.copyWith(clearHeader: true);
-                                    }),
-                                    onUploadFooter: _pickPageFooter,
-                                    onClearFooter: () => setState(() {
-                                      final o = _pageOverrides[safeIndex];
-                                      if (o == null) return;
-                                      _pageOverrides[safeIndex] =
-                                          o.copyWith(clearFooter: true);
-                                    }),
-                                    onEditTitle: _editSectionTitle,
-                                    onApplyAll: _applyCurrentOverrideToAllPages,
-                                  ),
                                   Expanded(
                                     child: Center(
                                       child: AspectRatio(
@@ -1045,11 +1247,17 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                     child: _FlyerPage(
                                                       theme: _theme,
                                                       model: pages[i],
+                                                      products:
+                                                          _productsForPage(
+                                                              i, pages[i]),
                                                       itemsPerPage:
                                                           _itemsPerPage,
                                                       branding: _branding,
                                                       pageOverride:
                                                           _pageOverrides[i],
+                                                      sectionLabel:
+                                                          _labelForPage(
+                                                              i, pages[i]),
                                                       globalHeaderAspect:
                                                           _globalHeaderAspect,
                                                       globalFooterAspect:
@@ -1079,13 +1287,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                       ),
                                     ),
                                   ),
-                                  if (pageCount > 1)
-                                    Padding(
-                                      padding: const EdgeInsets.all(10),
-                                      child: Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.center,
-                                        children: [
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                        10, 6, 10, 10),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        if (pageCount > 1) ...[
                                           IconButton(
                                             onPressed: _pageIndex <= 0
                                                 ? null
@@ -1109,9 +1318,34 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                             icon: const Icon(
                                                 Icons.chevron_left),
                                           ),
+                                          const SizedBox(width: 8),
                                         ],
-                                      ),
+                                        FilledButton.tonalIcon(
+                                          key: const Key(
+                                              'promo-page-customize'),
+                                          onPressed: pages[safeIndex].isCover
+                                              ? null
+                                              : () => unawaited(
+                                                    _openPageCustomizeDialog(
+                                                      safeIndex,
+                                                    ),
+                                                  ),
+                                          icon: const Icon(
+                                              Icons.tune_rounded, size: 18),
+                                          label: const Text('تخصيص الصفحة'),
+                                          style: FilledButton.styleFrom(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            padding:
+                                                const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                              vertical: 8,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
+                                  ),
                                 ],
                               ),
                       ),
@@ -1147,79 +1381,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                   ),
                 ),
               ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _PageCustomizeBar extends StatelessWidget {
-  const _PageCustomizeBar({
-    required this.pageNumber,
-    required this.hasPageHeader,
-    required this.hasPageFooter,
-    required this.sectionTitle,
-    required this.onUploadHeader,
-    required this.onClearHeader,
-    required this.onUploadFooter,
-    required this.onClearFooter,
-    required this.onEditTitle,
-    required this.onApplyAll,
-  });
-
-  final int pageNumber;
-  final bool hasPageHeader;
-  final bool hasPageFooter;
-  final String? sectionTitle;
-  final VoidCallback onUploadHeader;
-  final VoidCallback onClearHeader;
-  final VoidCallback onUploadFooter;
-  final VoidCallback onClearFooter;
-  final VoidCallback onEditTitle;
-  final VoidCallback onApplyAll;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.palette;
-    return Material(
-      color: palette.card,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-        child: Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(
-              'تخصيص هذه الصفحة (صفحة $pageNumber)',
-              style: const TextStyle(fontWeight: FontWeight.w900),
-            ),
-            OutlinedButton(
-              onPressed: onUploadHeader,
-              child: Text(hasPageHeader ? 'تغيير هيدر الصفحة' : 'هيدر لهذه الصفحة'),
-            ),
-            if (hasPageHeader)
-              TextButton(onPressed: onClearHeader, child: const Text('مسح هيدر الصفحة')),
-            OutlinedButton(
-              onPressed: onEditTitle,
-              child: Text(
-                sectionTitle == null || sectionTitle!.isEmpty
-                    ? 'عنوان القسم'
-                    : sectionTitle!,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            OutlinedButton(
-              onPressed: onUploadFooter,
-              child: Text(hasPageFooter ? 'تغيير فوتر الصفحة' : 'فوتر لهذه الصفحة'),
-            ),
-            if (hasPageFooter)
-              TextButton(onPressed: onClearFooter, child: const Text('مسح فوتر الصفحة')),
-            TextButton(
-              onPressed: onApplyAll,
-              child: const Text('تطبيق على كل الصفحات'),
-            ),
           ],
         ),
       ),
@@ -1286,9 +1447,11 @@ class _FlyerPage extends StatelessWidget {
   const _FlyerPage({
     required this.theme,
     required this.model,
+    required this.products,
     required this.itemsPerPage,
     required this.branding,
     required this.pageOverride,
+    required this.sectionLabel,
     required this.globalHeaderAspect,
     required this.globalFooterAspect,
     required this.showDatesOnCover,
@@ -1300,9 +1463,11 @@ class _FlyerPage extends StatelessWidget {
 
   final PromoMagazineTheme theme;
   final _FlyerPageModel model;
+  final List<Product> products;
   final int itemsPerPage;
   final PromoMagazineBranding branding;
   final PageCustomOverride? pageOverride;
+  final String? sectionLabel;
   final double? globalHeaderAspect;
   final double? globalFooterAspect;
   final bool showDatesOnCover;
@@ -1319,11 +1484,10 @@ class _FlyerPage extends StatelessWidget {
   Widget build(BuildContext context) {
     if (model.isCover) return _buildFullCover();
 
-    final products = model.products;
     final cols = 3;
     final rows = model.halfHero ? 2 : (itemsPerPage ~/ cols);
     final compact = model.halfHero || itemsPerPage == 12;
-    final sectionTitle = pageOverride?.sectionTitle;
+    final sectionTitle = sectionLabel;
 
     final headerBytes =
         pageOverride?.headerBytes ?? branding.headerBytes;
@@ -1349,18 +1513,28 @@ class _FlyerPage extends StatelessWidget {
               customAspect: model.halfHero ? null : headerAspect,
             ),
             if (sectionTitle != null && sectionTitle.trim().isNotEmpty)
-              Container(
-                width: double.infinity,
-                color: theme.primary,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Text(
-                  sectionTitle.trim(),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w900,
-                    fontSize: 18,
+              ColoredBox(
+                color: Colors.white,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: theme.primary,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        sectionTitle.trim(),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 15,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -1421,106 +1595,117 @@ class _FlyerPage extends StatelessWidget {
       child: SizedBox(
         width: 720,
         height: 1280,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (!useDesigned && branding.coverBytes != null)
-              Image.memory(branding.coverBytes!, fit: BoxFit.cover)
-            else
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topRight,
-                    end: Alignment.bottomLeft,
-                    colors: [theme.primary, theme.secondary, theme.primary],
+        child: ColoredBox(
+          color: Colors.white,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (!useDesigned && branding.coverBytes != null)
+                Center(
+                  child: Image.memory(
+                    branding.coverBytes!,
+                    fit: BoxFit.contain,
+                    width: double.infinity,
+                    height: double.infinity,
                   ),
-                ),
-              ),
-            if (useDesigned)
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 36),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: const AppLogo(size: 88),
-                      ),
-                      const SizedBox(height: 22),
-                      Text(
-                        coverTitle,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 36,
-                          fontWeight: FontWeight.w900,
-                          height: 1.2,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        theme.headline,
-                        style: TextStyle(
-                          color: theme.accent,
-                          fontSize: 24,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      Text(
-                        _branchAddress,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.92),
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            if (showDatesOnCover)
-              Positioned(
-                left: 28,
-                right: 28,
-                bottom: 40,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                )
+              else
+                DecoratedBox(
                   decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.55),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Text(
-                    validity,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w900,
+                    gradient: LinearGradient(
+                      begin: Alignment.topRight,
+                      end: Alignment.bottomLeft,
+                      colors: [theme.primary, theme.secondary, theme.primary],
                     ),
                   ),
                 ),
-              ),
-            Positioned(
-              top: 20,
-              left: 24,
-              child: Text(
-                pageLabel,
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.85),
-                  fontWeight: FontWeight.w800,
-                  fontSize: 13,
+              if (useDesigned)
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 36),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: const AppLogo(size: 88),
+                        ),
+                        const SizedBox(height: 22),
+                        Text(
+                          coverTitle,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 36,
+                            fontWeight: FontWeight.w900,
+                            height: 1.2,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          theme.headline,
+                          style: TextStyle(
+                            color: theme.accent,
+                            fontSize: 24,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        Text(
+                          _branchAddress,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.92),
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (showDatesOnCover)
+                Positioned(
+                  left: 28,
+                  right: 28,
+                  bottom: 40,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      validity,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ),
+              Positioned(
+                top: 20,
+                left: 24,
+                child: Text(
+                  pageLabel,
+                  style: TextStyle(
+                    color: (useDesigned ? Colors.white : _titleNavy)
+                        .withValues(alpha: 0.85),
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
