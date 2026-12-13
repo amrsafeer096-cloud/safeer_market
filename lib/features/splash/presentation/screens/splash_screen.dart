@@ -272,10 +272,10 @@ class _BrandTitles extends StatelessWidget {
   }
 }
 
-/// Solid opaque horizontal-oval gold medallion with extruded depth.
+/// Solid opaque horizontal-oval medallion with gold `safeer` art on top.
 ///
-/// Outside the oval: transparent. Inside: solid ivory + gold art so waves
-/// never show through. Back-face flip keeps `safeer` readable L→R.
+/// Stack: depth rim → solid white/ivory plate → gold logo → sheen.
+/// Back-face flip keeps `safeer` readable L→R.
 class _GoldMedallion extends StatelessWidget {
   const _GoldMedallion({
     required this.width,
@@ -292,26 +292,47 @@ class _GoldMedallion extends StatelessWidget {
   static const _asset = 'assets/images/logo_transparent.png';
   static const _depthLayers = 6;
 
+  /// Navy / ink artwork → rich 24K metallic gold (preserves alpha).
+  static const _goldArtFilter = ColorFilter.matrix(<double>[
+    0.15, 0.45, 0.10, 0, 170, // R → #D4AF37 family
+    0.10, 0.35, 0.08, 0, 110, // G
+    0.02, 0.08, 0.04, 0, 8, // B
+    0, 0, 0, 1, 0,
+  ]);
+
+  static const _antiqueArtFilter = ColorFilter.matrix(<double>[
+    0.12, 0.30, 0.06, 0, 95,
+    0.08, 0.22, 0.05, 0, 55,
+    0.02, 0.05, 0.03, 0, 4,
+    0, 0, 0, 1, 0,
+  ]);
+
   @override
   Widget build(BuildContext context) {
     final edge = math.sin(angle);
     final facingBack = math.cos(angle) < 0;
+    final logoPad = EdgeInsets.symmetric(
+      horizontal: width * 0.08,
+      vertical: height * 0.12,
+    );
 
-    Widget emblemFace({
-      required ColorFilter? filter,
+    Widget logoArt({
+      required ColorFilter filter,
       required double opacity,
     }) {
-      Widget child = Image.asset(
-        _asset,
-        width: width,
-        height: height,
-        fit: BoxFit.contain,
-        filterQuality: FilterQuality.high,
-        errorBuilder: (_, __, ___) => AppLogo(size: math.min(width, height)),
+      Widget child = Padding(
+        padding: logoPad,
+        child: Image.asset(
+          _asset,
+          width: width,
+          height: height,
+          fit: BoxFit.contain,
+          alignment: Alignment.center,
+          filterQuality: FilterQuality.high,
+          errorBuilder: (_, __, ___) => AppLogo(size: math.min(width, height) * 0.7),
+        ),
       );
-      if (filter != null) {
-        child = ColorFiltered(colorFilter: filter, child: child);
-      }
+      child = ColorFiltered(colorFilter: filter, child: child);
       // Keep lettering forward when the back of the medallion faces camera.
       if (facingBack) {
         child = Transform(
@@ -328,13 +349,21 @@ class _GoldMedallion extends StatelessWidget {
       );
     }
 
-    // Slight bronze push for depth layers only (asset is already gold/ivory).
-    const antiqueFilter = ColorFilter.matrix(<double>[
-      0.55, 0.30, 0.05, 0, 12,
-      0.32, 0.34, 0.04, 0, 6,
-      0.05, 0.10, 0.06, 0, 0,
-      0, 0, 0, 1, 0,
-    ]);
+    Widget solidPlate({
+      required Color color,
+      required double opacity,
+    }) {
+      return Opacity(
+        opacity: opacity,
+        child: ClipOval(
+          child: Container(
+            width: width,
+            height: height,
+            color: color,
+          ),
+        ),
+      );
+    }
 
     return SizedBox(
       width: width,
@@ -343,7 +372,7 @@ class _GoldMedallion extends StatelessWidget {
         alignment: Alignment.center,
         clipBehavior: Clip.none,
         children: [
-          // Soft ambient drop shadow under the oval (not a beige disc).
+          // Soft ambient drop shadow under the oval.
           IgnorePointer(
             child: Transform.translate(
               offset: const Offset(0, 10),
@@ -362,33 +391,21 @@ class _GoldMedallion extends StatelessWidget {
               ),
             ),
           ),
-          // Extruded antique-gold rim layers (solid edge when sideways).
+          // Extruded antique-gold rim (solid edge when sideways).
           for (var i = _depthLayers; i >= 1; i--)
             Transform.translate(
               offset: Offset(-edge * i * 1.55, i * 0.1),
-              child: emblemFace(
-                filter: antiqueFilter,
-                opacity: 0.5 + (0.4 * (1 - i / _depthLayers)),
+              child: solidPlate(
+                color: SplashScreen._goldAntique,
+                opacity: 0.45 + (0.4 * (1 - i / _depthLayers)),
               ),
             ),
-          // Solid ivory plate + metallic gold rim (ensures full opacity).
+          // Solid white / ivory face — waves never show through.
           ClipOval(
             child: Container(
               width: width,
               height: height,
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(-0.15, -0.25),
-                  radius: 1.05,
-                  colors: [
-                    SplashScreen._ivory,
-                    SplashScreen._ivory,
-                    SplashScreen._goldHighlight.withValues(alpha: 0.35),
-                    SplashScreen._gold.withValues(alpha: 0.55),
-                  ],
-                  stops: const [0.0, 0.62, 0.86, 1.0],
-                ),
-              ),
+              color: SplashScreen._ivory,
             ),
           ),
           // Crisp beveled gold outer ring.
@@ -398,32 +415,43 @@ class _GoldMedallion extends StatelessWidget {
               painter: const _GoldRimPainter(),
             ),
           ),
-          // Front metallic face (already gold/ivory in the asset).
-          emblemFace(filter: null, opacity: 1),
-          // Specular glint sweep across the solid oval.
-          ClipOval(
-            child: SizedBox(
-              width: width,
-              height: height,
-              child: ShaderMask(
-                blendMode: BlendMode.softLight,
-                shaderCallback: (bounds) {
-                  return LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      SplashScreen._goldHighlight.withValues(alpha: 0),
-                      SplashScreen._goldHighlight.withValues(alpha: 0),
-                      SplashScreen._goldHighlight.withValues(alpha: 0.95),
-                      SplashScreen._gold.withValues(alpha: 0.4),
-                      SplashScreen._goldHighlight.withValues(alpha: 0),
-                      SplashScreen._goldHighlight.withValues(alpha: 0),
-                    ],
-                    stops: const [0.0, 0.32, 0.46, 0.54, 0.68, 1.0],
-                    transform: _SlideGradientTransform(sheen),
-                  ).createShader(bounds);
-                },
-                child: Container(color: Colors.white),
+          // Depth echo of the emblem (antique gold).
+          for (var i = 2; i >= 1; i--)
+            Transform.translate(
+              offset: Offset(-edge * i * 0.9, 0),
+              child: logoArt(
+                filter: _antiqueArtFilter,
+                opacity: 0.35 + 0.2 * (1 - i / 2),
+              ),
+            ),
+          // Actual `safeer` logo — ON TOP of the white oval, metallic gold.
+          logoArt(filter: _goldArtFilter, opacity: 1),
+          // Specular glint band only (no full white softLight bleach).
+          IgnorePointer(
+            child: ClipOval(
+              child: SizedBox(
+                width: width,
+                height: height,
+                child: Transform.translate(
+                  offset: Offset((sheen - 0.5) * width * 1.2, 0),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        colors: [
+                          Colors.transparent,
+                          SplashScreen._goldHighlight.withValues(alpha: 0.0),
+                          Colors.white.withValues(alpha: 0.55),
+                          SplashScreen._goldHighlight.withValues(alpha: 0.4),
+                          SplashScreen._gold.withValues(alpha: 0.15),
+                          Colors.transparent,
+                        ],
+                        stops: const [0.0, 0.38, 0.48, 0.54, 0.62, 1.0],
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
@@ -465,16 +493,6 @@ class _GoldRimPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-class _SlideGradientTransform extends GradientTransform {
-  const _SlideGradientTransform(this.dx);
-  final double dx;
-
-  @override
-  Matrix4? transform(Rect bounds, {TextDirection? textDirection}) {
-    return Matrix4.translationValues(dx * bounds.width, 0, 0);
-  }
 }
 
 class _LightRibbonsPainter extends CustomPainter {
