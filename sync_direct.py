@@ -204,8 +204,56 @@ def _unit_discount(retail, discount_value, discount_type):
     return 0.0
 
 
-def sync_active_with_categories():
-    """Trusty SyncItemCache parity: v_hd_items + Func_ItemBalanceOf + Func_ActiveItemDiscountsOf."""
+def _offer_price_from_discount(retail, discount_value, discount_type, *, prom_price=None):
+    """Resolve the final promotional shelf price for a barcode.
+
+    ``pos_promotion_items`` (type 3) stores the promotional shelf price in
+    ``prom_price`` — use it directly. ``sys_discount`` types 101/102 store a
+    percent or absolute discount amount.
+    """
+    try:
+        retail = float(retail or 0)
+    except (TypeError, ValueError):
+        return None
+    if retail <= 0:
+        return None
+
+    if prom_price is not None:
+        try:
+            offered = float(prom_price)
+        except (TypeError, ValueError):
+            return None
+    else:
+        unit_disc = _unit_discount(retail, discount_value, discount_type)
+        offered = retail - unit_disc
+
+    if offered <= 0 or offered >= retail:
+        return None
+    # Guard against absurd / bad rows (more than 80% off).
+    if offered <= (retail * 0.2):
+        return None
+    return round(offered, 3)
+
+
+def _iso_ts(value):
+    """Serialize Fujitsu datetime to ISO-8601 for Supabase timestamptz."""
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+def sync_active_with_categories(*, purge_missing: bool = False):
+    """Trusty SyncItemCache parity: v_hd_items + Func_ItemBalanceOf + active Fujitsu promos.
+
+    Active time-bound promotions come from:
+      * ``sys_discount`` / ``sys_discount_items`` (types 101/102)
+      * ``pos_promotion`` + ``pos_promotion_items`` (prom_type=3) — dates from the
+        **header** (``prom_sdate`` / ``prom_edate``). Item-level ``sdate``/``edate``
+        are often both set to the end instant for Excel-loaded promos and must
+        not be used for the active window check.
+    """
     print(f"\n[{datetime.now().strftime('%I:%M:%S %p')}] جاري سحب الأصناف من v_hd_items + الرصيد + الخصومات...")
 
     try:
@@ -292,6 +340,7 @@ def sync_active_with_categories():
             if e:
                 itemeans_raw.append(e.ljust(13))  # Fujitsu CHAR padding for TVF join
         balance_by_ean = {}
+        # barcode → list of raw active discount/promo candidates
         discount_by_barcode = {}
         batch = 400
 
@@ -318,26 +367,31 @@ def sync_active_with_categories():
                 except (TypeError, ValueError):
                     balance_by_ean[ean] = 0
 
-        # Active discounts — Trusty yellow-star offers.
+        # Active discounts / promotions (yellow-star offers).
         #
-        # Live retail: Func_ActiveItemDiscountsOf(101, …) returns 0 rows because
-        # pos_promotion_items promos (prom_type=3) have NO sys_discount_branchs
-        # rows for branch 101. The function's @Branch<=0 path skips that join and
-        # returns the real offers (e.g. 6222014350658 → DiscountValue 10 / type 3).
-        # Pull the full active set once (no barcode TVP / chunking).
+        # IMPORTANT: For pos_promotion_items, use header dates from pos_promotion
+        # (prom_sdate / prom_edate). Excel-loaded rows often set item sdate=edate
+        # to the end instant only, which makes GETDATE() BETWEEN sdate AND edate
+        # miss every currently-running promo (e.g. barcode 6224004841016 / #1687).
         cursor.execute(
             """
             SELECT
                 LTRIM(RTRIM(CAST(barcode AS NVARCHAR(50)))) AS barcode,
                 DiscountValue,
                 DiscountNo,
-                DiscountType
+                DiscountType,
+                PromPrice,
+                DateFrom,
+                DateTo
             FROM (
                 SELECT
                     i.barcode,
                     i.discountvalue AS DiscountValue,
                     i.discountno AS DiscountNo,
-                    d.discounttype AS DiscountType
+                    d.discounttype AS DiscountType,
+                    CAST(NULL AS DECIMAL(18, 3)) AS PromPrice,
+                    i.date_from AS DateFrom,
+                    i.date_to AS DateTo
                 FROM sys_discount d WITH (NOLOCK)
                 INNER JOIN sys_discount_items i WITH (NOLOCK)
                     ON d.discountno = i.discountno
@@ -351,13 +405,22 @@ def sync_active_with_categories():
                     pi.barcode,
                     pi.sales_price - pi.prom_price AS DiscountValue,
                     pi.prom_id AS DiscountNo,
-                    pi.prom_type AS DiscountType
+                    pi.prom_type AS DiscountType,
+                    pi.prom_price AS PromPrice,
+                    p.prom_sdate AS DateFrom,
+                    p.prom_edate AS DateTo
                 FROM pos_promotion_items pi WITH (NOLOCK)
+                INNER JOIN pos_promotion p WITH (NOLOCK)
+                    ON p.prom_id = pi.prom_id
+                   AND p.prom_type = pi.prom_type
                 WHERE pi.prom_type = 3
-                  AND pi.postflag = 0
-                  AND pi.sdate IS NOT NULL
-                  AND pi.edate IS NOT NULL
-                  AND GETDATE() BETWEEN pi.sdate AND pi.edate
+                  AND ISNULL(pi.postflag, 0) = 0
+                  AND ISNULL(p.prom_status, 0) = 0
+                  AND p.prom_sdate IS NOT NULL
+                  AND p.prom_edate IS NOT NULL
+                  AND GETDATE() BETWEEN p.prom_sdate AND p.prom_edate
+                  AND pi.prom_price IS NOT NULL
+                  AND pi.prom_price > 0
             ) active_discounts
             """
         )
@@ -365,24 +428,39 @@ def sync_active_with_categories():
             bc = str(row[0] or "").strip()
             if not bc:
                 continue
-            value = float(row[1] or 0)
-            dtype = int(row[3] or 0)
-            dno = int(row[2] or 0)
-            prev = discount_by_barcode.get(bc)
-            # Keep the larger absolute discount when several rows overlap.
-            if prev is not None:
-                if dtype in (102, 3) and prev["type"] in (102, 3):
-                    if value <= prev["value"]:
-                        continue
-                elif dtype == 101 and prev["type"] == 101:
-                    if value <= prev["value"]:
-                        continue
-            discount_by_barcode[bc] = {
-                "value": value,
-                "no": dno,
-                "type": dtype,
-            }
-        print(f"  active discounts loaded: {len(discount_by_barcode)}")
+            try:
+                value = float(row[1] or 0)
+            except (TypeError, ValueError):
+                value = 0.0
+            try:
+                dno = int(row[2] or 0)
+            except (TypeError, ValueError):
+                dno = 0
+            try:
+                dtype = int(row[3] or 0)
+            except (TypeError, ValueError):
+                dtype = 0
+            prom_price_raw = row[4]
+            try:
+                prom_price = (
+                    float(prom_price_raw) if prom_price_raw is not None else None
+                )
+            except (TypeError, ValueError):
+                prom_price = None
+            discount_by_barcode.setdefault(bc, []).append(
+                {
+                    "value": value,
+                    "no": dno,
+                    "type": dtype,
+                    "prom_price": prom_price,
+                    "start": row[5],
+                    "end": row[6],
+                }
+            )
+        print(
+            f"  active discounts loaded: {len(discount_by_barcode)} barcodes "
+            f"({sum(len(v) for v in discount_by_barcode.values())} rows)"
+        )
 
         data_to_upsert_dict = {}
         for row in item_rows:
@@ -446,15 +524,23 @@ def sync_active_with_categories():
                 base_stock, pieces, is_weight_based=is_weighted
             )
 
-            disc = discount_by_barcode.get(barcode_val)
+            # Pick the lowest valid active promotional price for this barcode.
             promo_price = None
-            if disc:
-                unit_disc = _unit_discount(
-                    regular_price, disc["value"], disc["type"]
+            offer_start = None
+            offer_end = None
+            for disc in discount_by_barcode.get(barcode_val, []):
+                offered = _offer_price_from_discount(
+                    regular_price,
+                    disc["value"],
+                    disc["type"],
+                    prom_price=disc.get("prom_price"),
                 )
-                offered = regular_price - unit_disc
-                if offered > 0 and offered < regular_price and offered > (regular_price * 0.2):
-                    promo_price = round(offered, 3)
+                if offered is None:
+                    continue
+                if promo_price is None or offered < promo_price:
+                    promo_price = offered
+                    offer_start = disc.get("start")
+                    offer_end = disc.get("end")
 
             item_data = {
                 "barcode": barcode_val,
@@ -462,7 +548,12 @@ def sync_active_with_categories():
                 "name": full_item_name,
                 "price": regular_price,
                 "stock_quantity": real_stock,
+                # App storefront field for "سعر الترويج" (cleared when promo ends).
                 "discount_price": promo_price,
+                "offer_price": promo_price,
+                "is_offer": promo_price is not None,
+                "offer_start_date": _iso_ts(offer_start) if promo_price else None,
+                "offer_end_date": _iso_ts(offer_end) if promo_price else None,
                 "category": exact_app_cat,
                 "subcategory": exact_app_cat,
                 "unit": final_unit,
@@ -478,66 +569,108 @@ def sync_active_with_categories():
             for row in data_to_upsert
             if int(row.get("pieces") or 1) > 1 and not row.get("is_weight_based")
         )
+        active_offer_count = sum(
+            1 for row in data_to_upsert if row.get("discount_price") is not None
+        )
         print(
             f"[{datetime.now().strftime('%I:%M:%S %p')}] "
             f"جاري رفع أصناف Trusty ({len(data_to_upsert)}) صنف لسوبابيز "
-            f"(خصومات نشطة: {len(discount_by_barcode)}، "
+            f"(عروض ترويج نشطة: {active_offer_count} / "
+            f"باركودات خصم: {len(discount_by_barcode)}، "
             f"علب/كراتين بعد قسمة القطع: {pack_rows})..."
         )
 
         batch_size = 1000
-        drop_pieces_col = False
+        drop_optional_cols = set()
+        optional_cols = (
+            "pieces",
+            "offer_start_date",
+            "offer_end_date",
+            "offer_price",
+            "is_offer",
+        )
         for i in range(0, len(data_to_upsert), batch_size):
             batch = [dict(row) for row in data_to_upsert[i : i + batch_size]]
-            if drop_pieces_col:
+            for col in drop_optional_cols:
                 for row in batch:
-                    row.pop("pieces", None)
-            try:
-                supabase.table("products").upsert(
-                    batch, on_conflict="barcode"
-                ).execute()
-            except Exception as exc:
-                if not drop_pieces_col and "pieces" in str(exc):
-                    drop_pieces_col = True
-                    for row in batch:
-                        row.pop("pieces", None)
+                    row.pop(col, None)
+            while True:
+                try:
                     supabase.table("products").upsert(
                         batch, on_conflict="barcode"
                     ).execute()
-                else:
-                    raise
+                    break
+                except Exception as exc:
+                    msg = str(exc)
+                    dropped = False
+                    for col in optional_cols:
+                        if col not in drop_optional_cols and col in msg:
+                            drop_optional_cols.add(col)
+                            for row in batch:
+                                row.pop(col, None)
+                            dropped = True
+                    if not dropped:
+                        raise
+            if drop_optional_cols and i == 0:
+                print(f"  note: skipping missing columns {sorted(drop_optional_cols)}")
 
         print(f"[{datetime.now().strftime('%I:%M:%S %p')}] ✅ تمت مزامنة الأصناف/الرصيد/الخصومات بنجاح!")
 
-        print(f"[{datetime.now().strftime('%I:%M:%S %p')}] جاري فحص جميع صفحات سوبابيز بالكامل لحذف الأصناف القديمة...")
-
-        supabase_barcodes = set()
-        start = 0
-        step = 1000
-        while True:
-            res = supabase.table("products").select("barcode").range(start, start + step - 1).execute()
-            if not res.data:
-                break
-            supabase_barcodes.update(item["barcode"] for item in res.data if item.get("barcode"))
-            if len(res.data) < step:
-                break
-            start += step
-
-        fujitsu_barcodes = set(data_to_upsert_dict.keys())
-        barcodes_to_delete = list(supabase_barcodes - fujitsu_barcodes)
-
-        if barcodes_to_delete:
-            print(f"🧹 تم العثور على ({len(barcodes_to_delete)}) صنف زيادة سيتم حذفهم بالكامل لتنظيف الداتابيز...")
-            delete_batch_size = 200
-            for i in range(0, len(barcodes_to_delete), delete_batch_size):
-                batch = barcodes_to_delete[i : i + delete_batch_size]
-                supabase.table("products").delete().in_("barcode", batch).execute()
-            print(f"[{datetime.now().strftime('%I:%M:%S %p')}] ✅ تم تنظيف سوبابيز بالكامل ليتطابق 100% مع المحل!")
+        if not purge_missing:
+            print(
+                f"[{datetime.now().strftime('%I:%M:%S %p')}] "
+                "تخطي حذف الأصناف الزائدة (استخدم --purge-missing للتفعيل)."
+            )
         else:
-            print(f"[{datetime.now().strftime('%I:%M:%S %p')}] ✨ سوبابيز نظيف ومطابق تماماً لفوجيتسو!")
+            print(
+                f"[{datetime.now().strftime('%I:%M:%S %p')}] "
+                "جاري فحص جميع صفحات سوبابيز بالكامل لحذف الأصناف القديمة..."
+            )
+
+            supabase_barcodes = set()
+            start = 0
+            step = 1000
+            while True:
+                res = (
+                    supabase.table("products")
+                    .select("barcode")
+                    .range(start, start + step - 1)
+                    .execute()
+                )
+                if not res.data:
+                    break
+                supabase_barcodes.update(
+                    item["barcode"] for item in res.data if item.get("barcode")
+                )
+                if len(res.data) < step:
+                    break
+                start += step
+
+            fujitsu_barcodes = set(data_to_upsert_dict.keys())
+            barcodes_to_delete = list(supabase_barcodes - fujitsu_barcodes)
+
+            if barcodes_to_delete:
+                print(
+                    f"🧹 تم العثور على ({len(barcodes_to_delete)}) صنف زيادة "
+                    "سيتم حذفهم بالكامل لتنظيف الداتابيز..."
+                )
+                delete_batch_size = 200
+                for i in range(0, len(barcodes_to_delete), delete_batch_size):
+                    batch = barcodes_to_delete[i : i + delete_batch_size]
+                    supabase.table("products").delete().in_("barcode", batch).execute()
+                print(
+                    f"[{datetime.now().strftime('%I:%M:%S %p')}] "
+                    "✅ تم تنظيف سوبابيز بالكامل ليتطابق 100% مع المحل!"
+                )
+            else:
+                print(
+                    f"[{datetime.now().strftime('%I:%M:%S %p')}] "
+                    "✨ سوبابيز نظيف ومطابق تماماً لفوجيتسو!"
+                )
 
     except Exception as e:
         print(f"❌ حصل خطأ أثناء المزامنة: {e}")
+        raise
 
 def _self_check_unit_stock() -> None:
     """Sanity checks for pack conversion (25/12 → 2, 1/18 → 0)."""
@@ -548,9 +681,14 @@ def _self_check_unit_stock() -> None:
     assert unit_stock_from_base(0, 12, is_weight_based=False) == 0
     assert unit_stock_from_base(-3, 12, is_weight_based=False) == 0
     assert unit_stock_from_base(18, 0, is_weight_based=False) == 18  # pieces→1
+    # Promo #1687 style: shelf price comes from prom_price directly.
+    assert _offer_price_from_discount(165.0, 20.05, 3, prom_price=144.95) == 144.95
+    assert _offer_price_from_discount(165.0, 10.0, 101) == 148.5
+    assert _offer_price_from_discount(165.0, 20.0, 102) == 145.0
+    assert _offer_price_from_discount(165.0, 0, 3, prom_price=165.0) is None
     print(
-        "✅ unit_stock checks OK "
-        "(25÷12=2, 1÷18=0, piece/weight unchanged)"
+        "✅ unit_stock + offer-price checks OK "
+        "(25÷12=2, 1÷18=0, promo 144.95)"
     )
 
 
@@ -563,18 +701,26 @@ if __name__ == "__main__":
         action="store_true",
         help="Run one full sync then exit (corrects all pack/carton stocks)",
     )
+    parser.add_argument(
+        "--purge-missing",
+        action="store_true",
+        help=(
+            "DELETE Supabase products whose barcodes are absent from Fujitsu. "
+            "Off by default for safety."
+        ),
+    )
     args = parser.parse_args()
 
     _self_check_unit_stock()
     print(
         "🚀 تم تشغيل سكريبت سفير ماركت "
-        "(المزامنة الشاملة + قسمة مخزون العلب/الكراتين على pieces)..."
+        "(المزامنة الشاملة + قسمة مخزون العلب/الكراتين على pieces + عروض الترويج)..."
     )
-    sync_active_with_categories()
+    sync_active_with_categories(purge_missing=args.purge_missing)
     if args.once:
         print("✅ مزامنة واحدة اكتملت — خروج.")
     else:
         while True:
             print("⏳ في انتظار 3 دقائق للمزامنة القادمة...")
             time.sleep(180)
-            sync_active_with_categories()
+            sync_active_with_categories(purge_missing=args.purge_missing)

@@ -54,6 +54,7 @@ import '../widgets/invoice_compare_dialog.dart';
 import '../widgets/prep_receipt_sheet.dart';
 import '../widgets/promotional_magazine_generator.dart';
 import '../widgets/promo_magazine_branding_dialog.dart';
+import '../widgets/promo_program_type_dialog.dart';
 import '../widgets/send_alternatives_sheet.dart';
 import '../../../catalog/domain/main_categories.dart';
 import '../../../orders/domain/order_editability.dart';
@@ -4034,6 +4035,21 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                 onPressed: () => showPromoMagazineBrandingDialog(context),
                 icon: const Icon(Icons.image_outlined),
                 label: const Text('تخصيص هيدر وغلاف المجلة'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonalIcon(
+                key: const Key('admin-create-promo-program'),
+                onPressed: () => showPromoProgramTypeDialog(
+                  context,
+                  selectedProducts:
+                      _selectedProductsMap.values.toList(growable: false),
+                ),
+                icon: const Icon(Icons.local_offer_rounded),
+                label: Text(
+                  selectedCount == 0
+                      ? 'إنشاء برنامج ترويج'
+                      : 'إنشاء برنامج ترويج ($selectedCount)',
+                ),
               ),
               const SizedBox(width: 8),
               FilledButton.icon(
