@@ -13,7 +13,7 @@ import '../../../home/presentation/providers/products_providers.dart';
 import '../../../profile/domain/entities/user_role.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
 
-/// Premium Safeer Market splash — blue ribbons + solid 3D gold oval medallion.
+/// Premium Safeer Market splash — blue ribbons + authentic red/blue logo spin.
 ///
 /// Timeline (~2.4s): ribbons + 360° logo spin (0–1.25) → titles (1.1–1.7) →
 /// hold while init finishes then [exitTransition] into home.
@@ -30,11 +30,10 @@ class SplashScreen extends ConsumerStatefulWidget {
   static const _ribbonCyan = Color(0xFF00A8E8);
   static const _ribbonRoyal = Color(0xFF1D4ED8);
 
-  /// Metallic gold palette for the 3D emblem.
-  static const _goldHighlight = Color(0xFFFFF5B8);
-  static const _gold = Color(0xFFD4AF37);
+  /// Title accent + medallion rim (silver / Safeer navy — not gold tint).
   static const _goldDeep = Color(0xFF8C6209);
-  static const _goldAntique = Color(0xFF7A5206);
+  static const _rimNavy = Color(0xFF0D2B52);
+  static const _rimSilver = Color(0xFFE2E8F0);
   static const _ivory = Color(0xFFFFFDF8);
 
   /// True horizontal oval proportions of the Safeer emblem.
@@ -272,9 +271,9 @@ class _BrandTitles extends StatelessWidget {
   }
 }
 
-/// Solid opaque horizontal-oval medallion with gold `safeer` art on top.
+/// Solid opaque horizontal-oval medallion with authentic Safeer logo colors.
 ///
-/// Stack: depth rim → solid white/ivory plate → gold logo → sheen.
+/// Stack: navy depth rim → solid white/ivory plate → original logo → sheen.
 /// Back-face flip keeps `safeer` readable L→R.
 class _GoldMedallion extends StatelessWidget {
   const _GoldMedallion({
@@ -292,21 +291,6 @@ class _GoldMedallion extends StatelessWidget {
   static const _asset = 'assets/images/logo_transparent.png';
   static const _depthLayers = 6;
 
-  /// Navy / ink artwork → rich 24K metallic gold (preserves alpha).
-  static const _goldArtFilter = ColorFilter.matrix(<double>[
-    0.15, 0.45, 0.10, 0, 170, // R → #D4AF37 family
-    0.10, 0.35, 0.08, 0, 110, // G
-    0.02, 0.08, 0.04, 0, 8, // B
-    0, 0, 0, 1, 0,
-  ]);
-
-  static const _antiqueArtFilter = ColorFilter.matrix(<double>[
-    0.12, 0.30, 0.06, 0, 95,
-    0.08, 0.22, 0.05, 0, 55,
-    0.02, 0.05, 0.03, 0, 4,
-    0, 0, 0, 1, 0,
-  ]);
-
   @override
   Widget build(BuildContext context) {
     final edge = math.sin(angle);
@@ -316,10 +300,7 @@ class _GoldMedallion extends StatelessWidget {
       vertical: height * 0.12,
     );
 
-    Widget logoArt({
-      required ColorFilter filter,
-      required double opacity,
-    }) {
+    Widget logoArt({required double opacity}) {
       Widget child = Padding(
         padding: logoPad,
         child: Image.asset(
@@ -329,10 +310,10 @@ class _GoldMedallion extends StatelessWidget {
           fit: BoxFit.contain,
           alignment: Alignment.center,
           filterQuality: FilterQuality.high,
-          errorBuilder: (_, __, ___) => AppLogo(size: math.min(width, height) * 0.7),
+          errorBuilder: (_, __, ___) =>
+              AppLogo(size: math.min(width, height) * 0.7),
         ),
       );
-      child = ColorFiltered(colorFilter: filter, child: child);
       // Keep lettering forward when the back of the medallion faces camera.
       if (facingBack) {
         child = Transform(
@@ -384,19 +365,19 @@ class _GoldMedallion extends StatelessWidget {
                     child: Container(
                       width: width * 0.92,
                       height: height * 0.55,
-                      color: SplashScreen._goldAntique,
+                      color: SplashScreen._rimNavy,
                     ),
                   ),
                 ),
               ),
             ),
           ),
-          // Extruded antique-gold rim (solid edge when sideways).
+          // Extruded navy rim (solid edge when sideways).
           for (var i = _depthLayers; i >= 1; i--)
             Transform.translate(
               offset: Offset(-edge * i * 1.55, i * 0.1),
               child: solidPlate(
-                color: SplashScreen._goldAntique,
+                color: SplashScreen._rimNavy,
                 opacity: 0.45 + (0.4 * (1 - i / _depthLayers)),
               ),
             ),
@@ -408,25 +389,22 @@ class _GoldMedallion extends StatelessWidget {
               color: SplashScreen._ivory,
             ),
           ),
-          // Crisp beveled gold outer ring.
+          // Subtle silver / navy outer ring.
           IgnorePointer(
             child: CustomPaint(
               size: Size(width, height),
-              painter: const _GoldRimPainter(),
+              painter: const _MedallionRimPainter(),
             ),
           ),
-          // Depth echo of the emblem (antique gold).
+          // Depth echo of the emblem (untinted original colors).
           for (var i = 2; i >= 1; i--)
             Transform.translate(
               offset: Offset(-edge * i * 0.9, 0),
-              child: logoArt(
-                filter: _antiqueArtFilter,
-                opacity: 0.35 + 0.2 * (1 - i / 2),
-              ),
+              child: logoArt(opacity: 0.28 + 0.18 * (1 - i / 2)),
             ),
-          // Actual `safeer` logo — ON TOP of the white oval, metallic gold.
-          logoArt(filter: _goldArtFilter, opacity: 1),
-          // Specular glint band only (no full white softLight bleach).
+          // Authentic Safeer logo — original red / blue, no gold tint.
+          logoArt(opacity: 1),
+          // Soft silver-white specular band (no gold recolor).
           IgnorePointer(
             child: ClipOval(
               child: SizedBox(
@@ -441,13 +419,12 @@ class _GoldMedallion extends StatelessWidget {
                         end: Alignment.centerRight,
                         colors: [
                           Colors.transparent,
-                          SplashScreen._goldHighlight.withValues(alpha: 0.0),
-                          Colors.white.withValues(alpha: 0.55),
-                          SplashScreen._goldHighlight.withValues(alpha: 0.4),
-                          SplashScreen._gold.withValues(alpha: 0.15),
+                          SplashScreen._rimSilver.withValues(alpha: 0.0),
+                          Colors.white.withValues(alpha: 0.5),
+                          SplashScreen._rimSilver.withValues(alpha: 0.35),
                           Colors.transparent,
                         ],
-                        stops: const [0.0, 0.38, 0.48, 0.54, 0.62, 1.0],
+                        stops: const [0.0, 0.38, 0.48, 0.56, 1.0],
                       ),
                     ),
                   ),
@@ -461,24 +438,24 @@ class _GoldMedallion extends StatelessWidget {
   }
 }
 
-class _GoldRimPainter extends CustomPainter {
-  const _GoldRimPainter();
+class _MedallionRimPainter extends CustomPainter {
+  const _MedallionRimPainter();
 
   @override
   void paint(Canvas canvas, Size size) {
     final inset = Rect.fromLTWH(1.5, 1.5, size.width - 3, size.height - 3);
     final paint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.2
+      ..strokeWidth = 3.0
       ..shader = ui.Gradient.linear(
         const Offset(0, 0),
         Offset(size.width, size.height),
         const [
-          SplashScreen._goldHighlight,
-          SplashScreen._gold,
-          SplashScreen._goldDeep,
-          SplashScreen._gold,
-          SplashScreen._goldHighlight,
+          SplashScreen._rimSilver,
+          Colors.white,
+          SplashScreen._rimNavy,
+          SplashScreen._rimSilver,
+          Colors.white,
         ],
         const [0.0, 0.28, 0.5, 0.72, 1.0],
       );
@@ -486,8 +463,8 @@ class _GoldRimPainter extends CustomPainter {
 
     final inner = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1
-      ..color = SplashScreen._goldHighlight.withValues(alpha: 0.65);
+      ..strokeWidth = 1.0
+      ..color = SplashScreen._rimSilver.withValues(alpha: 0.85);
     canvas.drawOval(inset.deflate(2.4), inner);
   }
 
