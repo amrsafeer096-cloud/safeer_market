@@ -9,7 +9,7 @@ import '../widgets/admin_transfer_receipt_dialog.dart';
 
 final pendingSubscriptionsProvider =
     FutureProvider.autoDispose<List<PendingSubscriptionRequest>>((ref) async {
-  return ref.watch(paymobServiceProvider).listPendingSubscriptions();
+  return ref.watch(onlineCardPaymentServiceProvider).listPendingSubscriptions();
 });
 
 /// Admin list of InstaPay subscription upgrades awaiting verification.
@@ -108,7 +108,7 @@ class _PendingSubscriptionCardState
     setState(() => _approving = true);
     try {
       await ref
-          .read(paymobServiceProvider)
+          .read(onlineCardPaymentServiceProvider)
           .approveSubscriptionRequest(widget.request.userId);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

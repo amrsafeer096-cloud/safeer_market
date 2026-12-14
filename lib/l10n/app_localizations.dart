@@ -829,7 +829,7 @@ abstract class AppLocalizations {
   /// No description provided for @adminPaidByVisa.
   ///
   /// In ar, this message translates to:
-  /// **'مدفوع بالفيزا'**
+  /// **'فيزا أونلاين'**
   String get adminPaidByVisa;
 
   /// No description provided for @cameraOpenFailed.
@@ -1705,7 +1705,7 @@ abstract class AppLocalizations {
   /// No description provided for @paymentMethodCardLabel.
   ///
   /// In ar, this message translates to:
-  /// **'بطاقة بنكية (فيزا/ماستركارد)'**
+  /// **'الدفع بالفيزا / بطاقة بنكية'**
   String get paymentMethodCardLabel;
 
   /// No description provided for @paymentMethodInstaPayLabel.
@@ -2047,7 +2047,7 @@ abstract class AppLocalizations {
   /// No description provided for @paymentCardTitle.
   ///
   /// In ar, this message translates to:
-  /// **'الدفع بالبطاقة'**
+  /// **'الدفع بالفيزا / البطاقة البنكية'**
   String get paymentCardTitle;
 
   /// No description provided for @paymentSecureNotice.
@@ -5101,7 +5101,7 @@ abstract class AppLocalizations {
   /// No description provided for @paymentMethodCard.
   ///
   /// In ar, this message translates to:
-  /// **'بطاقة بنكية (فيزا / ماستركارد / ميزة)'**
+  /// **'الدفع بالفيزا / بطاقة بنكية'**
   String get paymentMethodCard;
 
   /// No description provided for @paymentMethodWallet.

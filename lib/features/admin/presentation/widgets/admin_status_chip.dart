@@ -24,7 +24,7 @@ String paymentMethodLabel(String? method) {
   final l10n = L10n.current;
   return switch (method) {
     'cash_on_delivery' => l10n.cashOnDelivery,
-    'card' => l10n.bankCard,
+    'card' => l10n.paymentMethodCardLabel,
     'visa' => l10n.adminPaidByVisa,
     'instapay' => l10n.paymentMethodInstaPayLabel,
     'wallet' => l10n.wallet,

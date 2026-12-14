@@ -22,7 +22,7 @@ abstract class CheckoutRepository {
     /// `orders.payment_status` — defaults to unpaid for COD.
     String paymentStatus = 'unpaid',
 
-    /// Overrides the stored `orders.payment_method` (e.g. `visa` for Paymob).
+    /// Overrides the stored `orders.payment_method` (e.g. `visa` for online card).
     String? paymentMethodOverride,
 
     /// Public URL of an InstaPay transfer screenshot (`orders.receipt_url`).

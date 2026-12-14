@@ -196,7 +196,7 @@ class PrepReceipt {
   String get paymentLabel => switch (paymentMethod) {
         'cash' || 'cash_on_delivery' => 'نقدي',
         'visa_on_delivery' => 'فيزا عند الاستلام',
-        'card' || 'visa' => 'ائتمان',
+        'card' || 'visa' => 'فيزا أونلاين',
         'instapay' => 'إنستا باي',
         _ => (paymentMethod?.trim().isNotEmpty ?? false)
             ? paymentMethod!.trim()

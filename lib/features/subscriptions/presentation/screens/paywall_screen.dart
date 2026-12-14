@@ -8,6 +8,7 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../auth/presentation/widgets/sign_in_prompt.dart';
 import '../../../checkout/domain/instapay_details.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
+import '../../../checkout/presentation/screens/hosted_checkout_webview.dart';
 import '../../domain/subscription.dart';
 import '../providers/subscription_providers.dart';
 import 'subscription_instapay_screen.dart';
@@ -19,8 +20,7 @@ enum _SubscriptionPayChoice { card, instaPay }
 class PaywallScreen extends ConsumerStatefulWidget {
   const PaywallScreen({super.key});
 
-  /// How long a return from Paymob waits for the webhook to settle the
-  /// payment before telling the customer it will activate later.
+  /// How long verification waits after Hosted Checkout returns.
   static const confirmTimeout = Duration(seconds: 30);
   static const confirmPollInterval = Duration(seconds: 2);
 
@@ -33,8 +33,8 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen>
   /// The plan whose order is being created.
   PaidTier? _startingTier;
 
-  /// The payment open in the browser, until its outcome is known.
-  PaymobCheckout? _checkout;
+  /// The Hosted Checkout session open until its outcome is known.
+  OnlineCardCheckout? _checkout;
 
   bool _verifying = false;
 
@@ -58,7 +58,7 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen>
     if (state != AppLifecycleState.resumed || checkout == null) return;
     Future<void>.delayed(const Duration(seconds: 1), () {
       if (mounted && !_verifying && identical(_checkout, checkout)) {
-        _confirm(checkout.transactionId, poll: false);
+        _confirm(checkout.transactionId, poll: true);
       }
     });
   }
@@ -106,21 +106,33 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen>
 
     setState(() => _startingTier = tier);
     try {
-      final checkout = await ref.read(paymobServiceProvider).createCheckout(
-            tier: tier,
-            method: PaymobMethod.card,
-          );
+      final checkout = await ref
+          .read(onlineCardPaymentServiceProvider)
+          .createCheckout(tier: tier);
+      if (!mounted) return;
       _checkout = checkout;
-      final paymentUrl = checkout.paymentUrl;
-      if (paymentUrl == null) {
-        if (mounted) _showMessage(l10n.paymentFailedMessage);
+      final result = await Navigator.of(context).push<HostedCheckoutResult>(
+        MaterialPageRoute(
+          fullscreenDialog: true,
+          builder: (_) => HostedCheckoutWebView(checkout: checkout),
+        ),
+      );
+      if (!mounted) return;
+      if (result == null || result.cancelled) {
+        _checkout = null;
         return;
       }
-      final opened = await ref.read(paymentPageProvider).open(paymentUrl);
-      if (!opened && mounted) {
+      if (!result.completed) {
         _checkout = null;
-        _showMessage(l10n.paymentPageOpenFailed);
+        _showMessage(l10n.paymentFailedMessage);
+        return;
       }
+      await _confirm(
+        checkout.transactionId,
+        resultIndicator: result.resultIndicator,
+        poll: result.resultIndicator == null ||
+            result.resultIndicator!.isEmpty,
+      );
     } catch (error, stack) {
       debugPrint('Starting the payment failed: $error');
       debugPrintStack(stackTrace: stack);
@@ -176,32 +188,45 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen>
   }
 
   void _onReturnLink(Uri link) {
+    final params = <String, String>{
+      for (final e in link.queryParameters.entries)
+        e.key.toLowerCase(): e.value,
+    };
     final transactionId =
-        link.queryParameters['transaction_id'] ?? _checkout?.transactionId;
+        params['transaction_id'] ?? _checkout?.transactionId;
     if (transactionId == null) return;
     unawaited(ref.read(paymentPageProvider).close());
-    _confirm(transactionId, poll: true);
+    final indicator = params['resultindicator'] ?? params['result_indicator'];
+    _confirm(
+      transactionId,
+      resultIndicator: indicator,
+      poll: indicator == null || indicator.isEmpty,
+    );
   }
 
-  /// Reads the payment's outcome, waiting up to [PaywallScreen.confirmTimeout]
-  /// for the webhook when [poll] is set.
-  Future<void> _confirm(String transactionId, {required bool poll}) async {
+  /// Verifies then reads the payment outcome.
+  Future<void> _confirm(
+    String transactionId, {
+    String? resultIndicator,
+    required bool poll,
+  }) async {
     if (_verifying) return;
     final l10n = AppLocalizations.of(context)!;
     setState(() => _verifying = true);
-    final service = ref.read(paymobServiceProvider);
+    final service = ref.read(onlineCardPaymentServiceProvider);
     final deadline = DateTime.now().add(PaywallScreen.confirmTimeout);
     var status = PaymentStatus.pending;
     try {
-      while (true) {
-        status = await service.fetchPaymentStatus(transactionId);
-        if (status != PaymentStatus.pending ||
-            !poll ||
-            !DateTime.now().isBefore(deadline)) {
-          break;
-        }
+      status = await service.verifyPayment(
+        transactionId: transactionId,
+        resultIndicator: resultIndicator,
+      );
+      while (status == PaymentStatus.pending &&
+          poll &&
+          DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(PaywallScreen.confirmPollInterval);
         if (!mounted) return;
+        status = await service.fetchPaymentStatus(transactionId);
       }
     } catch (error) {
       debugPrint('Checking payment $transactionId failed: $error');

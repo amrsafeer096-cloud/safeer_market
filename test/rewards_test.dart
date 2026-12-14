@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -21,7 +21,7 @@ void main() {
     await pumpApp(
       tester,
       authRepository: FakeAuthRepository(user: testUser),
-      paymobService: FakePaymobService(subscription: FakePaymobService.pro),
+      onlineCardPaymentService: FakeOnlineCardPaymentService(subscription: FakeOnlineCardPaymentService.pro),
       loyaltyRepository: loyalty,
     );
     await skipSplash(tester);
@@ -52,7 +52,7 @@ void main() {
     await pumpApp(
       tester,
       authRepository: FakeAuthRepository(user: testUser),
-      paymobService: FakePaymobService(subscription: FakePaymobService.pro),
+      onlineCardPaymentService: FakeOnlineCardPaymentService(subscription: FakeOnlineCardPaymentService.pro),
       loyaltyRepository: loyalty,
       overrides: [
         wheelRollProvider.overrideWithValue((_) => 0),
@@ -83,7 +83,7 @@ void main() {
     await pumpApp(
       tester,
       authRepository: FakeAuthRepository(user: testUser),
-      paymobService: FakePaymobService(subscription: FakePaymobService.pro),
+      onlineCardPaymentService: FakeOnlineCardPaymentService(subscription: FakeOnlineCardPaymentService.pro),
       loyaltyRepository: loyalty,
       overrides: [
         wheelRollProvider.overrideWithValue((_) => miss),
@@ -124,11 +124,11 @@ void main() {
     testWidgets('free users get the upgrade sheet, not the game', (
       tester,
     ) async {
-      final plans = FakePaymobService();
+      final plans = FakeOnlineCardPaymentService();
       await pumpApp(
         tester,
         authRepository: FakeAuthRepository(user: testUser),
-        paymobService: plans,
+        onlineCardPaymentService: plans,
       );
       await skipSplash(tester);
 
@@ -144,17 +144,17 @@ void main() {
     testWidgets('a plan the webhook set since start opens the game at once', (
       tester,
     ) async {
-      final plans = FakePaymobService();
+      final plans = FakeOnlineCardPaymentService();
       await pumpApp(
         tester,
         authRepository: FakeAuthRepository(user: testUser),
-        paymobService: plans,
+        onlineCardPaymentService: plans,
       );
       await skipSplash(tester);
       expect(plans.subscriptionReads, 1, reason: 'read on start');
 
       // The payment webhook makes the profile pro behind the app's back.
-      plans.subscription = FakePaymobService.pro;
+      plans.subscription = FakeOnlineCardPaymentService.pro;
       await tester.tap(find.text('العب واكسب'));
       await tester.pumpAndSettle();
 
@@ -164,15 +164,15 @@ void main() {
     testWidgets('«متابعة التسوق» reloads the plan before leaving', (
       tester,
     ) async {
-      final plans = FakePaymobService();
+      final plans = FakeOnlineCardPaymentService();
       await pumpApp(
         tester,
         authRepository: FakeAuthRepository(user: testUser),
-        paymobService: plans,
+        onlineCardPaymentService: plans,
       );
       await skipSplash(tester);
 
-      plans.subscription = FakePaymobService.pro;
+      plans.subscription = FakeOnlineCardPaymentService.pro;
       final navigator =
           tester.state<NavigatorState>(find.byType(Navigator).first);
       unawaited(navigator.push(MaterialPageRoute<void>(

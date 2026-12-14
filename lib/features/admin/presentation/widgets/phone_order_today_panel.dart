@@ -478,7 +478,7 @@ class _TodayOrderInspectionDialogState
   String _paymentLabel(String? raw) => switch ((raw ?? '').toLowerCase()) {
         'cash' || 'cash_on_delivery' => 'نقدي',
         'visa_on_delivery' => 'فيزا عند الاستلام',
-        'card' || 'visa' => 'ائتمان',
+        'card' || 'visa' => 'فيزا أونلاين',
         'instapay' => 'إنستا باي',
         'paid_in_store' => 'مدفوع في المحل',
         _ => (raw?.trim().isNotEmpty ?? false) ? raw!.trim() : '—',

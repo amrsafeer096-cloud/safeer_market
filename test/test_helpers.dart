@@ -70,7 +70,7 @@ import 'package:safeer_market/features/rewards/domain/loyalty_redemption.dart';
 import 'package:safeer_market/features/rewards/domain/repositories/loyalty_repository.dart';
 import 'package:safeer_market/features/rewards/presentation/providers/rewards_providers.dart';
 import 'package:safeer_market/features/splash/presentation/screens/splash_screen.dart';
-import 'package:safeer_market/features/subscriptions/data/paymob_service.dart';
+import 'package:safeer_market/features/subscriptions/data/online_card_payment_service.dart';
 import 'package:safeer_market/features/subscriptions/domain/pending_subscription.dart';
 import 'package:safeer_market/features/subscriptions/domain/subscription.dart';
 import 'package:safeer_market/features/subscriptions/presentation/providers/subscription_providers.dart';
@@ -940,9 +940,9 @@ class FakeWarehouseOrdersRepository implements WarehouseOrdersRepository {
 }
 
 /// The profile's plan as [subscription], which a test may change the way
-/// the payment webhook would; counts each read of it.
-class FakePaymobService implements PaymobService {
-  FakePaymobService({this.subscription = Subscription.free});
+/// settlement would; counts each read of it.
+class FakeOnlineCardPaymentService implements OnlineCardPaymentService {
+  FakeOnlineCardPaymentService({this.subscription = Subscription.free});
 
   Subscription subscription;
   var subscriptionReads = 0;
@@ -960,20 +960,23 @@ class FakePaymobService implements PaymobService {
   }
 
   @override
-  Future<PaymobCheckout> createCheckout({
+  Future<OnlineCardCheckout> createCheckout({
     required PaidTier tier,
-    PaymobMethod method = PaymobMethod.card,
-    String? walletPhone,
   }) =>
       throw UnimplementedError();
 
   @override
-  Future<PaymobCheckout> createOrderCheckout({
+  Future<OnlineCardCheckout> createOrderCheckout({
     required String orderId,
-    PaymobMethod method = PaymobMethod.card,
-    String? walletPhone,
   }) =>
       throw UnimplementedError();
+
+  @override
+  Future<PaymentStatus> verifyPayment({
+    required String transactionId,
+    String? resultIndicator,
+  }) async =>
+      PaymentStatus.pending;
 
   @override
   Future<void> markOrderPaidVisa(String orderId) async {}
@@ -1005,6 +1008,7 @@ class FakePaymobService implements PaymobService {
   Future<PaymentStatus> fetchPaymentStatus(String transactionId) async =>
       PaymentStatus.pending;
 }
+
 
 /// Support chats in memory; changes reach every live stream, like Supabase
 /// Realtime, and messages update their chat the way the database trigger
@@ -1322,7 +1326,7 @@ Future<void> pumpApp(
   DeliveryRouteService? deliveryRouteService,
   WarehouseOrdersRepository? warehouseOrdersRepository,
   // The signed-in user's plan; free unless given.
-  PaymobService? paymobService,
+  OnlineCardPaymentService? onlineCardPaymentService,
   SupportRepository? supportRepository,
   NotificationsRepository? notificationsRepository,
   // Fixtures have no photos (network images never settle in widget tests),
@@ -1423,8 +1427,8 @@ Future<void> pumpApp(
         warehouseOrdersRepositoryProvider.overrideWithValue(
           warehouseOrdersRepository ?? FakeWarehouseOrdersRepository(),
         ),
-        paymobServiceProvider.overrideWithValue(
-          paymobService ?? FakePaymobService(),
+        onlineCardPaymentServiceProvider.overrideWithValue(
+          onlineCardPaymentService ?? FakeOnlineCardPaymentService(),
         ),
         supportRepositoryProvider.overrideWithValue(
           supportRepository ?? FakeSupportRepository(),

@@ -6,11 +6,12 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/network/supabase_providers.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
-import '../../data/paymob_service.dart';
+import '../../data/online_card_payment_service.dart';
 import '../../domain/subscription.dart';
 
-final paymobServiceProvider = Provider<PaymobService>((ref) {
-  return PaymobService(ref.watch(supabaseClientProvider));
+final onlineCardPaymentServiceProvider =
+    Provider<OnlineCardPaymentService>((ref) {
+  return OnlineCardPaymentService(ref.watch(supabaseClientProvider));
 });
 
 /// The signed-in user's plan, from `profiles`; free for guests. Kept alive at
@@ -19,7 +20,7 @@ final paymobServiceProvider = Provider<PaymobService>((ref) {
 final subscriptionProvider = FutureProvider<Subscription>((ref) async {
   final userId = ref.watch(currentUserProvider.select((user) => user?.id));
   if (userId == null) return Subscription.free;
-  return ref.watch(paymobServiceProvider).fetchSubscription(userId);
+  return ref.watch(onlineCardPaymentServiceProvider).fetchSubscription(userId);
 });
 
 /// Whether the plan in memory is an active paid one (Prime or Pro/VIP).
@@ -29,7 +30,7 @@ final hasPaidPlanProvider = Provider<bool>((ref) {
 });
 
 /// Re-reads the plan when the app returns to the foreground — e.g. from the
-/// Paymob browser tab, after the webhook may have changed it. Watch once at
+/// card checkout WebView, after settlement may have changed it. Watch once at
 /// the app root.
 final subscriptionAutoRefreshProvider = Provider<void>((ref) {
   final listener = AppLifecycleListener(
@@ -46,8 +47,8 @@ Future<Subscription> refreshSubscription(WidgetRef ref) {
 }
 
 /// Whether the signed-in user has an active paid plan. When the plan in
-/// memory is free it is read once more first, so a plan the payment webhook
-/// set since the last read still counts. False when it can't be read.
+/// memory is free it is read once more first, so a plan settlement set since
+/// the last read still counts. False when it can't be read.
 Future<bool> hasActivePaidPlan(WidgetRef ref) async {
   try {
     final cached = await ref.read(subscriptionProvider.future);
@@ -60,20 +61,21 @@ Future<bool> hasActivePaidPlan(WidgetRef ref) async {
   }
 }
 
-/// Host of the deep link the paymob-webhook function sends the customer back
-/// to: io.supabase.safeermarket://payment-result?status=…&transaction_id=….
-/// Must match the intent filter in AndroidManifest.xml.
+/// Host of the deep link / return URL after Hosted Checkout:
+/// io.supabase.safeermarket://payment-result?… or
+/// https://safeer-market.web.app/payment-result?…
 const paymentReturnHost = 'payment-result';
 
-/// Deep links back from Paymob checkout.
+/// Deep links back from online card checkout.
 final paymentReturnLinksProvider = StreamProvider<Uri>((ref) {
-  return AppLinks().uriLinkStream.where((uri) => uri.host == paymentReturnHost);
+  return AppLinks().uriLinkStream.where((uri) =>
+      uri.host == paymentReturnHost ||
+      uri.path.contains(paymentReturnHost));
 });
 
 final paymentPageProvider = Provider<PaymentPage>((ref) => const PaymentPage());
 
-/// Paymob checkout in an in-app browser tab (Custom Tabs on Android, Safari
-/// View Controller on iOS). Only `http`/`https` URLs are opened in-app.
+/// Optional in-app browser helper (kept for non-card flows if needed).
 class PaymentPage {
   const PaymentPage();
 
@@ -85,13 +87,9 @@ class PaymentPage {
     return launchUrl(url, mode: LaunchMode.inAppBrowserView);
   }
 
-  /// iOS keeps the Safari sheet over the app after the return deep link;
-  /// Android's tab is closed by the deep link itself (singleTask activity).
   Future<void> close() async {
     try {
       await closeInAppWebView();
-    } catch (_) {
-      // Nothing open, or the platform can't close it.
-    }
+    } catch (_) {}
   }
 }

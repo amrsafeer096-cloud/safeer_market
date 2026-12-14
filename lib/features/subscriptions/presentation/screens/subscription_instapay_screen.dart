@@ -125,7 +125,7 @@ class _SubscriptionInstaPayScreenState
 
     setState(() => _submitting = true);
     try {
-      final service = ref.read(paymobServiceProvider);
+      final service = ref.read(onlineCardPaymentServiceProvider);
       final url = await service.uploadSubscriptionReceipt(
         userId: userId,
         bytes: receipt.bytes,

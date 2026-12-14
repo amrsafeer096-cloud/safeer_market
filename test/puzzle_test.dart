@@ -1,4 +1,4 @@
-import 'dart:math';
+﻿import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -34,7 +34,7 @@ void main() {
     await pumpApp(
       tester,
       authRepository: FakeAuthRepository(user: testUser),
-      paymobService: FakePaymobService(subscription: FakePaymobService.pro),
+      onlineCardPaymentService: FakeOnlineCardPaymentService(subscription: FakeOnlineCardPaymentService.pro),
       overrides: [
         puzzleBoardProvider.overrideWithValue(SlidingPuzzle.solved),
       ],
@@ -67,7 +67,7 @@ void main() {
     await pumpApp(
       tester,
       authRepository: FakeAuthRepository(user: testUser),
-      paymobService: FakePaymobService(subscription: FakePaymobService.pro),
+      onlineCardPaymentService: FakeOnlineCardPaymentService(subscription: FakeOnlineCardPaymentService.pro),
       loyaltyRepository: loyalty,
       overrides: [
         puzzleBoardProvider.overrideWithValue(

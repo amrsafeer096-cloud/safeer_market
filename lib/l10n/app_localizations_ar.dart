@@ -390,7 +390,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get bankCard => 'بطاقة بنكية';
 
   @override
-  String get adminPaidByVisa => 'مدفوع بالفيزا';
+  String get adminPaidByVisa => 'فيزا أونلاين';
 
   @override
   String get cameraOpenFailed => 'تعذر فتح الكاميرا، تحقق من صلاحية الكاميرا';
@@ -868,7 +868,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get paymentMethodCashLabel => 'كاش عند الاستلام';
 
   @override
-  String get paymentMethodCardLabel => 'بطاقة بنكية (فيزا/ماستركارد)';
+  String get paymentMethodCardLabel => 'الدفع بالفيزا / بطاقة بنكية';
 
   @override
   String get paymentMethodInstaPayLabel => 'إنستا باي (InstaPay)';
@@ -1057,7 +1057,7 @@ class AppLocalizationsAr extends AppLocalizations {
       'تمت قراءة البطاقة، راجع البيانات وأدخل رمز CVV';
 
   @override
-  String get paymentCardTitle => 'الدفع بالبطاقة';
+  String get paymentCardTitle => 'الدفع بالفيزا / البطاقة البنكية';
 
   @override
   String get paymentSecureNotice => 'عملية دفع آمنة ومشفرة';
@@ -2767,7 +2767,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get paymentChooseMethod => 'اختر طريقة الدفع';
 
   @override
-  String get paymentMethodCard => 'بطاقة بنكية (فيزا / ماستركارد / ميزة)';
+  String get paymentMethodCard => 'الدفع بالفيزا / بطاقة بنكية';
 
   @override
   String get paymentMethodWallet => 'محفظة إلكترونية (فودافون كاش وغيرها)';

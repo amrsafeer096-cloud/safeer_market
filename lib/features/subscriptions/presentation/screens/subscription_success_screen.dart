@@ -9,7 +9,7 @@ import '../../../../l10n/app_localizations.dart';
 import '../../domain/subscription.dart';
 import '../providers/subscription_providers.dart';
 
-/// Shown once Paymob confirms a plan payment, or after an InstaPay upgrade
+/// Shown once online card payment confirms a plan, or after an InstaPay upgrade
 /// request is submitted for admin review ([pendingVerification]).
 class SubscriptionSuccessScreen extends ConsumerStatefulWidget {
   const SubscriptionSuccessScreen({

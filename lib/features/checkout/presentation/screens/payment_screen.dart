@@ -9,7 +9,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/widgets/mobile_frame.dart';
 import '../../../../l10n/app_localizations.dart';
-import '../../../subscriptions/data/paymob_service.dart';
+import '../../../subscriptions/data/online_card_payment_service.dart';
 import '../../../subscriptions/domain/subscription.dart';
 import '../../../subscriptions/presentation/providers/subscription_providers.dart';
 import '../../../wallet/domain/entities/saved_card.dart';
@@ -17,7 +17,7 @@ import '../../../wallet/presentation/providers/wallet_providers.dart';
 import '../../../wallet/presentation/widgets/bank_card_view.dart';
 import '../../../wallet/presentation/widgets/card_form_fields.dart';
 import '../../../wallet/presentation/widgets/card_input_formatters.dart';
-import 'paymob_checkout_webview.dart';
+import 'hosted_checkout_webview.dart';
 
 /// Args for [AppRoutes.payment] via `GoRouterState.extra`.
 class PaymentRouteArgs {
@@ -30,11 +30,11 @@ class PaymentRouteArgs {
   final double amount;
   final SavedCard? savedCard;
 
-  /// When set, «ادفع الآن» starts a Paymob checkout for this grocery order.
+  /// When set, «ادفع الآن» starts online card Hosted Checkout for this order.
   final String? orderId;
 }
 
-/// Card payment. Pops `true` once paid (Paymob success or mock fallback);
+/// Card payment. Pops `true` once paid (verified Hosted Checkout or mock);
 /// any other pop means the customer backed out.
 class PaymentScreen extends ConsumerStatefulWidget {
   const PaymentScreen({
@@ -67,7 +67,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
   bool _verifying = false;
   SavedCard? _selectedSaved;
   bool _useNewCard = false;
-  PaymobCheckout? _checkout;
+  OnlineCardCheckout? _checkout;
   AppLifecycleListener? _lifecycle;
   var _awaitingBrowserReturn = false;
 
@@ -97,7 +97,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
     super.dispose();
   }
 
-  /// User closed Paymob / returned without a deep-link success → unblock UI.
+  /// User closed Hosted Checkout / returned without success → unblock UI.
   void _onAppResumed() {
     if (!_awaitingBrowserReturn || !mounted) return;
     _awaitingBrowserReturn = false;
@@ -137,160 +137,72 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
   Future<void> _pay() async {
     if (_processing || _verifying) return;
 
+    FocusScope.of(context).unfocus();
+
+    final orderId = widget.orderId;
+    if (orderId != null && orderId.isNotEmpty) {
+      // Hosted Checkout collects the card on the gateway page.
+      await _payWithOnlineCard(orderId);
+      return;
+    }
+
+    // Tests / fallback when no order is attached yet.
     final usingSaved = !_useNewCard && _selectedSaved != null;
     if (usingSaved) {
       if (CardValidators.cvv(_cvv.text) != null) {
         _formKey.currentState?.validate();
         return;
       }
-    } else if (!_formKey.currentState!.validate()) {
+    } else if (_formKey.currentState?.validate() != true) {
       return;
     }
-
-    FocusScope.of(context).unfocus();
     TextInput.finishAutofillContext(shouldSave: !usingSaved);
-
-    final orderId = widget.orderId;
-    if (orderId != null && orderId.isNotEmpty) {
-      await _payWithPaymob(orderId);
-      return;
-    }
-
-    // Tests / fallback when no order is attached yet.
     setState(() => _processing = true);
     await Future<void>.delayed(PaymentScreen.processingDelay);
     if (mounted) Navigator.of(context).pop(true);
   }
 
-  Future<PaymobCardAutofill?> _cardAutofill({required bool usingSaved}) async {
+  Future<void> _payWithOnlineCard(String orderId) async {
     final l10n = AppLocalizations.of(context)!;
-    final expiryText = usingSaved
-        ? (_selectedSaved?.expiry ?? '')
-        : _expiry.text.trim();
-    final parts = expiryText.split('/');
-    final month = parts.isNotEmpty ? parts.first.padLeft(2, '0') : '';
-    final year = parts.length > 1 ? parts[1].padLeft(2, '0') : '';
-
-    String? number;
-    if (usingSaved) {
-      final saved = _selectedSaved!;
-      number = await ref.read(savedCardsProvider.notifier).readPan(saved);
-      if (number == null || number.length < 13) {
-        // Legacy saved cards only stored last4 — ask to re-enter once.
-        _showMessage(l10n.cardNumberRequired);
-        setState(() {
-          _useNewCard = true;
-          _selectedSaved = null;
-          _holder.text = saved.holderName;
-          _expiry.text = saved.expiry;
-        });
-        return null;
-      }
-    } else {
-      number = CardValidators.digitsOf(_number.text);
-      if (number.length < 13) {
-        _showMessage(l10n.cardNumberRequired);
-        return null;
-      }
-      // Persist PAN for this session's typed card so a later "save card"
-      // / retry still has the full 16 digits.
-      final digits = number;
-      final holder = _holder.text.trim();
-      final expiry = _expiry.text.trim();
-      if (digits.length >= 13 && holder.isNotEmpty && expiry.isNotEmpty) {
-        final id =
-            'card_pay_${digits.substring(digits.length - 4)}_$expiry';
-        await ref.read(savedCardsProvider.notifier).add(
-              SavedCard(
-                id: id,
-                last4: digits.substring(digits.length - 4),
-                brand: CardBrand.fromNumber(digits),
-                holderName: holder,
-                expiry: expiry,
-                token: id,
-              ),
-              cvv: _cvv.text.trim(),
-              pan: digits,
-            );
-      }
-    }
-
-    return PaymobCardAutofill(
-      number: number,
-      holderName: usingSaved
-          ? _selectedSaved?.holderName
-          : _holder.text.trim(),
-      expiryMonth: month.length == 2 ? month : null,
-      expiryYear: year.length == 2 ? year : null,
-      cvv: _cvv.text.trim(),
-    );
-  }
-
-  Future<void> _payWithPaymob(String orderId) async {
-    final l10n = AppLocalizations.of(context)!;
-    final usingSaved = !_useNewCard && _selectedSaved != null;
-    final autofill = await _cardAutofill(usingSaved: usingSaved);
-    if (autofill == null) {
-      _clearLoading();
-      return;
-    }
-    final pan = (autofill.number ?? '').replaceAll(RegExp(r'\D'), '');
-    if (pan.length < 13) {
-      _showMessage(l10n.cardNumberRequired);
-      _clearLoading();
-      return;
-    }
     setState(() {
       _processing = true;
       _awaitingBrowserReturn = false;
     });
     try {
-      // Always generate a payment key then open the Accept iframe WebView.
       final checkout =
-          await ref.read(paymobServiceProvider).createOrderCheckout(
+          await ref.read(onlineCardPaymentServiceProvider).createOrderCheckout(
                 orderId: orderId,
               );
       if (!mounted) return;
       _checkout = checkout;
 
-      final paymentUrl = checkout.paymentUrl;
-      if (paymentUrl == null) {
-        _showMessage(l10n.paymentFailedMessage);
-        return;
-      }
-
       _awaitingBrowserReturn = true;
-      final completed = await Navigator.of(context).push<bool>(
+      final result = await Navigator.of(context).push<HostedCheckoutResult>(
         MaterialPageRoute(
           fullscreenDialog: true,
-          builder: (_) => PaymobCheckoutWebView(
-            paymentUrl: paymentUrl,
-            autofill: autofill,
-          ),
+          builder: (_) => HostedCheckoutWebView(checkout: checkout),
         ),
       );
       _awaitingBrowserReturn = false;
       if (!mounted) return;
       setState(() => _processing = false);
 
-      if (completed == false) {
+      if (result == null || result.cancelled) {
+        return;
+      }
+      if (!result.completed) {
         _showMessage(l10n.paymentFailedMessage);
         return;
       }
-      if (completed == true) {
-        await _confirm(
-          checkout.transactionId,
-          poll: false,
-          forceSuccess: true,
-        );
-        return;
-      }
-      // User closed the WebView — short status poll only.
-      await _confirm(checkout.transactionId, poll: true);
+      await _confirm(
+        checkout.transactionId,
+        resultIndicator: result.resultIndicator,
+        poll: result.resultIndicator == null || result.resultIndicator!.isEmpty,
+      );
     } on PaymentFailure catch (e) {
       if (mounted) _showMessage(e.message);
     } catch (e, st) {
-      debugPrint('Order Paymob checkout failed: $e\n$st');
+      debugPrint('Order online card checkout failed: $e\n$st');
       if (mounted) _showMessage(l10n.paymentFailedMessage);
     } finally {
       _clearLoading();
@@ -298,53 +210,61 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
   }
 
   void _onReturnLink(Uri link) {
+    final params = <String, String>{
+      for (final e in link.queryParameters.entries)
+        e.key.toLowerCase(): e.value,
+    };
     final transactionId =
-        link.queryParameters['transaction_id'] ?? _checkout?.transactionId;
+        params['transaction_id'] ?? _checkout?.transactionId;
     if (transactionId == null) return;
-    final successParam = link.queryParameters['success'] ??
-        link.queryParameters['status'] ??
-        '';
+    final indicator = params['resultindicator'] ?? params['result_indicator'];
+    final successParam = params['success'] ?? params['status'] ?? '';
     final forceSuccess = successParam == 'true' ||
         successParam == 'success' ||
-        successParam == '1';
-    // If the Paymob WebView is open, close it and let `_payWithPaymob`
-    // run confirmation with the pop result (avoids double-confirm).
+        successParam == '1' ||
+        (indicator != null && indicator.isNotEmpty);
     if (_awaitingBrowserReturn && Navigator.of(context).canPop()) {
-      Navigator.of(context).pop(forceSuccess);
+      Navigator.of(context).pop(HostedCheckoutResult(
+        completed: forceSuccess,
+        resultIndicator: indicator,
+        cancelled: successParam == 'cancelled' || successParam == 'cancel',
+      ));
       return;
     }
     unawaited(ref.read(paymentPageProvider).close());
     unawaited(_confirm(
       transactionId,
-      poll: !forceSuccess,
-      forceSuccess: forceSuccess,
+      resultIndicator: indicator,
+      poll: indicator == null || indicator.isEmpty,
     ));
   }
 
   Future<void> _confirm(
     String transactionId, {
+    String? resultIndicator,
     required bool poll,
-    bool forceSuccess = false,
   }) async {
     if (_verifying) return;
     final l10n = AppLocalizations.of(context)!;
     setState(() => _verifying = true);
-    final service = ref.read(paymobServiceProvider);
+    final service = ref.read(onlineCardPaymentServiceProvider);
     final deadline = DateTime.now().add(PaymentScreen.confirmTimeout);
-    var status = forceSuccess ? PaymentStatus.success : PaymentStatus.pending;
+    var status = PaymentStatus.pending;
     try {
-      if (!forceSuccess) {
-        while (true) {
-          status = await service.fetchPaymentStatus(transactionId);
-          if (status != PaymentStatus.pending ||
-              !poll ||
-              !DateTime.now().isBefore(deadline)) {
-            break;
-          }
-          await Future<void>.delayed(PaymentScreen.confirmPollInterval);
-          if (!mounted) return;
-        }
+      status = await service.verifyPayment(
+        transactionId: transactionId,
+        resultIndicator: resultIndicator,
+      );
+      while (status == PaymentStatus.pending &&
+          poll &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(PaymentScreen.confirmPollInterval);
+        if (!mounted) return;
+        status = await service.fetchPaymentStatus(transactionId);
       }
+    } on PaymentFailure catch (e) {
+      if (mounted) _showMessage(e.message);
+      return;
     } catch (error) {
       debugPrint('Checking payment $transactionId failed: $error');
     } finally {
@@ -360,8 +280,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
             await service.markOrderPaidVisa(orderId);
           } catch (e, st) {
             debugPrint('markOrderPaidVisa failed: $e\n$st');
-            _showMessage(l10n.paymentFailedMessage);
-            return;
+            // Settlement may already have marked it paid via Edge Function.
           }
         }
         _checkout = null;
@@ -405,7 +324,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
     });
 
     return PopScope(
-      // Always allow back so a cancelled Paymob session can't trap the UI.
+      // Always allow back so a cancelled checkout session can't trap the UI.
       canPop: true,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) _clearLoading();

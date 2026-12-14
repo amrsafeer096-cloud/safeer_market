@@ -42,8 +42,8 @@
                     android:scheme="io.supabase.safeermarket"
                     android:host="login-callback"/>
             </intent-filter>
-            <!-- The paymob-webhook Edge Function sends the customer back here
-                 after Paymob checkout (paymentReturnHost in the app). -->
+            <!-- Hosted Checkout / APP_RETURN_URL deep-link return host
+                 (paymentReturnHost in the app). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>

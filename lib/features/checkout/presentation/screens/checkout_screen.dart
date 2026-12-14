@@ -230,8 +230,8 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
     final paymentMethod = ref.read(selectedPaymentMethodProvider);
     final total = ref.read(checkoutTotalProvider);
 
-    // Card / Visa: create the order first (pending), then open Paymob from
-    // the payment screen so the webhook can mark it paid.
+    // Card / Visa: create the order first (pending), then open Hosted Checkout
+    // from the payment screen so verification can mark it paid.
     if (paymentMethod == PaymentMethod.card) {
       final orderId =
           await ref.read(checkoutControllerProvider.notifier).placeOrder(
@@ -253,7 +253,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
           orderId: orderId,
         ),
       );
-      // Back-out or failed Paymob: order stays pending/unpaid; cart kept.
+      // Back-out or failed card payment: order stays pending/unpaid; cart kept.
       if (paid != true || !context.mounted) return;
       ref.read(checkoutControllerProvider.notifier).clearCart();
       _showPlaced(context, ref, messenger, l10n, orderId);

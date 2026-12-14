@@ -396,7 +396,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get bankCard => 'Bank card';
 
   @override
-  String get adminPaidByVisa => 'Paid by Visa';
+  String get adminPaidByVisa => 'Visa online';
 
   @override
   String get cameraOpenFailed =>
@@ -876,7 +876,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get paymentMethodCashLabel => 'Cash on delivery';
 
   @override
-  String get paymentMethodCardLabel => 'Bank card (Visa/Mastercard)';
+  String get paymentMethodCardLabel => 'Visa / bank card online';
 
   @override
   String get paymentMethodInstaPayLabel => 'InstaPay';
@@ -1070,7 +1070,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Card scanned, review the details and enter the CVV';
 
   @override
-  String get paymentCardTitle => 'Card payment';
+  String get paymentCardTitle => 'Visa / bank card payment';
 
   @override
   String get paymentSecureNotice => 'Secure, encrypted payment';
@@ -2819,7 +2819,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get paymentChooseMethod => 'Choose a payment method';
 
   @override
-  String get paymentMethodCard => 'Bank card (Visa / Mastercard / Meeza)';
+  String get paymentMethodCard => 'Visa / bank card online';
 
   @override
   String get paymentMethodWallet => 'Mobile wallet (Vodafone Cash and others)';

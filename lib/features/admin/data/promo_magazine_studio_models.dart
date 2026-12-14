@@ -1,0 +1,389 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui' show Color;
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Flyer grid / density presets (global or per-page).
+enum PromoFlyerLayout {
+  large6('6 أصناف كبيرة (2×3)', 6, 3, 2),
+  standard9('9 أصناف قياسي (3×3)', 9, 3, 3),
+  dense12('12 صنف مكثف (3×4)', 12, 3, 4),
+  heroPlus6('تخطيط مجلة احترافي: 1 بطل كبير + 6 أصناف', 7, 3, 3),
+  dualPlus6('تخطيط مجلة احترافي: 2 أصناف كبار + 6 أصناف', 8, 3, 3);
+
+  const PromoFlyerLayout(this.label, this.capacity, this.cols, this.rowsHint);
+
+  final String label;
+  final int capacity;
+  final int cols;
+  final int rowsHint;
+
+  bool get isProHero => this == heroPlus6;
+  bool get isProDual => this == dualPlus6;
+}
+
+/// Supermarket price-tag styles for product cards.
+enum PromoPriceBadgeStyle {
+  modernRed('الشارة الحمراء العصرية'),
+  burstStar('انفجار العروض'),
+  goldExecutive('البطاقة الفاخرة');
+
+  const PromoPriceBadgeStyle(this.label);
+  final String label;
+}
+
+/// Optional corner sticker on a page.
+enum PromoPageSticker {
+  none('بدون'),
+  freeDelivery('توصيل مجاني'),
+  limitedStock('لفترة محدودة حتى نفاذ الكمية'),
+  weekend('عرض الويك إند');
+
+  const PromoPageSticker(this.label);
+  final String label;
+}
+
+enum PromoGridGap {
+  tight(4, 'متقارب'),
+  normal(8, 'عادي'),
+  spacious(14, 'واسع');
+
+  const PromoGridGap(this.px, this.label);
+  final double px;
+  final String label;
+}
+
+enum PromoPageBackgroundStyle {
+  pureWhite('أبيض نقي'),
+  seasonalTint('تظليل موسمي خفيف'),
+  customImage('صورة خلفية مخصصة');
+
+  const PromoPageBackgroundStyle(this.label);
+  final String label;
+}
+
+/// Magazine-only display overrides for one product (not written to DB).
+class PromoItemOverride {
+  const PromoItemOverride({
+    this.displayName,
+    this.ribbon,
+    this.hideOldPrice = false,
+    this.hideDiscountBadge = false,
+    this.hideWeightPill = false,
+    this.customImageBytes,
+    this.imageZoom = 1.0,
+    this.hero = false,
+  });
+
+  final String? displayName;
+  final String? ribbon;
+  final bool hideOldPrice;
+  final bool hideDiscountBadge;
+  final bool hideWeightPill;
+  final Uint8List? customImageBytes;
+  final double imageZoom;
+  final bool hero;
+
+  PromoItemOverride copyWith({
+    String? displayName,
+    String? ribbon,
+    bool? hideOldPrice,
+    bool? hideDiscountBadge,
+    bool? hideWeightPill,
+    Uint8List? customImageBytes,
+    double? imageZoom,
+    bool? hero,
+    bool clearName = false,
+    bool clearRibbon = false,
+    bool clearImage = false,
+  }) {
+    return PromoItemOverride(
+      displayName: clearName ? null : (displayName ?? this.displayName),
+      ribbon: clearRibbon ? null : (ribbon ?? this.ribbon),
+      hideOldPrice: hideOldPrice ?? this.hideOldPrice,
+      hideDiscountBadge: hideDiscountBadge ?? this.hideDiscountBadge,
+      hideWeightPill: hideWeightPill ?? this.hideWeightPill,
+      customImageBytes:
+          clearImage ? null : (customImageBytes ?? this.customImageBytes),
+      imageZoom: imageZoom ?? this.imageZoom,
+      hero: hero ?? this.hero,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        if (displayName != null) 'displayName': displayName,
+        if (ribbon != null) 'ribbon': ribbon,
+        'hideOldPrice': hideOldPrice,
+        'hideDiscountBadge': hideDiscountBadge,
+        'hideWeightPill': hideWeightPill,
+        if (customImageBytes != null)
+          'customImageB64': base64Encode(customImageBytes!),
+        'imageZoom': imageZoom,
+        'hero': hero,
+      };
+
+  factory PromoItemOverride.fromJson(Map<String, dynamic> json) {
+    Uint8List? img;
+    final b64 = json['customImageB64']?.toString();
+    if (b64 != null && b64.isNotEmpty) {
+      try {
+        img = base64Decode(b64);
+      } catch (_) {}
+    }
+    return PromoItemOverride(
+      displayName: json['displayName']?.toString(),
+      ribbon: json['ribbon']?.toString(),
+      hideOldPrice: json['hideOldPrice'] == true,
+      hideDiscountBadge: json['hideDiscountBadge'] == true,
+      hideWeightPill: json['hideWeightPill'] == true,
+      customImageBytes: img,
+      imageZoom: (json['imageZoom'] as num?)?.toDouble() ?? 1.0,
+      hero: json['hero'] == true,
+    );
+  }
+}
+
+/// Per-theme visual customization persisted in localStorage.
+class PromoThemeCustomization {
+  const PromoThemeCustomization({
+    this.headerBytes,
+    this.footerBytes,
+    this.primary,
+    this.accent,
+    this.backgroundStyle = PromoPageBackgroundStyle.pureWhite,
+    this.backgroundBytes,
+    this.bannerText,
+  });
+
+  final Uint8List? headerBytes;
+  final Uint8List? footerBytes;
+  final Color? primary;
+  final Color? accent;
+  final PromoPageBackgroundStyle backgroundStyle;
+  final Uint8List? backgroundBytes;
+  final String? bannerText;
+
+  PromoThemeCustomization copyWith({
+    Uint8List? headerBytes,
+    Uint8List? footerBytes,
+    Color? primary,
+    Color? accent,
+    PromoPageBackgroundStyle? backgroundStyle,
+    Uint8List? backgroundBytes,
+    String? bannerText,
+    bool clearHeader = false,
+    bool clearFooter = false,
+    bool clearPrimary = false,
+    bool clearAccent = false,
+    bool clearBackground = false,
+    bool clearBanner = false,
+  }) {
+    return PromoThemeCustomization(
+      headerBytes: clearHeader ? null : (headerBytes ?? this.headerBytes),
+      footerBytes: clearFooter ? null : (footerBytes ?? this.footerBytes),
+      primary: clearPrimary ? null : (primary ?? this.primary),
+      accent: clearAccent ? null : (accent ?? this.accent),
+      backgroundStyle: backgroundStyle ?? this.backgroundStyle,
+      backgroundBytes:
+          clearBackground ? null : (backgroundBytes ?? this.backgroundBytes),
+      bannerText: clearBanner ? null : (bannerText ?? this.bannerText),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        if (headerBytes != null) 'headerB64': base64Encode(headerBytes!),
+        if (footerBytes != null) 'footerB64': base64Encode(footerBytes!),
+        if (primary != null) 'primary': primary!.toARGB32(),
+        if (accent != null) 'accent': accent!.toARGB32(),
+        'backgroundStyle': backgroundStyle.name,
+        if (backgroundBytes != null)
+          'backgroundB64': base64Encode(backgroundBytes!),
+        if (bannerText != null) 'bannerText': bannerText,
+      };
+
+  factory PromoThemeCustomization.fromJson(Map<String, dynamic> json) {
+    Uint8List? decode(String key) {
+      final raw = json[key]?.toString();
+      if (raw == null || raw.isEmpty) return null;
+      try {
+        return base64Decode(raw);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    Color? color(String key) {
+      final v = json[key];
+      if (v is int) return Color(v);
+      if (v is num) return Color(v.toInt());
+      return null;
+    }
+
+    final bgName = json['backgroundStyle']?.toString();
+    final bg = PromoPageBackgroundStyle.values.firstWhere(
+      (e) => e.name == bgName,
+      orElse: () => PromoPageBackgroundStyle.pureWhite,
+    );
+
+    return PromoThemeCustomization(
+      headerBytes: decode('headerB64'),
+      footerBytes: decode('footerB64'),
+      primary: color('primary'),
+      accent: color('accent'),
+      backgroundStyle: bg,
+      backgroundBytes: decode('backgroundB64'),
+      bannerText: json['bannerText']?.toString(),
+    );
+  }
+}
+
+/// Global / default style sliders for the studio.
+class PromoStudioStyleSettings {
+  const PromoStudioStyleSettings({
+    this.imageScale = 1.0,
+    this.nameFontSize = 15.0,
+    this.priceBadgeScale = 1.0,
+    this.gridGap = PromoGridGap.normal,
+    this.priceBadgeStyle = PromoPriceBadgeStyle.modernRed,
+    this.layout = PromoFlyerLayout.standard9,
+  });
+
+  final double imageScale; // 0.75–1.30
+  final double nameFontSize; // 11–20
+  final double priceBadgeScale; // 0.80–1.30
+  final PromoGridGap gridGap;
+  final PromoPriceBadgeStyle priceBadgeStyle;
+  final PromoFlyerLayout layout;
+
+  PromoStudioStyleSettings copyWith({
+    double? imageScale,
+    double? nameFontSize,
+    double? priceBadgeScale,
+    PromoGridGap? gridGap,
+    PromoPriceBadgeStyle? priceBadgeStyle,
+    PromoFlyerLayout? layout,
+  }) {
+    return PromoStudioStyleSettings(
+      imageScale: imageScale ?? this.imageScale,
+      nameFontSize: nameFontSize ?? this.nameFontSize,
+      priceBadgeScale: priceBadgeScale ?? this.priceBadgeScale,
+      gridGap: gridGap ?? this.gridGap,
+      priceBadgeStyle: priceBadgeStyle ?? this.priceBadgeStyle,
+      layout: layout ?? this.layout,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'imageScale': imageScale,
+        'nameFontSize': nameFontSize,
+        'priceBadgeScale': priceBadgeScale,
+        'gridGap': gridGap.name,
+        'priceBadgeStyle': priceBadgeStyle.name,
+        'layout': layout.name,
+      };
+
+  factory PromoStudioStyleSettings.fromJson(Map<String, dynamic> json) {
+    PromoGridGap gap = PromoGridGap.normal;
+    for (final g in PromoGridGap.values) {
+      if (g.name == json['gridGap']) gap = g;
+    }
+    PromoPriceBadgeStyle badge = PromoPriceBadgeStyle.modernRed;
+    for (final b in PromoPriceBadgeStyle.values) {
+      if (b.name == json['priceBadgeStyle']) badge = b;
+    }
+    PromoFlyerLayout layout = PromoFlyerLayout.standard9;
+    for (final l in PromoFlyerLayout.values) {
+      if (l.name == json['layout']) layout = l;
+    }
+    return PromoStudioStyleSettings(
+      imageScale: ((json['imageScale'] as num?)?.toDouble() ?? 1.0)
+          .clamp(0.75, 1.30),
+      nameFontSize: ((json['nameFontSize'] as num?)?.toDouble() ?? 15.0)
+          .clamp(11.0, 20.0),
+      priceBadgeScale: ((json['priceBadgeScale'] as num?)?.toDouble() ?? 1.0)
+          .clamp(0.80, 1.30),
+      gridGap: gap,
+      priceBadgeStyle: badge,
+      layout: layout,
+    );
+  }
+}
+
+/// localStorage persistence for theme customizations + studio style presets.
+abstract final class PromoMagazineStudioStore {
+  static const _themePrefix = 'promo_magazine.theme_custom.';
+  static const _styleKey = 'promo_magazine.studio_style_v1';
+  static const _activeThemeKey = 'promo_magazine.active_theme';
+
+  static String themeKey(String themeId) => '$_themePrefix$themeId';
+
+  static Future<PromoThemeCustomization> loadTheme(String themeId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(themeKey(themeId));
+    if (raw == null || raw.isEmpty) return const PromoThemeCustomization();
+    try {
+      final map = jsonDecode(raw);
+      if (map is Map<String, dynamic>) {
+        return PromoThemeCustomization.fromJson(map);
+      }
+      if (map is Map) {
+        return PromoThemeCustomization.fromJson(
+          Map<String, dynamic>.from(map),
+        );
+      }
+    } catch (_) {}
+    return const PromoThemeCustomization();
+  }
+
+  static Future<void> saveTheme(
+    String themeId,
+    PromoThemeCustomization custom,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(themeKey(themeId), jsonEncode(custom.toJson()));
+  }
+
+  static Future<void> resetTheme(String themeId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(themeKey(themeId));
+  }
+
+  static Future<PromoStudioStyleSettings> loadStyle() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_styleKey);
+    if (raw == null || raw.isEmpty) return const PromoStudioStyleSettings();
+    try {
+      final map = jsonDecode(raw);
+      if (map is Map) {
+        return PromoStudioStyleSettings.fromJson(
+          Map<String, dynamic>.from(map),
+        );
+      }
+    } catch (_) {}
+    return const PromoStudioStyleSettings();
+  }
+
+  static Future<void> saveStyle(PromoStudioStyleSettings style) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_styleKey, jsonEncode(style.toJson()));
+  }
+
+  static Future<String?> loadActiveThemeId() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_activeThemeKey);
+  }
+
+  static Future<void> saveActiveThemeId(String themeId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_activeThemeKey, themeId);
+  }
+}
+
+/// Ribbon presets for magazine-only item stickers.
+const promoItemRibbonPresets = <String>[
+  'عرض حصري',
+  'كمية محدودة',
+  'الأكثر مبيعاً',
+  'عرض اليوم',
+];

@@ -15,7 +15,7 @@ class OrderPaymentChoice {
 const editableOrderPayments = <OrderPaymentChoice>[
   OrderPaymentChoice('cash', 'كاش عند الاستلام'),
   OrderPaymentChoice('visa_on_delivery', 'فيزا عند الاستلام'),
-  OrderPaymentChoice('card', 'بطاقة بنكية (فيزا/ماستركارد)'),
+  OrderPaymentChoice('card', 'بطاقة بنكية أونلاين'),
   OrderPaymentChoice('instapay', 'إنستا باي (InstaPay)'),
 ];
 
@@ -36,7 +36,7 @@ String orderPaymentChoiceLabel(String? raw) {
   }
   return switch (key) {
     null => 'غير محدد',
-    'visa' => 'مدفوع بالفيزا',
+    'visa' => 'فيزا أونلاين',
     'paid_in_store' => 'مدفوع في المحل',
     'wallet' => 'المحفظة',
     final other => other,

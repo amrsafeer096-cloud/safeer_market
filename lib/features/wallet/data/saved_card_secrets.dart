@@ -52,7 +52,7 @@ class SavedCardSecrets {
     }
   }
 
-  /// Stores the full card number (digits only) for Paymob autofill.
+  /// Stores the full card number (digits only) for local wallet reuse.
   Future<void> writePan({
     required String userId,
     required String cardId,

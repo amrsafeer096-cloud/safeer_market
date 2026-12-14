@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>نتيجة الدفع</title>
+  <style>
+    body {
+      font-family: Tahoma, Arial, sans-serif;
+      text-align: center;
+      padding: 48px 16px;
+      color: #1a1a1a;
+      background: #f7f7f7;
+    }
+  </style>
+</head>
+<body>
+  <p>جاري العودة إلى التطبيق…</p>
+  <script>
+    (function () {
+      var q = window.location.search || '';
+      // Prefer the native app deep link when available.
+      try {
+        window.location.href = 'io.supabase.safeermarket://payment-result' + q;
+      } catch (_) {}
+    })();
+  </script>
+</body>
+</html>

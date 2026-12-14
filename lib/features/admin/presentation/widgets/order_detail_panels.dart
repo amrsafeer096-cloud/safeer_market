@@ -197,13 +197,13 @@ Future<void> navigateToOrder(
   );
 }
 
-/// «كاش عند الاستلام» / «فيزا عند الاستلام» / «ائتمان» / «إنستا باي».
+/// «كاش عند الاستلام» / «فيزا عند الاستلام» / «فيزا أونلاين» / «إنستا باي».
 
 String orderPaymentLabel(String? method) => switch (method) {
       'paid_in_store' => 'مدفوع في المحل',
       'cash' || 'cash_on_delivery' => 'كاش عند الاستلام',
       'visa_on_delivery' => 'فيزا عند الاستلام',
-      'card' || 'visa' => 'ائتمان',
+      'card' || 'visa' => 'فيزا أونلاين',
       'instapay' => 'إنستا باي',
       _ => paymentMethodLabel(method),
     };

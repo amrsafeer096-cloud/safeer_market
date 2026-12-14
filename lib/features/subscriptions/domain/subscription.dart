@@ -69,15 +69,6 @@ enum PaidTier {
   final SubscriptionPlan plan;
 }
 
-enum PaymobMethod {
-  card('card'),
-  wallet('wallet');
-
-  const PaymobMethod(this.value);
-
-  final String value;
-}
-
 /// `payment_transactions.status`.
 enum PaymentStatus {
   pending,
@@ -91,58 +82,32 @@ enum PaymentStatus {
       };
 }
 
-/// Card details for Paymob's direct CARD / Moto pay call.
-class PaymobCardSource {
-  const PaymobCardSource({
-    required this.number,
-    required this.holderName,
-    required this.expiryMonth,
-    required this.expiryYear,
-    required this.cvv,
-  });
-
-  /// Digits only (no spaces).
-  final String number;
-  final String holderName;
-
-  /// Two-digit month, e.g. `09`.
-  final String expiryMonth;
-
-  /// Two-digit year, e.g. `29`.
-  final String expiryYear;
-  final String cvv;
-}
-
-/// A started payment and the Paymob page the customer pays on.
-class PaymobCheckout {
-  const PaymobCheckout({
+/// A started Hosted Checkout session for online card payment.
+class OnlineCardCheckout {
+  const OnlineCardCheckout({
     required this.transactionId,
-    this.paymentUrl,
+    required this.sessionId,
+    required this.checkoutJsUrl,
+    required this.gatewayUrl,
     this.tier,
     this.orderId,
-    this.authToken,
-    this.paymobOrderId,
-    this.alreadyPaid = false,
   });
 
-  /// Merchant order id we sent to Paymob (grocery order id or sub_* id).
+  /// `payment_transactions.id` (also used as the MPGS order id).
   final String transactionId;
 
-  /// 3DS / iframe URL. Null when [alreadyPaid] is true.
-  final Uri? paymentUrl;
+  /// MPGS Hosted Checkout `session.id`.
+  final String sessionId;
+
+  /// Absolute URL of `checkout.min.js` on the gateway host.
+  final String checkoutJsUrl;
+
+  /// Gateway origin, e.g. `https://banquemisr.gateway.mastercard.com`.
+  final String gatewayUrl;
 
   /// Set for subscription checkouts; null for grocery order payments.
   final PaidTier? tier;
 
   /// Set for grocery order payments; null for subscriptions.
   final String? orderId;
-
-  /// Auth token from Paymob step 1 (optional; used for follow-up inquiry).
-  final String? authToken;
-
-  /// Paymob's ecommerce order id from step 2.
-  final String? paymobOrderId;
-
-  /// Direct CARD pay already settled — skip the WebView.
-  final bool alreadyPaid;
 }
