@@ -1,0 +1,956 @@
+part of 'promotional_magazine_generator.dart';
+
+/// Full-page supplier / brand co-op layout. Standard magazine pages keep
+/// [_FlyerPage]; this widget is only built when the page layout is a brand ad.
+class _BrandAdPage extends StatelessWidget {
+  const _BrandAdPage({
+    required this.config,
+    required this.productsById,
+    required this.itemOverrides,
+    required this.mergedByPrimary,
+    required this.selectedZoneId,
+    required this.selectedProductId,
+    required this.showSelection,
+    required this.interactive,
+    required this.swapMode,
+    required this.style,
+    required this.effectivePrimary,
+    required this.effectiveAccent,
+    required this.onZoneTap,
+    required this.onProductTap,
+    required this.onPlacementMoved,
+    required this.onPlacementScaled,
+    required this.onOverlayMoved,
+  });
+
+  final PromoBrandPageConfig config;
+  final Map<String, Product> productsById;
+  final Map<String, PromoItemOverride> itemOverrides;
+  final Map<String, List<Product>> mergedByPrimary;
+  final PromoBrandZoneId? selectedZoneId;
+  final String? selectedProductId;
+  final bool showSelection;
+  final bool interactive;
+  final bool swapMode;
+  final PromoStudioStyleSettings style;
+  final Color effectivePrimary;
+  final Color effectiveAccent;
+  final ValueChanged<PromoBrandZoneId> onZoneTap;
+  final void Function(PromoBrandZoneId zoneId, Product product) onProductTap;
+  final void Function(
+    PromoBrandZoneId zoneId,
+    String productId,
+    double x,
+    double y,
+  ) onPlacementMoved;
+  final void Function(
+    PromoBrandZoneId zoneId,
+    String productId,
+    double scale,
+  ) onPlacementScaled;
+  final void Function(
+    PromoBrandZoneId zoneId,
+    String overlayId,
+    double x,
+    double y,
+  ) onOverlayMoved;
+
+  @override
+  Widget build(BuildContext context) {
+    final zones = zonesForLayout(config.layout);
+    final pageW = _PromoMagazineDialogState._pageW;
+    final pageH = _PromoMagazineDialogState._pageH;
+    return AbsorbPointer(
+      absorbing: !interactive,
+      child: Directionality(
+        textDirection: TextDirection.rtl,
+        child: SizedBox(
+          width: pageW,
+          height: pageH,
+          child: ColoredBox(
+            color: Colors.white,
+            child: Stack(
+              children: [
+                for (final zoneId in zones)
+                  _positionedZone(zoneId, pageW, pageH),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _positionedZone(PromoBrandZoneId zoneId, double pageW, double pageH) {
+    final rect = zoneRect(config.layout, zoneId);
+    return Positioned(
+      left: rect.left * pageW,
+      top: rect.top * pageH,
+      width: rect.width * pageW,
+      height: rect.height * pageH,
+      child: _BrandZoneCanvas(
+        zone: config.zone(zoneId),
+        productsById: productsById,
+        itemOverrides: itemOverrides,
+        mergedByPrimary: mergedByPrimary,
+        selected: showSelection && selectedZoneId == zoneId,
+        selectedProductId: selectedProductId,
+        showSelection: showSelection,
+        interactive: interactive,
+        swapMode: swapMode,
+        style: style,
+        effectivePrimary: effectivePrimary,
+        effectiveAccent: effectiveAccent,
+        onZoneTap: () => onZoneTap(zoneId),
+        onProductTap: (product) => onProductTap(zoneId, product),
+        onPlacementMoved: (productId, x, y) =>
+            onPlacementMoved(zoneId, productId, x, y),
+        onPlacementScaled: (productId, scale) =>
+            onPlacementScaled(zoneId, productId, scale),
+        onOverlayMoved: (overlayId, x, y) =>
+            onOverlayMoved(zoneId, overlayId, x, y),
+      ),
+    );
+  }
+}
+
+class _BrandZoneCanvas extends StatelessWidget {
+  const _BrandZoneCanvas({
+    required this.zone,
+    required this.productsById,
+    required this.itemOverrides,
+    required this.mergedByPrimary,
+    required this.selected,
+    required this.selectedProductId,
+    required this.showSelection,
+    required this.interactive,
+    required this.swapMode,
+    required this.style,
+    required this.effectivePrimary,
+    required this.effectiveAccent,
+    required this.onZoneTap,
+    required this.onProductTap,
+    required this.onPlacementMoved,
+    required this.onPlacementScaled,
+    required this.onOverlayMoved,
+  });
+
+  final PromoBrandZoneConfig zone;
+  final Map<String, Product> productsById;
+  final Map<String, PromoItemOverride> itemOverrides;
+  final Map<String, List<Product>> mergedByPrimary;
+  final bool selected;
+  final String? selectedProductId;
+  final bool showSelection;
+  final bool interactive;
+  final bool swapMode;
+  final PromoStudioStyleSettings style;
+  final Color effectivePrimary;
+  final Color effectiveAccent;
+  final VoidCallback onZoneTap;
+  final ValueChanged<Product> onProductTap;
+  final void Function(String productId, double x, double y) onPlacementMoved;
+  final void Function(String productId, double scale) onPlacementScaled;
+  final void Function(String overlayId, double x, double y) onOverlayMoved;
+
+  List<_ZoneProduct> get _items {
+    final items = <_ZoneProduct>[];
+    final cols = zone.columns.clamp(1, 5);
+    final rows = (zone.productIds.length / cols).ceil().clamp(1, 99);
+    for (var i = 0; i < zone.productIds.length; i++) {
+      final id = zone.productIds[i];
+      final product = productsById[id];
+      if (product == null) continue;
+      PromoZoneItemPlacement? placement;
+      for (final candidate in zone.placements) {
+        if (candidate.productId == id) {
+          placement = candidate;
+          break;
+        }
+      }
+      items.add(_ZoneProduct(
+        product: product,
+        placement: placement ??
+            PromoZoneItemPlacement(
+              productId: id,
+              x: ((i % cols) + 0.5) / cols,
+              y: ((i ~/ cols) + 0.5) / rows,
+              cutout: zone.productMode == PromoZoneProductMode.cutout,
+            ),
+        index: i,
+      ));
+    }
+    return items;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final zoneW = constraints.maxWidth;
+        final zoneH = constraints.maxHeight;
+        final items = _items;
+        final free = zone.placementMode == PromoZonePlacementMode.freeDrag;
+        final brand = zone.brandName.trim();
+        return ClipRect(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _background(zoneW, zoneH),
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: onZoneTap,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+              if (free)
+                Positioned.fill(
+                  child: Stack(
+                    children: [
+                      for (final item in items) _freeItem(item, zoneW, zoneH),
+                    ],
+                  ),
+                )
+              else
+                Padding(
+                  padding: EdgeInsets.fromLTRB(8, brand.isEmpty ? 8 : 30, 8, 8),
+                  child: _autoGrid(items, zoneW),
+                ),
+              for (final overlay in zone.overlays)
+                _overlay(overlay, zoneW, zoneH),
+              if (brand.isNotEmpty)
+                Positioned(
+                  top: 6,
+                  left: 8,
+                  right: 8,
+                  child: IgnorePointer(
+                    child: Text(
+                      brand,
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 16,
+                        shadows: [
+                          Shadow(color: Colors.black54, blurRadius: 6),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              if (showSelection &&
+                  items.isEmpty &&
+                  zone.backgroundBytes == null)
+                IgnorePointer(
+                  child: Center(
+                    child: Text(
+                      brand.isEmpty ? zone.zoneId.labelAr : brand,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: effectivePrimary.withValues(alpha: 0.55),
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ),
+              if (selected)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        border: Border.all(color: effectiveAccent, width: 2),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _background(double zoneW, double zoneH) {
+    final bytes = zone.backgroundBytes;
+    if (bytes == null || bytes.isEmpty) {
+      return ColoredBox(
+        color: showSelection
+            ? effectivePrimary.withValues(alpha: 0.05)
+            : Colors.white,
+      );
+    }
+    final fit =
+        zone.bgFit == PromoZoneBgFit.cover ? BoxFit.cover : BoxFit.contain;
+    return ColoredBox(
+      color: Colors.white,
+      child: ClipRect(
+        child: Transform.translate(
+          offset: Offset(zone.bgOffsetX * zoneW, zone.bgOffsetY * zoneH),
+          child: Transform.scale(
+            scale: zone.bgScale.clamp(0.8, 1.6),
+            child: Image.memory(
+              bytes,
+              fit: fit,
+              width: zoneW,
+              height: zoneH,
+              gaplessPlayback: true,
+              filterQuality: FilterQuality.medium,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _autoGrid(List<_ZoneProduct> items, double zoneW) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    final cols = zone.columns.clamp(1, 5);
+    final gap = 6.0;
+    final inner = (zoneW - 16).clamp(0.0, zoneW);
+    final cellW = (inner - gap * (cols - 1)) / cols;
+    final visual = zone.itemScale.clamp(0.5, 1.8);
+    final cutout = zone.productMode == PromoZoneProductMode.cutout;
+    final cellH = cellW * (cutout ? 1.32 : 1.5) * visual;
+    return Wrap(
+      spacing: gap,
+      runSpacing: gap,
+      children: [
+        for (final item in items)
+          SizedBox(
+            key: ValueKey('grid-${zone.zoneId.name}-${item.product.id}'),
+            width: cellW,
+            height: cellH,
+            child: _itemView(item, zoneW, cellH, free: false),
+          ),
+      ],
+    );
+  }
+
+  Widget _freeItem(_ZoneProduct item, double zoneW, double zoneH) {
+    final visual = (item.placement.scale * zone.itemScale).clamp(0.5, 1.8);
+    final cols = zone.columns.clamp(1, 5);
+    final base = zoneW / cols * visual;
+    final cutout = zone.productMode == PromoZoneProductMode.cutout;
+    final beside =
+        cutout && item.placement.badgeSide != PromoFloatingBadgeSide.belowImage;
+    final width = beside ? base * 1.45 : base;
+    final height = cutout
+        ? (item.placement.badgeSide == PromoFloatingBadgeSide.belowImage
+            ? base * 1.38
+            : base * 1.08)
+        : base * 1.5;
+    return Positioned(
+      key: ValueKey('free-${zone.zoneId.name}-${item.product.id}'),
+      left: item.placement.x * zoneW - width / 2,
+      top: item.placement.y * zoneH - height / 2,
+      width: width,
+      height: height,
+      child: _itemView(item, zoneW, zoneH, free: true),
+    );
+  }
+
+  Widget _itemView(
+    _ZoneProduct item,
+    double zoneW,
+    double zoneH, {
+    required bool free,
+  }) {
+    final product = item.product;
+    final placement = item.placement;
+    final merged = mergedByPrimary[product.id] ?? const <Product>[];
+    final selected = showSelection &&
+        (selectedProductId == product.id ||
+            merged.any((entry) => entry.id == selectedProductId));
+    final child = zone.productMode == PromoZoneProductMode.boxedCard
+        ? _FlyerProductCard(
+            product: product,
+            compact: zone.columns >= 3,
+            imageScale: style.imageScale,
+            nameFontSize: style.nameFontSize,
+            priceBadgeScale: style.priceBadgeScale,
+            priceBadgeStyle: style.priceBadgeStyle,
+            selected: selected,
+            swapMode: swapMode && selected,
+            pillColor: effectivePrimary,
+            ribbonColor: effectiveAccent,
+            itemOverride: itemOverrides[product.id],
+            mergedProducts: merged,
+            variantOverrides: itemOverrides,
+            onTap: free && interactive ? null : () => onProductTap(product),
+          )
+        : _BrandCutoutBody(
+            product: product,
+            placement: placement,
+            itemOverride: itemOverrides[product.id],
+            merged: merged,
+            onTap: free && interactive ? null : () => onProductTap(product),
+          );
+    if (!(free && interactive)) return child;
+    return GestureDetector(
+      onTap: () => onProductTap(product),
+      onPanUpdate: (details) {
+        final nx = (placement.x + details.delta.dx / zoneW).clamp(0.0, 1.0);
+        final ny = (placement.y + details.delta.dy / zoneH).clamp(0.0, 1.0);
+        onPlacementMoved(product.id, nx, ny);
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          child,
+          PositionedDirectional(
+            end: 0,
+            bottom: 0,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanUpdate: (details) {
+                final next = (placement.scale +
+                        (details.delta.dx + details.delta.dy) / 160)
+                    .clamp(0.5, 1.8);
+                onPlacementScaled(product.id, next);
+              },
+              child: const _BrandScaleHandle(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _overlay(PromoFloatingOverlay overlay, double zoneW, double zoneH) {
+    final chip = _BrandOverlayChip(
+      overlay: overlay,
+      showPlaceholder: showSelection,
+    );
+    final child = interactive
+        ? GestureDetector(
+            onPanUpdate: (details) {
+              final nx = (overlay.x + details.delta.dx / zoneW).clamp(0.0, 1.0);
+              final ny = (overlay.y + details.delta.dy / zoneH).clamp(0.0, 1.0);
+              onOverlayMoved(overlay.id, nx, ny);
+            },
+            child: chip,
+          )
+        : chip;
+    return Positioned(
+      key: ValueKey('overlay-${zone.zoneId.name}-${overlay.id}'),
+      left: overlay.x * zoneW,
+      top: overlay.y * zoneH,
+      child: FractionalTranslation(
+        translation: const Offset(-0.5, -0.5),
+        child: Transform.scale(
+          scale: overlay.scale.clamp(0.5, 1.8),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _ZoneProduct {
+  const _ZoneProduct({
+    required this.product,
+    required this.placement,
+    required this.index,
+  });
+
+  final Product product;
+  final PromoZoneItemPlacement placement;
+  final int index;
+}
+
+class _BrandCutoutBody extends StatelessWidget {
+  const _BrandCutoutBody({
+    required this.product,
+    required this.placement,
+    required this.itemOverride,
+    required this.merged,
+    this.onTap,
+  });
+
+  final Product product;
+  final PromoZoneItemPlacement placement;
+  final PromoItemOverride? itemOverride;
+  final List<Product> merged;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final image = DecoratedBox(
+      decoration: BoxDecoration(
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.18),
+            blurRadius: 12,
+            offset: const Offset(0, 5),
+          ),
+        ],
+      ),
+      child: _brandProductArt(
+        product: product,
+        placement: placement,
+        itemOverride: itemOverride,
+      ),
+    );
+    final badge = Directionality(
+      textDirection: TextDirection.rtl,
+      child: _BrandFloatBadge(
+        product: product,
+        placement: placement,
+        itemOverride: itemOverride,
+        merged: merged,
+      ),
+    );
+    final Widget laidOut = switch (placement.badgeSide) {
+      PromoFloatingBadgeSide.belowImage => Column(
+          children: [
+            Expanded(child: image),
+            const SizedBox(height: 4),
+            badge,
+          ],
+        ),
+      PromoFloatingBadgeSide.endOfImage => Row(
+          textDirection: TextDirection.ltr,
+          children: [
+            Expanded(child: image),
+            const SizedBox(width: 4),
+            Flexible(child: badge),
+          ],
+        ),
+      PromoFloatingBadgeSide.startOfImage => Row(
+          textDirection: TextDirection.ltr,
+          children: [
+            Flexible(child: badge),
+            const SizedBox(width: 4),
+            Expanded(child: image),
+          ],
+        ),
+    };
+    if (onTap == null) return laidOut;
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: laidOut,
+    );
+  }
+}
+
+Widget _brandProductArt({
+  required Product product,
+  required PromoZoneItemPlacement placement,
+  required PromoItemOverride? itemOverride,
+}) {
+  final cutout = placement.cutoutBytes;
+  if (cutout != null && cutout.isNotEmpty) {
+    return Image.memory(
+      cutout,
+      fit: BoxFit.contain,
+      gaplessPlayback: true,
+      filterQuality: FilterQuality.medium,
+    );
+  }
+  final custom = itemOverride?.customImageBytes;
+  if (custom != null && custom.isNotEmpty) {
+    return Image.memory(
+      custom,
+      fit: BoxFit.contain,
+      gaplessPlayback: true,
+      filterQuality: FilterQuality.medium,
+    );
+  }
+  return ProductImage(
+    imageUrl: product.hasValidImageUrl ? product.imageUrl : null,
+    fit: BoxFit.contain,
+    placeholderBackground: false,
+  );
+}
+
+class _BrandFloatBadge extends StatelessWidget {
+  const _BrandFloatBadge({
+    required this.product,
+    required this.placement,
+    required this.itemOverride,
+    required this.merged,
+  });
+
+  final Product product;
+  final PromoZoneItemPlacement placement;
+  final PromoItemOverride? itemOverride;
+  final List<Product> merged;
+
+  @override
+  Widget build(BuildContext context) {
+    final customName = itemOverride?.displayName?.trim();
+    final title = (customName != null && customName.isNotEmpty)
+        ? customName
+        : merged.length > 1
+            ? mergedMagazineTitle([for (final item in merged) item.name])
+            : product.name;
+    final offer = _magazineOfferPrice(product);
+    final listPrice = itemOverride?.hideOldPrice == true
+        ? null
+        : (product.discountPrice != null &&
+                product.discountPrice! > 0 &&
+                product.discountPrice! < product.price
+            ? product.price
+            : product.oldPrice);
+    final weight = itemOverride?.hideWeightPill == true
+        ? null
+        : _brandWeightLabel(product);
+    final bg = placement.badgeColor ?? _offerPriceRed;
+    final fg = placement.textColor ?? Colors.white;
+    final shape = switch (placement.badgeShape) {
+      PromoFloatingBadgeShape.pill => BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(999),
+          boxShadow: _badgeShadow,
+        ),
+      PromoFloatingBadgeShape.sharpRect => BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.zero,
+          boxShadow: _badgeShadow,
+        ),
+      PromoFloatingBadgeShape.stamp => BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(color: Colors.white, width: 2),
+          boxShadow: _badgeShadow,
+        ),
+    };
+    final chip = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: shape,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: fg,
+              fontWeight: FontWeight.w800,
+              fontSize: 11,
+              height: 1.15,
+            ),
+          ),
+          Text(
+            '${offer.toStringAsFixed(2)} ج.م',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: fg,
+              fontWeight: FontWeight.w900,
+              fontSize: 14,
+              height: 1.1,
+            ),
+          ),
+          if (listPrice != null)
+            Text(
+              listPrice.toStringAsFixed(2),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: fg.withValues(alpha: 0.8),
+                fontSize: 10,
+                decoration: TextDecoration.lineThrough,
+                decorationColor: fg.withValues(alpha: 0.8),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          if (weight != null)
+            Text(
+              weight,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: fg.withValues(alpha: 0.9),
+                fontSize: 9,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+        ],
+      ),
+    );
+    if (placement.badgeShape == PromoFloatingBadgeShape.stamp) {
+      return Transform.rotate(angle: -0.06, child: chip);
+    }
+    return chip;
+  }
+}
+
+const _badgeShadow = [
+  BoxShadow(
+    color: Color(0x33000000),
+    blurRadius: 8,
+    offset: Offset(0, 3),
+  ),
+];
+
+String? _brandWeightLabel(Product product) {
+  if (product.isWeightBased) return '1 KG';
+  if (product.effectivePieces > 1) return '${product.effectivePieces} قطعة';
+  final unit = product.unit.trim();
+  final grams = RegExp(r'(\d+)\s*(g|gm|جم|جرام)', caseSensitive: false)
+      .firstMatch(product.name);
+  if (grams != null) return '${grams.group(1)} جم';
+  final kilos =
+      RegExp(r'(\d+(?:[.,]\d+)?)\s*(kg|كجم|كيلو)', caseSensitive: false)
+          .firstMatch(product.name);
+  if (kilos != null) return '${kilos.group(1)} كجم';
+  if (unit.isNotEmpty && unit != Product.defaultUnit) return unit;
+  return null;
+}
+
+class _BrandOverlayChip extends StatelessWidget {
+  const _BrandOverlayChip({
+    required this.overlay,
+    required this.showPlaceholder,
+  });
+
+  final PromoFloatingOverlay overlay;
+  final bool showPlaceholder;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = overlay.title.trim();
+    final price = overlay.priceText.trim();
+    final old = overlay.oldPriceText.trim();
+    if (title.isEmpty && price.isEmpty && old.isEmpty) {
+      if (!showPlaceholder) return const SizedBox.shrink();
+      return const Text(
+        'نص حر',
+        style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF64748B)),
+      );
+    }
+    final bg = overlay.badgeColor ?? _offerPriceRed;
+    final fg = overlay.textColor ?? Colors.white;
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 220),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: _badgeShadow,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (title.isNotEmpty)
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: fg,
+                fontWeight: FontWeight.w800,
+                fontSize: 12,
+              ),
+            ),
+          if (price.isNotEmpty)
+            Text(
+              price,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: fg,
+                fontWeight: FontWeight.w900,
+                fontSize: 16,
+              ),
+            ),
+          if (old.isNotEmpty)
+            Text(
+              old,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: fg.withValues(alpha: 0.78),
+                fontSize: 11,
+                decoration: TextDecoration.lineThrough,
+                decorationColor: fg.withValues(alpha: 0.78),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BrandScaleHandle extends StatelessWidget {
+  const _BrandScaleHandle();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 22,
+      height: 22,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        shape: BoxShape.circle,
+        border: Border.all(color: const Color(0xFF2563EB), width: 1.4),
+        boxShadow: const [
+          BoxShadow(color: Color(0x33000000), blurRadius: 4),
+        ],
+      ),
+      child: const Icon(Icons.open_in_full, size: 12, color: Color(0xFF2563EB)),
+    );
+  }
+}
+
+class _BrandLayoutThumb extends StatelessWidget {
+  const _BrandLayoutThumb({required this.layout, required this.selected});
+
+  final PromoBrandPageLayout layout;
+  final bool selected;
+
+  static const _a = Color(0xFF0B3D6E);
+  static const _b = Color(0xFFD32F2F);
+  static const _c = Color(0xFF0F766E);
+  static const _d = Color(0xFFD4A017);
+  static const _g = Color(0xFFE2E8F0);
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 36,
+      height: 52,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(
+          color: selected ? AppColors.primary : const Color(0xFFCBD5E1),
+          width: selected ? 2 : 1,
+        ),
+      ),
+      child: switch (layout) {
+        PromoBrandPageLayout.standardSafeer => Column(
+            children: [
+              Container(
+                height: 8,
+                decoration: BoxDecoration(
+                  color: AppColors.primary,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 2),
+              const Expanded(
+                  child: _BrandThumbBlocks(rows: [
+                [_g, _g],
+                [_g, _g],
+              ])),
+            ],
+          ),
+        PromoBrandPageLayout.fullBrand => const _BrandThumbBlocks(rows: [
+            [_a],
+          ]),
+        PromoBrandPageLayout.halfHalf => const _BrandThumbBlocks(rows: [
+            [_a],
+            [_b],
+          ]),
+        PromoBrandPageLayout.quad2x2 => const _BrandThumbBlocks(rows: [
+            [_b, _a],
+            [_d, _c],
+          ]),
+        PromoBrandPageLayout.hybridHalfQuarters => const _BrandThumbBlocks(
+            rows: [
+              [_a],
+              [_b, _c],
+            ],
+          ),
+      },
+    );
+  }
+}
+
+class _BrandThumbBlocks extends StatelessWidget {
+  const _BrandThumbBlocks({required this.rows});
+
+  final List<List<Color>> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        for (var r = 0; r < rows.length; r++) ...[
+          if (r > 0) const SizedBox(height: 2),
+          Expanded(
+            child: Row(
+              children: [
+                for (var c = 0; c < rows[r].length; c++) ...[
+                  if (c > 0) const SizedBox(width: 2),
+                  Expanded(child: ColoredBox(color: rows[r][c])),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ZoneTextField extends StatefulWidget {
+  const _ZoneTextField({
+    super.key,
+    required this.value,
+    required this.label,
+    required this.onChanged,
+  });
+
+  final String value;
+  final String label;
+  final ValueChanged<String> onChanged;
+
+  @override
+  State<_ZoneTextField> createState() => _ZoneTextFieldState();
+}
+
+class _ZoneTextFieldState extends State<_ZoneTextField> {
+  late final TextEditingController _controller;
+  late final FocusNode _focus;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.value);
+    _focus = FocusNode();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ZoneTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_focus.hasFocus && widget.value != _controller.text) {
+      _controller.text = widget.value;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: _controller,
+      focusNode: _focus,
+      decoration: InputDecoration(
+        labelText: widget.label,
+        border: const OutlineInputBorder(),
+        isDense: true,
+      ),
+      onChanged: widget.onChanged,
+    );
+  }
+}
