@@ -67,7 +67,7 @@ List<PromoBrandZoneId> zonesForLayout(PromoBrandPageLayout layout) =>
         ],
     };
 
-/// Normalized rect inside the 9:16 page (0–1).
+/// Normalized rect inside the A4 page (0–1).
 ({double left, double top, double width, double height}) zoneRect(
   PromoBrandPageLayout layout,
   PromoBrandZoneId zone,
@@ -122,8 +122,9 @@ enum PromoZonePlacementMode {
 }
 
 enum PromoZoneBgFit {
+  fill('تعبئة كاملة بدون فراغات'),
   cover('تغطية'),
-  contain('احتواء');
+  contain('احتواء مع الحفاظ على النسبة');
 
   const PromoZoneBgFit(this.label);
   final String label;
@@ -345,7 +346,7 @@ class PromoBrandZoneConfig {
   const PromoBrandZoneConfig({
     required this.zoneId,
     this.backgroundBytes,
-    this.bgFit = PromoZoneBgFit.cover,
+    this.bgFit = PromoZoneBgFit.fill,
     this.bgScale = 1.0,
     this.bgOffsetX = 0.0,
     this.bgOffsetY = 0.0,
@@ -439,7 +440,7 @@ class PromoBrandZoneConfig {
         bg = base64Decode(b64);
       } catch (_) {}
     }
-    PromoZoneBgFit fit = PromoZoneBgFit.cover;
+    PromoZoneBgFit fit = PromoZoneBgFit.fill;
     for (final f in PromoZoneBgFit.values) {
       if (f.name == json['bgFit']) fit = f;
     }

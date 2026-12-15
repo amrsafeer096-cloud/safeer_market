@@ -6,12 +6,14 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:pasteboard/pasteboard.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/theme/app_colors.dart';
@@ -28,6 +30,7 @@ import '../../data/promo_magazine_studio_models.dart';
 import '../../data/promo_white_bg_cutout.dart';
 
 part 'promo_brand_zone_widgets.dart';
+part 'promo_magazine_history.dart';
 
 /// Safeer Market branch line printed on every flyer page.
 const _branchAddress =
@@ -39,7 +42,7 @@ const _cardBorder = Color(0xFFE5E7EB);
 const _titleNavy = Color(0xFF0F172A);
 
 /// Preview scale for the center stage. Fit fills the pane; the other modes
-/// keep the logical 720×1280 canvas and let it scroll instead of shrinking.
+/// keep the logical A4 canvas and let it scroll instead of shrinking.
 enum _CanvasZoom {
   fit('ملاءمة'),
   x100('100%'),
@@ -439,10 +442,11 @@ class _PromoMagazineDialog extends StatefulWidget {
 }
 
 class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
-  /// Logical 9:16 canvas → 1080×1920 at pixelRatio 1.5.
-  static const _pageW = 720.0;
-  static const _pageH = 1280.0;
+  /// Logical A4 canvas (210×297 mm @ ~96 dpi) → crisp export at pixelRatio 1.5.
+  static const _pageW = 794.0;
+  static const _pageH = 1123.0;
   static const _capturePixelRatio = 1.5;
+  static const _historyLimit = 60;
 
   var _theme = PromoMagazineTheme.classic;
   var _itemsPerPage = 9;
@@ -485,6 +489,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   var _brandDirty = false;
   Timer? _brandSaveTimer;
   Future<void>? _brandPersist;
+  final _history = <_MagazineHistorySnapshot>[];
+  var _historyIndex = -1;
+  var _historyLocked = false;
+  Timer? _historyDebounce;
+  final _studioFocusNode = FocusNode();
 
   static String _categorySortKey(Product p) {
     final main = MainCategories.byProductCategory(p.category);
@@ -649,15 +658,167 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (widget.initialStart == null && widget.initialEnd == null) {
       unawaited(_loadDefaultPeriod());
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _pushHistory();
+      _studioFocusNode.requestFocus();
+    });
   }
 
   @override
   void dispose() {
     _styleSaveTimer?.cancel();
     _brandSaveTimer?.cancel();
+    _historyDebounce?.cancel();
+    _studioFocusNode.dispose();
     if (_brandDirty) _enqueueBrandSave();
     _coverTitleCtrl.dispose();
     super.dispose();
+  }
+
+  _MagazineHistorySnapshot _captureHistory() {
+    return _MagazineHistorySnapshot(
+      orderedProductIds: [for (final p in _orderedProducts) p.id],
+      excludedIds: Set<String>.from(_excludedIds),
+      mergeGroups: [
+        for (final group in _mergeGroups) List<String>.from(group),
+      ],
+      itemOverrides: Map<String, PromoItemOverride>.from(_itemOverrides),
+      pageOverrides: Map<int, PageCustomOverride>.from(_pageOverrides),
+      brandPages: Map<int, PromoBrandPageConfig>.from(_brandPages),
+      extraPages: List<_FlyerPageModel>.from(_extraPages),
+      theme: _theme,
+      style: _style,
+      themeCustom: _themeCustom,
+      pageIndex: _pageIndex,
+      selectedProductId: _selectedProductId,
+      selectedZoneId: _selectedZoneId,
+      page1Layout: _page1Layout,
+      itemsPerPage: _itemsPerPage,
+      flatOrder: _flatOrder,
+      coverTitle: _coverTitleCtrl.text,
+      start: _start,
+      end: _end,
+      untilStock: _untilStock,
+      preferDesignedCover: _preferDesignedCover,
+      showDatesOnCover: _showDatesOnCover,
+      separateCategoriesByPage: _separateCategoriesByPage,
+      swapMode: _swapMode,
+    );
+  }
+
+  void _applyHistory(_MagazineHistorySnapshot snap) {
+    final byId = <String, Product>{
+      for (final product in widget.products) product.id: product,
+      for (final product in _orderedProducts) product.id: product,
+    };
+    _orderedProducts = [
+      for (final id in snap.orderedProductIds)
+        if (byId[id] != null) byId[id]!,
+    ];
+    // Keep any products not listed (shouldn't happen) at the end.
+    final seen = snap.orderedProductIds.toSet();
+    for (final product in widget.products) {
+      if (!seen.contains(product.id) &&
+          !_orderedProducts.any((p) => p.id == product.id)) {
+        _orderedProducts.add(product);
+      }
+    }
+    _excludedIds
+      ..clear()
+      ..addAll(snap.excludedIds);
+    _mergeGroups
+      ..clear()
+      ..addAll([
+        for (final group in snap.mergeGroups) List<String>.from(group),
+      ]);
+    _itemOverrides
+      ..clear()
+      ..addAll(snap.itemOverrides);
+    _pageOverrides
+      ..clear()
+      ..addAll(snap.pageOverrides);
+    _brandPages
+      ..clear()
+      ..addAll(snap.brandPages);
+    _extraPages
+      ..clear()
+      ..addAll(snap.extraPages);
+    _theme = snap.theme;
+    _style = snap.style;
+    _themeCustom = snap.themeCustom;
+    _pageIndex = snap.pageIndex;
+    _selectedProductId = snap.selectedProductId;
+    _selectedZoneId = snap.selectedZoneId;
+    _page1Layout = snap.page1Layout;
+    _itemsPerPage = snap.itemsPerPage;
+    _flatOrder = snap.flatOrder;
+    _coverTitleCtrl.text = snap.coverTitle;
+    _start = snap.start;
+    _end = snap.end;
+    _untilStock = snap.untilStock;
+    _preferDesignedCover = snap.preferDesignedCover;
+    _showDatesOnCover = snap.showDatesOnCover;
+    _separateCategoriesByPage = snap.separateCategoriesByPage;
+    _swapMode = snap.swapMode;
+    _ensureKeys();
+    _clampPageIndex();
+  }
+
+  void _pushHistory() {
+    if (_historyLocked) return;
+    final snap = _captureHistory();
+    if (_historyIndex >= 0 &&
+        _historyIndex < _history.length &&
+        identical(_history[_historyIndex], snap)) {
+      return;
+    }
+    if (_historyIndex < _history.length - 1) {
+      _history.removeRange(_historyIndex + 1, _history.length);
+    }
+    _history.add(snap);
+    if (_history.length > _historyLimit) {
+      final overflow = _history.length - _historyLimit;
+      _history.removeRange(0, overflow);
+    }
+    _historyIndex = _history.length - 1;
+  }
+
+  void _pushHistoryDebounced([Duration delay = const Duration(milliseconds: 400)]) {
+    if (_historyLocked) return;
+    _historyDebounce?.cancel();
+    _historyDebounce = Timer(delay, () {
+      if (!mounted || _historyLocked) return;
+      _pushHistory();
+    });
+  }
+
+  bool get _canUndo => !_historyLocked && _historyIndex > 0;
+  bool get _canRedo =>
+      !_historyLocked && _historyIndex >= 0 && _historyIndex < _history.length - 1;
+
+  void _undo() {
+    if (!_canUndo) return;
+    _historyDebounce?.cancel();
+    setState(() {
+      _historyLocked = true;
+      _historyIndex--;
+      _applyHistory(_history[_historyIndex]);
+      _historyLocked = false;
+    });
+    _scheduleBrandSave();
+  }
+
+  void _redo() {
+    if (!_canRedo) return;
+    _historyDebounce?.cancel();
+    setState(() {
+      _historyLocked = true;
+      _historyIndex++;
+      _applyHistory(_history[_historyIndex]);
+      _historyLocked = false;
+    });
+    _scheduleBrandSave();
   }
 
   Future<void> _loadBranding() async {
@@ -761,6 +922,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   void _setBrandLayout(int page, PromoBrandPageLayout layout) {
+    _pushHistory();
     final current = _brandConfig(page);
     final zones = <PromoBrandZoneId, PromoBrandZoneConfig>{
       for (final id in zonesForLayout(layout))
@@ -782,8 +944,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   void _updateZone(
     int page,
     PromoBrandZoneId zoneId,
-    PromoBrandZoneConfig Function(PromoBrandZoneConfig current) updater,
-  ) {
+    PromoBrandZoneConfig Function(PromoBrandZoneConfig current) updater, {
+    bool debounceHistory = true,
+  }) {
+    if (debounceHistory) {
+      _pushHistoryDebounced();
+    } else {
+      _pushHistory();
+    }
     final current = _brandConfig(page);
     final zones =
         Map<PromoBrandZoneId, PromoBrandZoneConfig>.from(current.zones);
@@ -916,30 +1084,36 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     int page,
     PromoBrandZoneId zoneId,
     String productId,
-    PromoZoneItemPlacement Function(PromoZoneItemPlacement current) updater,
-  ) {
-    _updateZone(page, zoneId, (zone) {
-      var found = false;
-      final next = <PromoZoneItemPlacement>[];
-      for (final placement in zone.placements) {
-        if (placement.productId == productId) {
-          found = true;
-          next.add(updater(placement));
-        } else {
-          next.add(placement);
+    PromoZoneItemPlacement Function(PromoZoneItemPlacement current) updater, {
+    bool debounceHistory = true,
+  }) {
+    _updateZone(
+      page,
+      zoneId,
+      (zone) {
+        var found = false;
+        final next = <PromoZoneItemPlacement>[];
+        for (final placement in zone.placements) {
+          if (placement.productId == productId) {
+            found = true;
+            next.add(updater(placement));
+          } else {
+            next.add(placement);
+          }
         }
-      }
-      if (!found) {
-        next.add(updater(PromoZoneItemPlacement(
-          productId: productId,
-          cutout: zone.productMode == PromoZoneProductMode.cutout,
-        )));
-      }
-      final ids = zone.productIds.contains(productId)
-          ? zone.productIds
-          : [...zone.productIds, productId];
-      return zone.copyWith(productIds: ids, placements: next);
-    });
+        if (!found) {
+          next.add(updater(PromoZoneItemPlacement(
+            productId: productId,
+            cutout: zone.productMode == PromoZoneProductMode.cutout,
+          )));
+        }
+        final ids = zone.productIds.contains(productId)
+            ? zone.productIds
+            : [...zone.productIds, productId];
+        return zone.copyWith(productIds: ids, placements: next);
+      },
+      debounceHistory: debounceHistory,
+    );
   }
 
   void _moveOverlay(
@@ -949,17 +1123,22 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     double x,
     double y,
   ) {
-    _updateZone(page, zoneId, (zone) {
-      return zone.copyWith(
-        overlays: [
-          for (final overlay in zone.overlays)
-            if (overlay.id == overlayId)
-              overlay.copyWith(x: x, y: y)
-            else
-              overlay,
-        ],
-      );
-    });
+    _updateZone(
+      page,
+      zoneId,
+      (zone) {
+        return zone.copyWith(
+          overlays: [
+            for (final overlay in zone.overlays)
+              if (overlay.id == overlayId)
+                overlay.copyWith(x: x, y: y)
+              else
+                overlay,
+          ],
+        );
+      },
+      debounceHistory: true,
+    );
   }
 
   void _updateOverlay(
@@ -979,10 +1158,31 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   Future<void> _pickZoneBackground(int page, PromoBrandZoneId zoneId) async {
+    // Zone artwork is stored only on PromoBrandZoneConfig.backgroundBytes —
+    // never on page/header branding slots.
     final bytes = await _pickImageBytes();
     if (bytes == null || !mounted) return;
-    final shrunk = _shrinkRaster(bytes, maxSide: 1080);
-    _updateZone(page, zoneId, (zone) => zone.copyWith(backgroundBytes: shrunk));
+    final shrunk = _shrinkRaster(bytes, maxSide: 1400);
+    _updateZone(
+      page,
+      zoneId,
+      (zone) => zone.copyWith(
+        backgroundBytes: shrunk,
+        bgFit: PromoZoneBgFit.fill,
+      ),
+      debounceHistory: false,
+    );
+    if (!mounted) return;
+    setState(() => _selectedZoneId = zoneId);
+  }
+
+  Future<void> _clearZoneBackground(int page, PromoBrandZoneId zoneId) async {
+    _updateZone(
+      page,
+      zoneId,
+      (zone) => zone.copyWith(clearBackground: true),
+      debounceHistory: false,
+    );
   }
 
   Uint8List _shrinkRaster(Uint8List bytes, {int maxSide = 1080}) {
@@ -1098,6 +1298,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   Future<void> _selectTheme(PromoMagazineTheme theme) async {
     final custom = await PromoMagazineStudioStore.loadTheme(theme.name);
     if (!mounted) return;
+    _pushHistory();
     setState(() {
       _theme = theme;
       _themeCustom = custom;
@@ -1106,6 +1307,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   void _setStyle(PromoStudioStyleSettings next) {
+    _pushHistoryDebounced();
     setState(() {
       final layoutChanged = next.layout != _style.layout;
       _style = next;
@@ -1445,19 +1647,45 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   void _mergeProducts(List<String> ids) {
+    _pushHistory();
     setState(() {
       _applyMerge(ids);
       _clampPageIndex();
     });
     _ensureKeys();
+    unawaited(_autoCutoutMergedIds(ids));
   }
 
   void _unmerge(String id) {
+    _pushHistory();
     setState(() {
       _mergeGroups.removeWhere((group) => group.contains(id));
       _clampPageIndex();
     });
     _ensureKeys();
+  }
+
+  Future<void> _autoCutoutMergedIds(List<String> ids) async {
+    for (final id in ids) {
+      final product = _productById(id);
+      if (product == null) continue;
+      final existing = _itemOverrides[id]?.cutoutBytes;
+      if (existing != null && existing.isNotEmpty) continue;
+      try {
+        final raw = await _loadProductImageBytes(product);
+        if (raw == null || raw.isEmpty || !mounted) continue;
+        final prepared = _shrinkRaster(raw, maxSide: 900);
+        final cutout = await removeWhiteBackgroundAsync(prepared);
+        if (cutout == null || !mounted) continue;
+        setState(() {
+          final prev = _itemOverrides[id] ?? const PromoItemOverride();
+          _itemOverrides[id] = prev.copyWith(cutoutBytes: cutout);
+        });
+      } catch (e, st) {
+        debugPrint('merged cutout failed for $id: $e\n$st');
+      }
+    }
+    if (mounted) _pushHistoryDebounced();
   }
 
   bool _samePriceAndPrefix(Product a, Product b) {
@@ -1695,13 +1923,17 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       ),
     );
     if (saved != true || !mounted) return;
+    _pushHistory();
+    final allIds = <String>[];
     setState(() {
       for (final ids in groups) {
         _applyMerge(ids);
+        allIds.addAll(ids);
       }
       _clampPageIndex();
     });
     _ensureKeys();
+    unawaited(_autoCutoutMergedIds(allIds));
   }
 
   Future<void> _promptMoveToPage() async {
@@ -1792,6 +2024,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   Future<void> _pickPageHeader() async {
+    // Standard Safeer pages only — never used for brand-ad zone artwork.
+    if (_brandConfig(_pageIndex).layout.isBrandAd) return;
     final file = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
@@ -1801,6 +2035,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (bytes.isEmpty) return;
     final aspect = _clampHeaderAspect((await _readImageAspect(bytes)).$2);
     final page = _pageIndex;
+    _pushHistory();
     setState(() {
       final current = _pageOverrides[page] ?? const PageCustomOverride();
       _pageOverrides[page] = current.copyWith(
@@ -1811,6 +2046,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   Future<void> _pickPageFooter() async {
+    if (_brandConfig(_pageIndex).layout.isBrandAd) return;
     final file = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
@@ -1820,6 +2056,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (bytes.isEmpty) return;
     final aspect = _clampHeaderAspect((await _readImageAspect(bytes)).$2);
     final page = _pageIndex;
+    _pushHistory();
     setState(() {
       final current = _pageOverrides[page] ?? const PageCustomOverride();
       _pageOverrides[page] = current.copyWith(
@@ -1999,7 +2236,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       await _setProgress('جاري تجميع ملف PDF...');
       await Future<void>.delayed(const Duration(milliseconds: 80));
       final doc = pw.Document();
-      const pageFormat = PdfPageFormat(1080, 1920);
+      final pageFormat = PdfPageFormat.a4;
       for (final bytes in pages) {
         final image = pw.MemoryImage(bytes);
         doc.addPage(
@@ -2009,7 +2246,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             build: (_) => pw.SizedBox(
               width: pageFormat.width,
               height: pageFormat.height,
-              child: pw.Image(image, fit: pw.BoxFit.cover),
+              child: pw.Image(image, fit: pw.BoxFit.fill),
             ),
           ),
         );
@@ -2034,6 +2271,58 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           backgroundColor: AppColors.secondary,
           content: Text('تعذّر إنشاء PDF'),
+        ));
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progressLabel = null;
+        });
+      }
+    }
+  }
+
+  Future<pw.Document> _buildA4Document(List<Uint8List> pages) async {
+    final doc = pw.Document();
+    final pageFormat = PdfPageFormat.a4;
+    for (final bytes in pages) {
+      final image = pw.MemoryImage(bytes);
+      doc.addPage(
+        pw.Page(
+          pageFormat: pageFormat,
+          margin: pw.EdgeInsets.zero,
+          build: (_) => pw.SizedBox(
+            width: pageFormat.width,
+            height: pageFormat.height,
+            child: pw.Image(image, fit: pw.BoxFit.fill),
+          ),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 16));
+    }
+    return doc;
+  }
+
+  Future<void> _printMagazine() async {
+    if (_keys.isEmpty) return;
+    setState(() => _busy = true);
+    try {
+      await _setProgress('جاري تجهيز الصفحات للطباعة...');
+      final pages = await _captureAllPages(forPdf: true);
+      await _setProgress('جاري تجهيز الصفحات للطباعة...');
+      final doc = await _buildA4Document(pages);
+      final pdfBytes = await doc.save();
+      if (!mounted) return;
+      await Printing.layoutPdf(
+        name: 'safeer-offers-magazine',
+        onLayout: (_) async => Uint8List.fromList(pdfBytes),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          backgroundColor: AppColors.secondary,
+          content: Text('تعذّر تجهيز الطباعة'),
         ));
       }
     } finally {
@@ -3039,7 +3328,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (_canvasZoom == _CanvasZoom.fit) {
       return Center(
         child: AspectRatio(
-          aspectRatio: 9 / 16,
+          aspectRatio: _pageW / _pageH,
           child: FittedBox(
             fit: BoxFit.contain,
             child: canvas,
@@ -3124,52 +3413,72 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   List<Widget> _brandLayoutPicker(int page) {
     final current = _brandConfig(page).layout;
     return [
-      const Text(
-        'نوع وتقسيم الصفحة',
-        style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
-      ),
-      const SizedBox(height: 8),
-      for (final layout in PromoBrandPageLayout.values)
-        _brandLayoutTile(page, layout, current == layout),
-      const SizedBox(height: 8),
-    ];
-  }
-
-  Widget _brandLayoutTile(
-    int page,
-    PromoBrandPageLayout layout,
-    bool selected,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Material(
-        color: selected ? const Color(0xFFEFF6FF) : const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(10),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: () => _setBrandLayout(page, layout),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: Row(
-              children: [
-                _BrandLayoutThumb(layout: layout, selected: selected),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    layout.label,
-                    style: TextStyle(
-                      fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
-                      fontSize: 12,
-                      height: 1.25,
+      DropdownButtonFormField<PromoBrandPageLayout>(
+        value: current,
+        isExpanded: true,
+        decoration: const InputDecoration(
+          labelText: 'نوع وتقسيم الصفحة',
+          border: OutlineInputBorder(),
+          isDense: true,
+          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        ),
+        items: [
+          for (final layout in PromoBrandPageLayout.values)
+            DropdownMenuItem(
+              value: layout,
+              child: Row(
+                children: [
+                  _BrandLayoutThumb(
+                    layout: layout,
+                    selected: layout == current,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      layout.label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        height: 1.2,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
+        ],
+        onChanged: (layout) {
+          if (layout == null) return;
+          _setBrandLayout(page, layout);
+        },
+      ),
+      const SizedBox(height: 10),
+      Text(
+        'ملاءمة الهيدر/الفوتر',
+        style: TextStyle(
+          fontWeight: FontWeight.w800,
+          color: context.palette.muted,
+          fontSize: 12,
         ),
       ),
-    );
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final fit in PromoBleedFit.values)
+            ChoiceChip(
+              label: Text(fit.label, style: const TextStyle(fontSize: 11)),
+              selected: _style.bleedFit == fit,
+              visualDensity: VisualDensity.compact,
+              onSelected: (_) => _setStyle(_style.copyWith(bleedFit: fit)),
+            ),
+        ],
+      ),
+      const SizedBox(height: 8),
+    ];
   }
 
   List<Widget> _brandZoneControls(int page) {
@@ -3969,44 +4278,56 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final safeIndex = pageCount == 0 ? 0 : _pageIndex.clamp(0, pageCount - 1);
     final viewport = MediaQuery.sizeOf(context);
 
-    return Dialog(
-      insetPadding: EdgeInsets.symmetric(
-        horizontal: viewport.width * 0.015,
-        vertical: viewport.height * 0.025,
-      ),
-      child: SizedBox.expand(
-        child: Stack(
-          children: [
-            Column(
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): _undo,
+        const SingleActivator(LogicalKeyboardKey.keyY, control: true): _redo,
+        const SingleActivator(LogicalKeyboardKey.keyZ,
+            control: true, shift: true): _redo,
+      },
+      child: Focus(
+        focusNode: _studioFocusNode,
+        autofocus: true,
+        child: Dialog(
+          insetPadding: EdgeInsets.symmetric(
+            horizontal: viewport.width * 0.015,
+            vertical: viewport.height * 0.025,
+          ),
+          child: SizedBox.expand(
+            child: Stack(
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
-                  child: Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'إنشاء مجلة عروض',
-                          style: TextStyle(
-                              fontWeight: FontWeight.w900, fontSize: 18),
-                        ),
+                Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'إنشاء مجلة عروض',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w900, fontSize: 18),
+                            ),
+                          ),
+                          Text(
+                            '${_visibleProducts.length} صنف · $pageCount صفحة',
+                            style: TextStyle(
+                                color: palette.muted,
+                                fontWeight: FontWeight.w700),
+                          ),
+                          IconButton(
+                            onPressed: _busy
+                                ? null
+                                : () => Navigator.of(context).pop(),
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                        ],
                       ),
-                      Text(
-                        '${_visibleProducts.length} صنف · $pageCount صفحة',
-                        style: TextStyle(
-                            color: palette.muted, fontWeight: FontWeight.w700),
-                      ),
-                      IconButton(
-                        onPressed:
-                            _busy ? null : () => Navigator.of(context).pop(),
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
-                Expanded(
-                  child: Directionality(
-                    textDirection: TextDirection.rtl,
+                    ),
+                    const Divider(height: 1),
+                    Expanded(
+                      child: Directionality(
+                        textDirection: TextDirection.rtl,
                     child: Row(
                       children: [
                         SizedBox(
@@ -4363,6 +4684,17 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                 icon: const Icon(Icons.picture_as_pdf_rounded),
                                 label: const Text('تحميل PDF'),
                               ),
+                              const SizedBox(height: 8),
+                              FilledButton.icon(
+                                onPressed: _busy || pageCount == 0
+                                    ? null
+                                    : () async {
+                                        await _printMagazine();
+                                        await _persistDefaultPeriod();
+                                      },
+                                icon: const Icon(Icons.print_rounded),
+                                label: const Text('طباعة المجلة'),
+                              ),
                             ],
                           ),
                         ),
@@ -4433,6 +4765,44 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                                 setState(() =>
                                                                     _selectedZoneId =
                                                                         zoneId);
+                                                              },
+                                                              onZoneUpload:
+                                                                  (zoneId) {
+                                                                setState(() =>
+                                                                    _selectedZoneId =
+                                                                        zoneId);
+                                                                unawaited(
+                                                                    _pickZoneBackground(
+                                                                        i,
+                                                                        zoneId));
+                                                              },
+                                                              onZoneClearBg:
+                                                                  (zoneId) {
+                                                                setState(() =>
+                                                                    _selectedZoneId =
+                                                                        zoneId);
+                                                                unawaited(
+                                                                    _clearZoneBackground(
+                                                                        i,
+                                                                        zoneId));
+                                                              },
+                                                              onZoneAddProducts:
+                                                                  (zoneId) {
+                                                                setState(() =>
+                                                                    _selectedZoneId =
+                                                                        zoneId);
+                                                                unawaited(
+                                                                    _pickZoneProducts(
+                                                                        i,
+                                                                        zoneId));
+                                                              },
+                                                              onZoneAddOverlay:
+                                                                  (zoneId) {
+                                                                setState(() =>
+                                                                    _selectedZoneId =
+                                                                        zoneId);
+                                                                _addZoneOverlay(
+                                                                    i, zoneId);
                                                               },
                                                               onProductTap:
                                                                   (zoneId,
@@ -4564,6 +4934,25 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                             MainAxisAlignment.center,
                                         children: [
                                           IconButton(
+                                            tooltip: 'تراجع',
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            onPressed:
+                                                _canUndo ? _undo : null,
+                                            icon: const Icon(
+                                                Icons.undo_rounded),
+                                          ),
+                                          IconButton(
+                                            tooltip: 'تقدم',
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            onPressed:
+                                                _canRedo ? _redo : null,
+                                            icon: const Icon(
+                                                Icons.redo_rounded),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          IconButton(
                                             visualDensity:
                                                 VisualDensity.compact,
                                             onPressed: pageCount <= 1 ||
@@ -4649,7 +5038,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                   ),
                 ),
               ),
-          ],
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -4764,9 +5155,12 @@ class _FlyerPage extends StatelessWidget {
   final Color effectiveAccent;
   final String effectiveHeadline;
 
-  static const _defaultHeaderH = 204.0; // ~16% of 1280
-  static const _halfHeroH = 614.0; // ~48% of 1280
-  static const _defaultFooterH = 102.0; // ~8% of 1280
+  static const _defaultHeaderH = 179.0; // ~16% of A4 1123
+  static const _halfHeroH = 538.0; // ~48% of A4 1123
+  static const _defaultFooterH = 90.0; // ~8% of A4 1123
+
+  BoxFit get _bleedBoxFit =>
+      style.bleedFit == PromoBleedFit.contain ? BoxFit.contain : BoxFit.fill;
 
   PromoFlyerLayout get _layout => pageOverride?.layout ?? style.layout;
 
@@ -4808,8 +5202,8 @@ class _FlyerPage extends StatelessWidget {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: SizedBox(
-        width: 720,
-        height: 1280,
+        width: _PromoMagazineDialogState._pageW,
+        height: _PromoMagazineDialogState._pageH,
         child: Stack(
           children: [
             Positioned.fill(child: _backgroundLayer()),
@@ -4873,9 +5267,9 @@ class _FlyerPage extends StatelessWidget {
         themeCustom.backgroundBytes != null) {
       return Image.memory(
         themeCustom.backgroundBytes!,
-        fit: BoxFit.cover,
-        width: 720,
-        height: 1280,
+        fit: _bleedBoxFit,
+        width: _PromoMagazineDialogState._pageW,
+        height: _PromoMagazineDialogState._pageH,
       );
     }
     if (mode == PromoPageBackgroundStyle.seasonalTint) {
@@ -5124,21 +5518,19 @@ class _FlyerPage extends StatelessWidget {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: SizedBox(
-        width: 720,
-        height: 1280,
+        width: _PromoMagazineDialogState._pageW,
+        height: _PromoMagazineDialogState._pageH,
         child: ColoredBox(
           color: Colors.white,
           child: Stack(
             fit: StackFit.expand,
             children: [
               if (!useDesigned && branding.coverBytes != null)
-                Center(
-                  child: Image.memory(
-                    branding.coverBytes!,
-                    fit: BoxFit.contain,
-                    width: double.infinity,
-                    height: double.infinity,
-                  ),
+                Image.memory(
+                  branding.coverBytes!,
+                  fit: _bleedBoxFit,
+                  width: double.infinity,
+                  height: double.infinity,
                 )
               else
                 DecoratedBox(
@@ -5253,11 +5645,20 @@ class _FlyerPage extends StatelessWidget {
   }) {
     if (customBytes != null && !large) {
       final aspect = customAspect ?? 3.2;
-      return ColoredBox(
-        color: Colors.white,
-        child: AspectRatio(
-          aspectRatio: aspect,
-          child: Image.memory(customBytes, fit: BoxFit.contain),
+      final height = (_PromoMagazineDialogState._pageW / aspect)
+          .clamp(_defaultHeaderH * 0.7, _defaultHeaderH * 1.35);
+      return SizedBox(
+        height: height,
+        width: double.infinity,
+        child: ColoredBox(
+          color: Colors.white,
+          child: Image.memory(
+            customBytes,
+            fit: _bleedBoxFit,
+            width: double.infinity,
+            height: height,
+            gaplessPlayback: true,
+          ),
         ),
       );
     }
@@ -5269,7 +5670,13 @@ class _FlyerPage extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            Image.memory(customBytes, fit: BoxFit.contain),
+            Image.memory(
+              customBytes,
+              fit: _bleedBoxFit,
+              width: double.infinity,
+              height: _halfHeroH,
+              gaplessPlayback: true,
+            ),
             if (showDatesOnCover)
               Positioned(
                 left: 24,
@@ -5395,14 +5802,24 @@ class _FlyerPage extends StatelessWidget {
   }) {
     if (customBytes != null) {
       final aspect = customAspect ?? 4.5;
-      return ColoredBox(
-        color: Colors.white,
+      final height = (_PromoMagazineDialogState._pageW / aspect)
+          .clamp(_defaultFooterH * 0.8, _defaultFooterH * 1.6);
+      return SizedBox(
+        height: height,
+        width: double.infinity,
         child: Stack(
+          fit: StackFit.expand,
           alignment: Alignment.bottomCenter,
           children: [
-            AspectRatio(
-              aspectRatio: aspect,
-              child: Image.memory(customBytes, fit: BoxFit.contain),
+            ColoredBox(
+              color: Colors.white,
+              child: Image.memory(
+                customBytes,
+                fit: _bleedBoxFit,
+                width: double.infinity,
+                height: height,
+                gaplessPlayback: true,
+              ),
             ),
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
@@ -6000,22 +6417,7 @@ class _MergedVariantArt extends StatelessWidget {
                 top: ((height - tileH) / 2) + (index.isEven ? 0 : 3),
                 width: tileW,
                 height: tileH,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.16),
-                        blurRadius: 8,
-                        offset: const Offset(1.5, 2),
-                      ),
-                    ],
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(2),
-                    child: _variantImage(shown[index]),
-                  ),
-                ),
+                child: _variantTile(shown[index]),
               ),
           ],
         );
@@ -6023,15 +6425,39 @@ class _MergedVariantArt extends StatelessWidget {
     );
   }
 
-  Widget _variantImage(Product product) {
-    final bytes = overrides[product.id]?.customImageBytes;
-    if (bytes != null) {
-      return Image.memory(bytes, fit: BoxFit.contain);
-    }
-    return ProductImage(
-      imageUrl: product.hasValidImageUrl ? product.imageUrl : null,
-      fit: BoxFit.contain,
-      placeholderBackground: false,
+  Widget _variantTile(Product product) {
+    final cutout = overrides[product.id]?.cutoutBytes;
+    final custom = overrides[product.id]?.customImageBytes;
+    final hasCutout = cutout != null && cutout.isNotEmpty;
+    final image = hasCutout
+        ? Image.memory(
+            cutout,
+            fit: BoxFit.contain,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.medium,
+          )
+        : custom != null
+            ? Image.memory(
+                custom,
+                fit: BoxFit.contain,
+                colorBlendMode: BlendMode.multiply,
+              )
+            : ProductImage(
+                imageUrl: product.hasValidImageUrl ? product.imageUrl : null,
+                fit: BoxFit.contain,
+                placeholderBackground: false,
+              );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: hasCutout ? 0.22 : 0.10),
+            blurRadius: hasCutout ? 10 : 5,
+            offset: const Offset(1.2, 2.2),
+          ),
+        ],
+      ),
+      child: image,
     );
   }
 }

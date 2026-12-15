@@ -17,6 +17,10 @@ class _BrandAdPage extends StatelessWidget {
     required this.effectivePrimary,
     required this.effectiveAccent,
     required this.onZoneTap,
+    required this.onZoneUpload,
+    required this.onZoneClearBg,
+    required this.onZoneAddProducts,
+    required this.onZoneAddOverlay,
     required this.onProductTap,
     required this.onPlacementMoved,
     required this.onPlacementScaled,
@@ -36,6 +40,10 @@ class _BrandAdPage extends StatelessWidget {
   final Color effectivePrimary;
   final Color effectiveAccent;
   final ValueChanged<PromoBrandZoneId> onZoneTap;
+  final ValueChanged<PromoBrandZoneId> onZoneUpload;
+  final ValueChanged<PromoBrandZoneId> onZoneClearBg;
+  final ValueChanged<PromoBrandZoneId> onZoneAddProducts;
+  final ValueChanged<PromoBrandZoneId> onZoneAddOverlay;
   final void Function(PromoBrandZoneId zoneId, Product product) onProductTap;
   final void Function(
     PromoBrandZoneId zoneId,
@@ -102,6 +110,10 @@ class _BrandAdPage extends StatelessWidget {
         effectivePrimary: effectivePrimary,
         effectiveAccent: effectiveAccent,
         onZoneTap: () => onZoneTap(zoneId),
+        onZoneUpload: () => onZoneUpload(zoneId),
+        onZoneClearBg: () => onZoneClearBg(zoneId),
+        onZoneAddProducts: () => onZoneAddProducts(zoneId),
+        onZoneAddOverlay: () => onZoneAddOverlay(zoneId),
         onProductTap: (product) => onProductTap(zoneId, product),
         onPlacementMoved: (productId, x, y) =>
             onPlacementMoved(zoneId, productId, x, y),
@@ -129,6 +141,10 @@ class _BrandZoneCanvas extends StatelessWidget {
     required this.effectivePrimary,
     required this.effectiveAccent,
     required this.onZoneTap,
+    required this.onZoneUpload,
+    required this.onZoneClearBg,
+    required this.onZoneAddProducts,
+    required this.onZoneAddOverlay,
     required this.onProductTap,
     required this.onPlacementMoved,
     required this.onPlacementScaled,
@@ -148,6 +164,10 @@ class _BrandZoneCanvas extends StatelessWidget {
   final Color effectivePrimary;
   final Color effectiveAccent;
   final VoidCallback onZoneTap;
+  final VoidCallback onZoneUpload;
+  final VoidCallback onZoneClearBg;
+  final VoidCallback onZoneAddProducts;
+  final VoidCallback onZoneAddOverlay;
   final ValueChanged<Product> onProductTap;
   final void Function(String productId, double x, double y) onPlacementMoved;
   final void Function(String productId, double scale) onPlacementScaled;
@@ -192,6 +212,7 @@ class _BrandZoneCanvas extends StatelessWidget {
         final items = _items;
         final free = zone.placementMode == PromoZonePlacementMode.freeDrag;
         final brand = zone.brandName.trim();
+        final emptyBg = zone.backgroundBytes == null;
         return ClipRect(
           child: Stack(
             fit: StackFit.expand,
@@ -201,6 +222,7 @@ class _BrandZoneCanvas extends StatelessWidget {
                 child: GestureDetector(
                   behavior: HitTestBehavior.translucent,
                   onTap: onZoneTap,
+                  onDoubleTap: interactive ? onZoneUpload : null,
                   child: const SizedBox.expand(),
                 ),
               ),
@@ -241,20 +263,86 @@ class _BrandZoneCanvas extends StatelessWidget {
                     ),
                   ),
                 ),
-              if (showSelection &&
-                  items.isEmpty &&
-                  zone.backgroundBytes == null)
-                IgnorePointer(
-                  child: Center(
-                    child: Text(
-                      brand.isEmpty ? zone.zoneId.labelAr : brand,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: effectivePrimary.withValues(alpha: 0.55),
-                        fontWeight: FontWeight.w800,
-                        fontSize: 13,
+              if (showSelection && interactive && emptyBg)
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 260),
+                    child: Material(
+                      color: Colors.white.withValues(alpha: 0.92),
+                      borderRadius: BorderRadius.circular(12),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: onZoneUpload,
+                        onDoubleTap: onZoneUpload,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.upload_file_rounded,
+                                color: effectivePrimary,
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'انقر مرتين أو اضغط هنا لرفع تصميم الشركة',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: effectivePrimary,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12,
+                                  height: 1.25,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                zone.zoneId.labelAr,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: effectivePrimary.withValues(
+                                    alpha: 0.65,
+                                  ),
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
+                  ),
+                ),
+              if (selected && showSelection && interactive && !emptyBg)
+                Positioned(
+                  top: 8,
+                  left: 8,
+                  right: 8,
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      _zoneQuickAction(
+                        label: 'تغيير التصميم',
+                        onTap: onZoneUpload,
+                      ),
+                      _zoneQuickAction(
+                        label: 'إضافة أصناف للمنطقة',
+                        onTap: onZoneAddProducts,
+                      ),
+                      _zoneQuickAction(
+                        label: 'إضافة سعر حر',
+                        onTap: onZoneAddOverlay,
+                      ),
+                      _zoneQuickAction(
+                        label: 'حذف التصميم',
+                        onTap: onZoneClearBg,
+                      ),
+                    ],
                   ),
                 ),
               if (selected)
@@ -274,6 +362,31 @@ class _BrandZoneCanvas extends StatelessWidget {
     );
   }
 
+  Widget _zoneQuickAction({
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.black.withValues(alpha: 0.72),
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w800,
+              fontSize: 11,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _background(double zoneW, double zoneH) {
     final bytes = zone.backgroundBytes;
     if (bytes == null || bytes.isEmpty) {
@@ -283,8 +396,11 @@ class _BrandZoneCanvas extends StatelessWidget {
             : Colors.white,
       );
     }
-    final fit =
-        zone.bgFit == PromoZoneBgFit.cover ? BoxFit.cover : BoxFit.contain;
+    final fit = switch (zone.bgFit) {
+      PromoZoneBgFit.fill => BoxFit.fill,
+      PromoZoneBgFit.cover => BoxFit.cover,
+      PromoZoneBgFit.contain => BoxFit.contain,
+    };
     return ColoredBox(
       color: Colors.white,
       child: ClipRect(

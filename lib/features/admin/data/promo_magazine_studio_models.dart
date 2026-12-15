@@ -63,6 +63,15 @@ enum PromoPageBackgroundStyle {
   final String label;
 }
 
+/// Header / footer / cover image fit inside the A4 page.
+enum PromoBleedFit {
+  fill('تعبئة كاملة بدون فراغات'),
+  contain('احتواء مع الحفاظ على النسبة');
+
+  const PromoBleedFit(this.label);
+  final String label;
+}
+
 /// Magazine-only display overrides for one product (not written to DB).
 class PromoItemOverride {
   const PromoItemOverride({
@@ -72,6 +81,7 @@ class PromoItemOverride {
     this.hideDiscountBadge = false,
     this.hideWeightPill = false,
     this.customImageBytes,
+    this.cutoutBytes,
     this.imageZoom = 1.0,
     this.hero = false,
   });
@@ -82,6 +92,9 @@ class PromoItemOverride {
   final bool hideDiscountBadge;
   final bool hideWeightPill;
   final Uint8List? customImageBytes;
+
+  /// Edge-flood white-bg removal result used for merged variant art.
+  final Uint8List? cutoutBytes;
   final double imageZoom;
   final bool hero;
 
@@ -92,11 +105,13 @@ class PromoItemOverride {
     bool? hideDiscountBadge,
     bool? hideWeightPill,
     Uint8List? customImageBytes,
+    Uint8List? cutoutBytes,
     double? imageZoom,
     bool? hero,
     bool clearName = false,
     bool clearRibbon = false,
     bool clearImage = false,
+    bool clearCutout = false,
   }) {
     return PromoItemOverride(
       displayName: clearName ? null : (displayName ?? this.displayName),
@@ -106,6 +121,7 @@ class PromoItemOverride {
       hideWeightPill: hideWeightPill ?? this.hideWeightPill,
       customImageBytes:
           clearImage ? null : (customImageBytes ?? this.customImageBytes),
+      cutoutBytes: clearCutout ? null : (cutoutBytes ?? this.cutoutBytes),
       imageZoom: imageZoom ?? this.imageZoom,
       hero: hero ?? this.hero,
     );
@@ -119,6 +135,7 @@ class PromoItemOverride {
         'hideWeightPill': hideWeightPill,
         if (customImageBytes != null)
           'customImageB64': base64Encode(customImageBytes!),
+        if (cutoutBytes != null) 'cutoutB64': base64Encode(cutoutBytes!),
         'imageZoom': imageZoom,
         'hero': hero,
       };
@@ -131,6 +148,13 @@ class PromoItemOverride {
         img = base64Decode(b64);
       } catch (_) {}
     }
+    Uint8List? cutout;
+    final cutB64 = json['cutoutB64']?.toString();
+    if (cutB64 != null && cutB64.isNotEmpty) {
+      try {
+        cutout = base64Decode(cutB64);
+      } catch (_) {}
+    }
     return PromoItemOverride(
       displayName: json['displayName']?.toString(),
       ribbon: json['ribbon']?.toString(),
@@ -138,6 +162,7 @@ class PromoItemOverride {
       hideDiscountBadge: json['hideDiscountBadge'] == true,
       hideWeightPill: json['hideWeightPill'] == true,
       customImageBytes: img,
+      cutoutBytes: cutout,
       imageZoom: (json['imageZoom'] as num?)?.toDouble() ?? 1.0,
       hero: json['hero'] == true,
     );
@@ -247,6 +272,7 @@ class PromoStudioStyleSettings {
     this.gridGap = PromoGridGap.normal,
     this.priceBadgeStyle = PromoPriceBadgeStyle.modernRed,
     this.layout = PromoFlyerLayout.standard9,
+    this.bleedFit = PromoBleedFit.fill,
   });
 
   final double imageScale; // 0.75–1.30
@@ -255,6 +281,7 @@ class PromoStudioStyleSettings {
   final PromoGridGap gridGap;
   final PromoPriceBadgeStyle priceBadgeStyle;
   final PromoFlyerLayout layout;
+  final PromoBleedFit bleedFit;
 
   PromoStudioStyleSettings copyWith({
     double? imageScale,
@@ -263,6 +290,7 @@ class PromoStudioStyleSettings {
     PromoGridGap? gridGap,
     PromoPriceBadgeStyle? priceBadgeStyle,
     PromoFlyerLayout? layout,
+    PromoBleedFit? bleedFit,
   }) {
     return PromoStudioStyleSettings(
       imageScale: imageScale ?? this.imageScale,
@@ -271,6 +299,7 @@ class PromoStudioStyleSettings {
       gridGap: gridGap ?? this.gridGap,
       priceBadgeStyle: priceBadgeStyle ?? this.priceBadgeStyle,
       layout: layout ?? this.layout,
+      bleedFit: bleedFit ?? this.bleedFit,
     );
   }
 
@@ -281,6 +310,7 @@ class PromoStudioStyleSettings {
         'gridGap': gridGap.name,
         'priceBadgeStyle': priceBadgeStyle.name,
         'layout': layout.name,
+        'bleedFit': bleedFit.name,
       };
 
   factory PromoStudioStyleSettings.fromJson(Map<String, dynamic> json) {
@@ -296,6 +326,10 @@ class PromoStudioStyleSettings {
     for (final l in PromoFlyerLayout.values) {
       if (l.name == json['layout']) layout = l;
     }
+    PromoBleedFit bleed = PromoBleedFit.fill;
+    for (final f in PromoBleedFit.values) {
+      if (f.name == json['bleedFit']) bleed = f;
+    }
     return PromoStudioStyleSettings(
       imageScale: ((json['imageScale'] as num?)?.toDouble() ?? 1.0)
           .clamp(0.75, 1.30),
@@ -306,6 +340,7 @@ class PromoStudioStyleSettings {
       gridGap: gap,
       priceBadgeStyle: badge,
       layout: layout,
+      bleedFit: bleed,
     );
   }
 }
