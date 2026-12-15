@@ -43,8 +43,15 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
       if (map is Map<String, dynamic>) {
         final session = StaffSession.fromJson(map);
         state = session;
-        // Re-register server-side shift actor after cold start.
-        unawaited(_registerDeviceSession(session.id));
+        // Cold start after full logout may be anon — re-auth then bind shift.
+        unawaited(() async {
+          try {
+            await _ensureAuthenticatedSession();
+            await _registerDeviceSession(session.id);
+          } catch (error) {
+            debugPrint('staff session rebind failed: $error');
+          }
+        }());
       }
     } catch (error) {
       debugPrint('staff session restore failed: $error');
@@ -86,6 +93,31 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
     }
   }
 
+  /// Ensures the Supabase client is `authenticated` (never `anon`) so RLS
+  /// on `orders` / `order_items` allows the dashboard after staff login.
+  Future<void> _ensureAuthenticatedSession() async {
+    final client = _ref.read(supabaseClientProvider);
+    if (client.auth.currentSession != null) return;
+    try {
+      await client.auth.signInAnonymously();
+    } on AuthException catch (error) {
+      debugPrint('signInAnonymously failed: $error');
+      throw const StaffLoginFailure(
+        'تعذّر فتح جلسة الجهاز. فعّل Anonymous Sign-Ins من إعدادات Auth في Supabase ثم أعد المحاولة',
+      );
+    } catch (error) {
+      debugPrint('signInAnonymously failed: $error');
+      throw const StaffLoginFailure(
+        'تعذّر فتح جلسة الجهاز المصادق عليها بعد تسجيل دخول الموظف',
+      );
+    }
+    if (client.auth.currentSession == null) {
+      throw const StaffLoginFailure(
+        'تعذّر فتح جلسة الجهاز المصادق عليها بعد تسجيل دخول الموظف',
+      );
+    }
+  }
+
   /// Verifies credentials via `staff_login` and opens the dashboard.
   ///
   /// Always clears any previous staff session from memory + localStorage
@@ -114,6 +146,10 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
         throw const StaffLoginFailure('اسم المستخدم أو كلمة المرور غير صحيحة');
       }
       final row = list.first;
+
+      // 2) Standalone staff login must leave anon — open authenticated session.
+      await _ensureAuthenticatedSession();
+
       final deviceUserId = client.auth.currentUser?.id;
       final session = StaffSession(
         id: '${row['id']}',
@@ -127,10 +163,12 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
       );
       state = session;
       await _persist(session);
-      // staff_login already registers the device session; reinforce client-side.
-      unawaited(_registerDeviceSession(session.id));
+      // Bind this Auth user to the active staff shift for RLS.
+      await _registerDeviceSession(session.id);
       unawaited(_syncPushRole(session));
       return session;
+    } on StaffLoginFailure {
+      rethrow;
     } on PostgrestException catch (error) {
       final text = '${error.message} ${error.details ?? ''} ${error.code ?? ''}';
       if (text.contains('account_disabled')) {

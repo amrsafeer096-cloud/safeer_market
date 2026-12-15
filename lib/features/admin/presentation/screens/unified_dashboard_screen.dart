@@ -314,6 +314,17 @@ final liveOrderCustomersProvider =
   );
 }
 
+/// Preparer must not see items / counts until they tap «بدء التجهيز».
+/// Admin and Reception are never locked.
+bool preparerItemsLocked({
+  required StaffSession? staff,
+  required Map<String, dynamic> order,
+}) {
+  if (staff == null || !staff.isPreparer || staff.isAdmin) return false;
+  final status = OrderStatus.normalize('${order['status'] ?? ''}');
+  return status == OrderStatus.pending.value;
+}
+
 /// Reason picker with quick chips. Returns null on cancel, empty string if
 /// confirmed with no text (caller may store null).
 Future<String?> _pickReasonDialog(
@@ -1801,12 +1812,30 @@ class _OrdersList extends ConsumerWidget {
 
     // One clock for the whole list: the countdowns, the late filter and the
     // tab counts all read the same `now`, so they never disagree.
+    // Preparers: ignore item-based «متأخر» on locked «جديد» so size cannot
+    // be inferred from the delayed tab before «بدء التجهيز».
+    bool matchesFilter(Map<String, dynamic> o, String? filter, DateTime now) {
+      if (filter == delayedOrderFilter &&
+          preparerItemsLocked(staff: staff, order: o)) {
+        return false;
+      }
+      return orderMatchesFilter(o, filter, now: now);
+    }
+
     return LiveClock(
-      active: roleOrders.any(orderRunsPrepClock),
+      active: roleOrders.any(
+        (o) => !preparerItemsLocked(staff: staff, order: o) &&
+            orderRunsPrepClock(o),
+      ),
       builder: (context, now) {
-        final counts = countOrdersByFilter(roleOrders, defs, now: now);
+        final counts = {
+          for (final def in defs)
+            def.filter: roleOrders
+                .where((o) => matchesFilter(o, def.filter, now))
+                .length,
+        };
         final visibleOrders = roleOrders
-            .where((o) => orderMatchesFilter(o, statusFilter, now: now))
+            .where((o) => matchesFilter(o, statusFilter, now))
             .toList();
 
         return Column(
@@ -1944,10 +1973,15 @@ class _OrderCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = context.palette;
+    final staff = ref.watch(staffSessionProvider);
+    final itemsLocked = preparerItemsLocked(staff: staff, order: order);
     final customerName = orderCustomerOf(ref, order).name;
     final id = order['id'].toString();
     final displayId = id.length >= 6 ? id.substring(0, 6) : id;
-    final countdown = orderPrepCountdown(order, now);
+    // Hide item-count-based countdown on locked «جديد» cards so preparers
+    // cannot infer order size from the allowed prep window.
+    final countdown =
+        itemsLocked ? null : orderPrepCountdown(order, now);
 
     final total = Text(
       AppCurrency.of(double.tryParse(order['total_amount'].toString()) ?? 0),
@@ -2117,7 +2151,43 @@ class _OrderCard extends ConsumerWidget {
                     }),
                     const SizedBox(height: 8),
                     // Bottom row: total · countdown (centered) · payment.
-                    if (countdown == null)
+                    // Locked preparer «جديد» cards: no item-count pill / timer.
+                    if (itemsLocked)
+                      Row(
+                        children: [
+                          Expanded(child: total),
+                          Container(
+                            key: const Key('card-items-locked-pill'),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.blueGrey.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.lock_outline_rounded,
+                                    size: 14, color: Colors.blueGrey),
+                                SizedBox(width: 4),
+                                Text(
+                                  'أصناف مخفية',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w900,
+                                    color: Colors.blueGrey,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (paymentBadge != null) ...[
+                            const SizedBox(width: 8),
+                            paymentBadge,
+                          ],
+                        ],
+                      )
+                    else if (countdown == null)
                       Row(
                         children: [
                           Expanded(child: total),
@@ -2216,7 +2286,10 @@ class _OrderDetailsView extends ConsumerWidget {
 
     final customer = orderCustomerOf(ref, order);
     final status = OrderStatus.normalize('${order['status'] ?? ''}');
-    final canCheck = status == OrderStatus.preparing.value &&
+    final staff = ref.watch(staffSessionProvider);
+    final itemsLocked = preparerItemsLocked(staff: staff, order: order);
+    final canCheck = !itemsLocked &&
+        status == OrderStatus.preparing.value &&
         order['prep_completed_at'] == null &&
         userRole != UserRole.driver;
 
@@ -2226,68 +2299,74 @@ class _OrderDetailsView extends ConsumerWidget {
     final customerPhone = customer.phone;
 
     // وسط: المنتجات المطلوبة للتجهيز.
+    // Preparers cannot peek at items on «جديد» until «بدء التجهيز».
     final productsPanel = OrderPanel(
       key: const Key('order-products-panel'),
       title: 'المنتجات المطلوبة للتجهيز',
       icon: Icons.shopping_basket_outlined,
-      child: Consumer(builder: (context, ref, child) {
-        final itemsAsync = ref.watch(adminOrderItemsProvider(orderId));
-        return itemsAsync.when(
-          loading: () => const Center(
-              child: Padding(
-                  padding: EdgeInsets.all(24),
-                  child: CircularProgressIndicator())),
-          error: (e, _) => Text(l10n.failedToLoadProducts),
-          data: (items) {
-            if (items.isEmpty) return Text(l10n.adminNoItemsInOrder);
-            final prepNote =
-                order['admin_note']?.toString().trim();
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (orderRunsPrepClock(order))
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Row(
-                      key: const Key('order-allowed-prep'),
-                      children: [
-                        Icon(Icons.timer_outlined,
-                            size: 16, color: palette.muted),
-                        const SizedBox(width: 6),
-                        Text(
-                          allowedPrepLabel(orderAllowedPrepMinutes(order)),
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: palette.muted,
+      child: itemsLocked
+          ? _PreparerItemsLockedCard(
+              onStartPrep: () => _onStartPreparing(context, ref, orderId),
+            )
+          : Consumer(builder: (context, ref, child) {
+              final itemsAsync = ref.watch(adminOrderItemsProvider(orderId));
+              return itemsAsync.when(
+                loading: () => const Center(
+                    child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: CircularProgressIndicator())),
+                error: (e, _) => Text(l10n.failedToLoadProducts),
+                data: (items) {
+                  if (items.isEmpty) return Text(l10n.adminNoItemsInOrder);
+                  final prepNote =
+                      order['admin_note']?.toString().trim();
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (orderRunsPrepClock(order))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Row(
+                            key: const Key('order-allowed-prep'),
+                            children: [
+                              Icon(Icons.timer_outlined,
+                                  size: 16, color: palette.muted),
+                              const SizedBox(width: 6),
+                              Text(
+                                allowedPrepLabel(
+                                    orderAllowedPrepMinutes(order)),
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  color: palette.muted,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                if (prepNote != null && prepNote.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: orderAdminNoteBanner(prepNote),
-                  ),
-                OrderAlternativesPanel(
-                  orderId: orderId,
-                  forStaff: isPhoneOrder,
-                  customerPhone: customerPhone,
-                ),
-                if (canCheck)
-                  _CheckableProductsList(
-                    items: items,
-                    orderId: orderId,
-                    notifyCustomer: !isPhoneOrder,
-                    customerUserId: customerUserId,
-                  )
-                else
-                  for (final item in items) OrderProductTile(item: item),
-              ],
-            );
-          },
-        );
-      }),
+                      if (prepNote != null && prepNote.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: orderAdminNoteBanner(prepNote),
+                        ),
+                      OrderAlternativesPanel(
+                        orderId: orderId,
+                        forStaff: isPhoneOrder,
+                        customerPhone: customerPhone,
+                      ),
+                      if (canCheck)
+                        _CheckableProductsList(
+                          items: items,
+                          orderId: orderId,
+                          notifyCustomer: !isPhoneOrder,
+                          customerUserId: customerUserId,
+                        )
+                      else
+                        for (final item in items) OrderProductTile(item: item),
+                    ],
+                  );
+                },
+              );
+            }),
     );
 
     // يسار: الإجراءات المتاحة — يُرفع للأعلى بمحاذاة عمود الوسط.
@@ -2384,6 +2463,7 @@ class _OrderDetailsView extends ConsumerWidget {
     final isStaffTaker = staff?.isTaker == true;
     final isStaffPreparer = staff?.isPreparer == true;
     final isStaffDriver = staff?.isDriver == true;
+    final itemsLocked = preparerItemsLocked(staff: staff, order: order);
     // Super-admin / staff admin always; cashiers need «تعديل الطلبات».
     final hasEditPermission = ref.watch(isRealAdminProvider) ||
         isStaffAdmin ||
@@ -2440,7 +2520,9 @@ class _OrderDetailsView extends ConsumerWidget {
       children: [
         // Admin may print anytime (even before a preparer). Preparers must
         // finish checking every item first. Non-admin staff still need a preparer.
-        if (!isDriver && !isStaffDriver) ...[
+        // While items are locked for a preparer on «جديد», hide share / print /
+        // invoice compare so they cannot peek via PNG/PDF/receipt.
+        if (!isDriver && !isStaffDriver && !itemsLocked) ...[
           if (canCompareInvoice) ...[
             _ActionCard(
               key: const Key('action-compare-fujitsu-invoice'),
@@ -3490,6 +3572,70 @@ class _StatusBanner extends StatelessWidget {
               style: TextStyle(color: color, fontWeight: FontWeight.bold)),
         ),
       ]),
+    );
+  }
+}
+
+/// Placeholder while a preparer has not yet accepted a «جديد» order.
+class _PreparerItemsLockedCard extends StatelessWidget {
+  const _PreparerItemsLockedCard({required this.onStartPrep});
+
+  final VoidCallback onStartPrep;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('preparer-items-locked'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+      decoration: BoxDecoration(
+        color: Colors.blueGrey.shade50,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.blueGrey.shade200, width: 1.4),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Icon(Icons.lock_outline_rounded,
+              size: 48, color: Colors.blueGrey.shade700),
+          const SizedBox(height: 14),
+          Text(
+            'الأصناف مخفية حتى بدء التجهيز',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w900,
+              color: Colors.blueGrey.shade900,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'اضغط على زر (بدء التجهيز) لاستلام الأوردر وعرض المنتجات المطلوبة',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              height: 1.4,
+              color: Colors.blueGrey.shade700,
+            ),
+          ),
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            key: const Key('preparer-locked-start-prep'),
+            onPressed: onStartPrep,
+            icon: const Icon(Icons.play_circle_fill_rounded),
+            label: const Text(
+              'بدء التجهيز',
+              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+            ),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.orange.shade700,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

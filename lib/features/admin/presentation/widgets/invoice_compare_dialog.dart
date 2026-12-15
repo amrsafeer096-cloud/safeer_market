@@ -7,7 +7,14 @@ import '../../domain/entities/admin_order.dart';
 import '../providers/admin_providers.dart';
 
 /// Status of one compared line in «مقارنة الطلب بالسيستم».
-enum InvoiceCompareKind { match, qtyDiff, weightDiff, missing, extra }
+enum InvoiceCompareKind {
+  match,
+  qtyDiff,
+  weightDiff,
+  priceDiff,
+  missing,
+  extra,
+}
 
 class InvoiceCompareRow {
   const InvoiceCompareRow({
@@ -17,6 +24,9 @@ class InvoiceCompareRow {
     this.billedLabel,
     this.deltaLabel,
     this.barcode,
+    this.orderedPrice,
+    this.billedPrice,
+    this.priceDelta,
   });
 
   final InvoiceCompareKind kind;
@@ -25,6 +35,9 @@ class InvoiceCompareRow {
   final String? billedLabel;
   final String? deltaLabel;
   final String? barcode;
+  final double? orderedPrice;
+  final double? billedPrice;
+  final double? priceDelta;
 }
 
 class InvoiceCompareResult {
@@ -33,9 +46,12 @@ class InvoiceCompareResult {
     required this.matchCount,
     required this.qtyDiffCount,
     required this.weightDiffCount,
+    required this.priceDiffCount,
     required this.missingCount,
     required this.extraCount,
-    required this.orderedTotal,
+    required this.orderedItemsSubtotal,
+    required this.deliveryFee,
+    required this.recordedOrderTotal,
     required this.billedTotal,
   });
 
@@ -43,19 +59,38 @@ class InvoiceCompareResult {
   final int matchCount;
   final int qtyDiffCount;
   final int weightDiffCount;
+  final int priceDiffCount;
   final int missingCount;
   final int extraCount;
-  final double orderedTotal;
+
+  /// Live SUM(order_items) — excludes delivery.
+  final double orderedItemsSubtotal;
+  final double deliveryFee;
+
+  /// Raw `orders.total_amount` (may include delivery / stale values).
+  final double recordedOrderTotal;
   final double billedTotal;
 
   int get mismatchCount =>
-      qtyDiffCount + weightDiffCount + missingCount + extraCount;
+      qtyDiffCount +
+      weightDiffCount +
+      priceDiffCount +
+      missingCount +
+      extraCount;
 
   bool get hasMismatch => mismatchCount > 0;
+
+  bool get recordedTotalMismatch {
+    final expected = orderedItemsSubtotal + deliveryFee;
+    return (recordedOrderTotal - expected).abs() > 0.05;
+  }
 }
 
 /// Matches `sync_orders_to_fujitsu._WEIGHT_QTY_TOLERANCE_KG` (±50g).
 const _weightToleranceGrams = 50;
+
+/// Price mismatch threshold in EGP.
+const _priceTolerance = 0.05;
 
 String _normCode(String? value) {
   final raw = (value ?? '').trim();
@@ -103,26 +138,19 @@ String _fmtQty({
   int? grams,
   int packCount = 1,
 }) {
-  String core;
   if (isWeight) {
     final g = grams ?? (qty * 1000).round();
-    if (g % 1000 == 0) {
-      core = '${g ~/ 1000} كجم';
-    } else if (g > 1000) {
-      var t = (g / 1000).toStringAsFixed(3);
-      t = t.replaceFirst(RegExp(r'0+$'), '');
-      t = t.replaceFirst(RegExp(r'\.$'), '');
-      core = '$t كجم';
-    } else {
-      core = '$g جم';
-    }
-  } else {
-    final u = (unit ?? '').trim();
-    final q = qty == qty.roundToDouble() ? '${qty.round()}' : qty.toString();
-    core = u.isEmpty ? q : '$q $u';
+    return '$g جم';
   }
-  if (packCount > 1) return '$core ($packCount عبوات)';
-  return core;
+  final q = qty == qty.roundToDouble() ? qty.round().toString() : qty.toString();
+  final u = (unit ?? '').trim();
+  if (packCount > 1) return '$q × $packCount${u.isEmpty ? '' : ' $u'}';
+  return u.isEmpty ? q : '$q $u';
+}
+
+String _fmtPrice(double? value) {
+  if (value == null) return '—';
+  return AppCurrency.of(value);
 }
 
 double _asDouble(Object? value) => switch (value) {
@@ -145,6 +173,7 @@ Map<String, dynamic> _aggregateLines(List<Map<String, dynamic>> lines) {
     final qty = _asDouble(raw['qty']);
     final total = _asDouble(raw['line_total']);
     final isWeight = raw['is_weight'] == true;
+    final unitPrice = _asDouble(raw['unit_price']);
     final existing = buckets[key];
     if (existing == null) {
       order.add(key);
@@ -156,7 +185,7 @@ Map<String, dynamic> _aggregateLines(List<Map<String, dynamic>> lines) {
         'unit': raw['unit'],
         'pieces': raw['pieces'] ?? 1,
         'is_weight': isWeight,
-        'unit_price': raw['unit_price'],
+        'unit_price': unitPrice,
         'line_total': total,
         'pack_count': 1,
         '_key': key,
@@ -167,6 +196,12 @@ Map<String, dynamic> _aggregateLines(List<Map<String, dynamic>> lines) {
     existing['line_total'] = _asDouble(existing['line_total']) + total;
     existing['pack_count'] = (existing['pack_count'] as int? ?? 1) + 1;
     existing['is_weight'] = existing['is_weight'] == true || isWeight;
+    // Keep a representative unit price (weighted average of line totals).
+    final newQty = _asDouble(existing['qty']);
+    final newTotal = _asDouble(existing['line_total']);
+    if (newQty.abs() > 1e-9) {
+      existing['unit_price'] = newTotal / newQty;
+    }
     if ((existing['name']?.toString() ?? '').trim().isEmpty &&
         (raw['name']?.toString() ?? '').trim().isNotEmpty) {
       existing['name'] = raw['name'];
@@ -221,7 +256,7 @@ int? _findInvoiceMatch(
       );
   for (var i = 0; i < billable.length; i++) {
     if (used.contains(i)) continue;
-    if (billable[i]['_key']?.toString() == oKey) return i;
+    if ((billable[i]['_key']?.toString() ?? '') == oKey) return i;
   }
   final oc = _normCode(ordered['item_code']?.toString());
   if (oc.isNotEmpty) {
@@ -247,10 +282,24 @@ int? _findInvoiceMatch(
   return null;
 }
 
+double _itemsSubtotalFromOrderItems(List<AdminOrderItem> items) {
+  var sum = 0.0;
+  for (final item in items) {
+    if (item.isWeighted) {
+      sum += item.price;
+    } else {
+      sum += item.price * item.quantity;
+    }
+  }
+  return double.parse(sum.toStringAsFixed(2));
+}
+
 InvoiceCompareResult buildInvoiceCompare({
   required List<AdminOrderItem> orderItems,
   required List<Map<String, dynamic>> invoiceItems,
-  required double orderedTotal,
+  required double orderedItemsSubtotal,
+  required double deliveryFee,
+  required double recordedOrderTotal,
   required double billedTotal,
 }) {
   final ordered = _aggregateOrderItems(orderItems);
@@ -265,6 +314,7 @@ InvoiceCompareResult buildInvoiceCompare({
   var matchCount = 0;
   var qtyDiff = 0;
   var weightDiff = 0;
+  var priceDiff = 0;
   var missing = 0;
   var extra = 0;
 
@@ -272,6 +322,7 @@ InvoiceCompareResult buildInvoiceCompare({
     final isWeight = item['is_weight'] == true;
     final qty = _asDouble(item['qty']);
     final packs = item['pack_count'] as int? ?? 1;
+    final orderedPrice = _asDouble(item['unit_price']);
     final orderedLabel = _fmtQty(
       isWeight: isWeight,
       qty: qty,
@@ -289,6 +340,7 @@ InvoiceCompareResult buildInvoiceCompare({
         billedLabel: '—',
         deltaLabel: 'ناقص من الفاتورة',
         barcode: item['barcode']?.toString(),
+        orderedPrice: orderedPrice,
       ));
       continue;
     }
@@ -297,6 +349,7 @@ InvoiceCompareResult buildInvoiceCompare({
     final invWeight = inv['is_weight'] == true;
     final invQty = _asDouble(inv['qty']);
     final invPacks = inv['pack_count'] as int? ?? 1;
+    final billedPrice = _asDouble(inv['unit_price']);
     final billedLabel = _fmtQty(
       isWeight: invWeight,
       qty: invQty,
@@ -308,24 +361,18 @@ InvoiceCompareResult buildInvoiceCompare({
         inv['name']?.toString() ??
         'صنف';
     final sameWeight = isWeight || invWeight;
-    final bool matched;
+    final bool qtyMatched;
     if (sameWeight) {
       final oG = (qty * 1000).round();
       final bG = (invQty * 1000).round();
-      matched = (oG - bG).abs() <= _weightToleranceGrams;
+      qtyMatched = (oG - bG).abs() <= _weightToleranceGrams;
     } else {
-      matched = (qty - invQty).abs() < 1e-6;
+      qtyMatched = (qty - invQty).abs() < 1e-6;
     }
-    if (matched) {
-      matchCount++;
-      rows.add(InvoiceCompareRow(
-        kind: InvoiceCompareKind.match,
-        title: title,
-        orderedLabel: orderedLabel,
-        billedLabel: billedLabel,
-        barcode: item['barcode']?.toString(),
-      ));
-    } else if (sameWeight) {
+    final priceDelta = billedPrice - orderedPrice;
+    final priceMismatched = priceDelta.abs() > _priceTolerance;
+
+    if (!qtyMatched && sameWeight) {
       weightDiff++;
       final oG = (qty * 1000).round();
       final bG = (invQty * 1000).round();
@@ -337,8 +384,11 @@ InvoiceCompareResult buildInvoiceCompare({
         billedLabel: billedLabel,
         deltaLabel: d >= 0 ? '+$d جم' : '$d جم',
         barcode: item['barcode']?.toString(),
+        orderedPrice: orderedPrice,
+        billedPrice: billedPrice,
+        priceDelta: priceDelta,
       ));
-    } else {
+    } else if (!qtyMatched) {
       qtyDiff++;
       final d = invQty - qty;
       final delta = d >= 0
@@ -351,6 +401,35 @@ InvoiceCompareResult buildInvoiceCompare({
         billedLabel: billedLabel,
         deltaLabel: delta,
         barcode: item['barcode']?.toString(),
+        orderedPrice: orderedPrice,
+        billedPrice: billedPrice,
+        priceDelta: priceDelta,
+      ));
+    } else if (priceMismatched) {
+      priceDiff++;
+      final sign = priceDelta >= 0 ? '+' : '';
+      rows.add(InvoiceCompareRow(
+        kind: InvoiceCompareKind.priceDiff,
+        title: title,
+        orderedLabel: orderedLabel,
+        billedLabel: billedLabel,
+        deltaLabel: 'فرق سعر ($sign${AppCurrency.of(priceDelta)})',
+        barcode: item['barcode']?.toString(),
+        orderedPrice: orderedPrice,
+        billedPrice: billedPrice,
+        priceDelta: priceDelta,
+      ));
+    } else {
+      matchCount++;
+      rows.add(InvoiceCompareRow(
+        kind: InvoiceCompareKind.match,
+        title: title,
+        orderedLabel: orderedLabel,
+        billedLabel: billedLabel,
+        barcode: item['barcode']?.toString(),
+        orderedPrice: orderedPrice,
+        billedPrice: billedPrice,
+        priceDelta: priceDelta,
       ));
     }
   }
@@ -374,6 +453,7 @@ InvoiceCompareResult buildInvoiceCompare({
       ),
       deltaLabel: 'صنف زيادة / غلط',
       barcode: inv['barcode']?.toString(),
+      billedPrice: _asDouble(inv['unit_price']),
     ));
   }
 
@@ -382,7 +462,8 @@ InvoiceCompareResult buildInvoiceCompare({
         InvoiceCompareKind.extra => 1,
         InvoiceCompareKind.weightDiff => 2,
         InvoiceCompareKind.qtyDiff => 3,
-        InvoiceCompareKind.match => 4,
+        InvoiceCompareKind.priceDiff => 4,
+        InvoiceCompareKind.match => 5,
       };
   rows.sort((a, b) => rank(a.kind).compareTo(rank(b.kind)));
 
@@ -391,9 +472,12 @@ InvoiceCompareResult buildInvoiceCompare({
     matchCount: matchCount,
     qtyDiffCount: qtyDiff,
     weightDiffCount: weightDiff,
+    priceDiffCount: priceDiff,
     missingCount: missing,
     extraCount: extra,
-    orderedTotal: orderedTotal,
+    orderedItemsSubtotal: orderedItemsSubtotal,
+    deliveryFee: deliveryFee,
+    recordedOrderTotal: recordedOrderTotal,
     billedTotal: billedTotal,
   );
 }
@@ -424,7 +508,12 @@ class InvoiceCompareDialog extends ConsumerWidget {
         for (final e in invoiceRaw)
           if (e is Map) Map<String, dynamic>.from(e),
     ];
-    final orderedTotal = switch (order['total_amount']) {
+    final recordedOrderTotal = switch (order['total_amount']) {
+      final num n => n.toDouble(),
+      final String t => double.tryParse(t) ?? 0,
+      _ => 0.0,
+    };
+    final deliveryFee = switch (order['delivery_fee']) {
       final num n => n.toDouble(),
       final String t => double.tryParse(t) ?? 0,
       _ => 0.0,
@@ -439,11 +528,9 @@ class InvoiceCompareDialog extends ConsumerWidget {
     final shortId = orderId.length >= 6 ? orderId.substring(0, 6) : orderId;
 
     return Dialog(
-      key: const Key('invoice-compare-dialog'),
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      backgroundColor: palette.card,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 920, maxHeight: 720),
+        constraints: const BoxConstraints(maxWidth: 720, maxHeight: 720),
         child: itemsAsync.when(
           loading: () => const SizedBox(
             height: 220,
@@ -451,7 +538,7 @@ class InvoiceCompareDialog extends ConsumerWidget {
           ),
           error: (e, _) => Padding(
             padding: const EdgeInsets.all(24),
-            child: Text('تعذر تحميل أصناف الطلب: $e'),
+            child: Text('تعذّر تحميل أصناف الطلب: $e'),
           ),
           data: (items) {
             if (invoiceItems.isEmpty) {
@@ -459,20 +546,10 @@ class InvoiceCompareDialog extends ConsumerWidget {
                 padding: const EdgeInsets.all(24),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const Text(
-                      'مقارنة الطلب بالسيستم',
-                      style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      invoiceCode == '—'
-                          ? 'لا توجد فاتورة كاشير مربوطة بهذا الطلب بعد.'
-                          : 'فاتورة $invoiceCode مسجّلة، لكن لقطة الأصناف لم تُجلب بعد. '
-                              'انتظر مزامنة فوجيتسو أو شغّل:\n'
-                              'python sync_orders_to_fujitsu.py --backfill-invoice-snapshots',
-                      style: TextStyle(color: palette.muted, height: 1.4),
+                      'لا توجد لقطة فاتورة فوجيتسو لهذا الطلب بعد',
+                      style: TextStyle(fontWeight: FontWeight.w800),
                     ),
                     const SizedBox(height: 16),
                     Align(
@@ -487,13 +564,17 @@ class InvoiceCompareDialog extends ConsumerWidget {
               );
             }
 
+            final itemsSubtotal = _itemsSubtotalFromOrderItems(items);
             final result = buildInvoiceCompare(
               orderItems: items,
               invoiceItems: invoiceItems,
-              orderedTotal: orderedTotal,
+              orderedItemsSubtotal: itemsSubtotal,
+              deliveryFee: deliveryFee,
+              recordedOrderTotal: recordedOrderTotal,
               billedTotal: billedTotal,
             );
-            final moneyDiff = result.billedTotal - result.orderedTotal;
+            final moneyDiff =
+                result.billedTotal - result.orderedItemsSubtotal;
 
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -529,7 +610,13 @@ class InvoiceCompareDialog extends ConsumerWidget {
                       _MetaChip(label: 'فاتورة $invoiceCode'),
                       _MetaChip(
                         label:
-                            'مطلوب ${AppCurrency.of(result.orderedTotal)}',
+                            'مطلوب أصناف ${AppCurrency.of(result.orderedItemsSubtotal)}',
+                        emphasize: true,
+                      ),
+                      _MetaChip(
+                        label:
+                            '+ توصيل: ${AppCurrency.of(result.deliveryFee)}',
+                        color: palette.muted,
                       ),
                       _MetaChip(
                         label:
@@ -549,6 +636,20 @@ class InvoiceCompareDialog extends ConsumerWidget {
                     ],
                   ),
                 ),
+                if (result.recordedTotalMismatch) ...[
+                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: Text(
+                      'تنبيه: إجمالي الطلب المسجل مختلف عن مجموع الأصناف',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.orange.shade900,
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -561,22 +662,23 @@ class InvoiceCompareDialog extends ConsumerWidget {
                         color: Colors.green,
                       ),
                       _StatusChip(
-                        label:
-                            'فرق كمية (${result.qtyDiffCount})',
+                        label: 'فرق كمية (${result.qtyDiffCount})',
                         color: Colors.amber.shade800,
                       ),
                       _StatusChip(
-                        label:
-                            'فرق وزن (${result.weightDiffCount})',
+                        label: 'فرق وزن (${result.weightDiffCount})',
                         color: Colors.orange.shade800,
+                      ),
+                      _StatusChip(
+                        label: 'فرق سعر (${result.priceDiffCount})',
+                        color: Colors.amber.shade700,
                       ),
                       _StatusChip(
                         label: 'ناقص (${result.missingCount})',
                         color: Colors.red.shade700,
                       ),
                       _StatusChip(
-                        label:
-                            'زيادة/غلط (${result.extraCount})',
+                        label: 'زيادة/غلط (${result.extraCount})',
                         color: Colors.purple.shade700,
                       ),
                     ],
@@ -673,6 +775,7 @@ class _CompareLineCard extends StatelessWidget {
         InvoiceCompareKind.match => Colors.green.shade700,
         InvoiceCompareKind.qtyDiff => Colors.amber.shade900,
         InvoiceCompareKind.weightDiff => Colors.orange.shade800,
+        InvoiceCompareKind.priceDiff => Colors.amber.shade700,
         InvoiceCompareKind.missing => Colors.red.shade700,
         InvoiceCompareKind.extra => Colors.purple.shade700,
       };
@@ -681,13 +784,29 @@ class _CompareLineCard extends StatelessWidget {
         InvoiceCompareKind.match => 'مطابق',
         InvoiceCompareKind.qtyDiff => 'فرق كمية',
         InvoiceCompareKind.weightDiff => 'فرق وزن',
+        InvoiceCompareKind.priceDiff => _priceBadge,
         InvoiceCompareKind.missing => 'ناقص',
         InvoiceCompareKind.extra => 'صنف غلط / زيادة',
       };
 
+  String get _priceBadge {
+    final d = row.priceDelta ?? 0;
+    final sign = d >= 0 ? '+' : '';
+    return 'فرق سعر ($sign${AppCurrency.of(d)})';
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    final orderedQtyPrice = [
+      row.orderedLabel ?? '—',
+      if (row.orderedPrice != null) _fmtPrice(row.orderedPrice),
+    ].join(' • ');
+    final billedQtyPrice = [
+      row.billedLabel ?? '—',
+      if (row.billedPrice != null) _fmtPrice(row.billedPrice),
+    ].join(' • ');
+
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -746,9 +865,13 @@ class _CompareLineCard extends StatelessWidget {
           LayoutBuilder(builder: (context, c) {
             final wide = c.maxWidth >= 520;
             final cells = [
-              _kv('المطلوب من العميل', row.orderedLabel ?? '—'),
-              _kv('المضروب على الكاشير', row.billedLabel ?? '—'),
-              _kv('الفرق / الحالة', row.deltaLabel ?? (row.kind == InvoiceCompareKind.match ? '—' : '')),
+              _kv('المطلوب من العميل', orderedQtyPrice),
+              _kv('المضروب على الكاشير', billedQtyPrice),
+              _kv(
+                'الفرق / الحالة',
+                row.deltaLabel ??
+                    (row.kind == InvoiceCompareKind.match ? '—' : ''),
+              ),
             ];
             if (wide) {
               return Row(
