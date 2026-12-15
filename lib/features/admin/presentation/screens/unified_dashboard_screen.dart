@@ -52,8 +52,8 @@ import '../widgets/phone_order_column.dart';
 import '../widgets/customer_order_share_sheet.dart';
 import '../widgets/invoice_compare_dialog.dart';
 import '../widgets/prep_receipt_sheet.dart';
+import '../../data/promo_program_service.dart';
 import '../widgets/promotional_magazine_generator.dart';
-import '../widgets/promo_magazine_branding_dialog.dart';
 import '../widgets/promo_program_type_dialog.dart';
 import '../widgets/send_alternatives_sheet.dart';
 import '../../../catalog/domain/main_categories.dart';
@@ -329,6 +329,28 @@ final adminProductStockScopeProvider =
 final adminProductPacksProvider = StateProvider<Set<String>>((ref) => {});
 final adminProductCategoryIdProvider = StateProvider<String?>((ref) => null);
 
+/// Selected promotion program IDs for Product Management filter.
+final adminProductPromoProgramIdsProvider =
+    StateProvider<Set<String>>((ref) => {});
+
+final adminPromoProgramsFilterProvider =
+    FutureProvider<List<PromoProgramFilterOption>>((ref) async {
+  return PromoProgramService().listProgramsForMagazineFilter();
+});
+
+/// Product rows for the selected promotion programs (by barcode).
+final adminPromoFilteredProductsProvider =
+    FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) async {
+  final ids = ref.watch(adminProductPromoProgramIdsProvider);
+  if (ids.isEmpty) return const [];
+  final programs = await ref.watch(adminPromoProgramsFilterProvider.future);
+  final barcodes = <String>{};
+  for (final program in programs) {
+    if (ids.contains(program.id)) barcodes.addAll(program.barcodes);
+  }
+  return fetchProductsByBarcodes(barcodes);
+});
+
 const _adminProductColumnsWithOffers =
     'id, barcode, name, price, discount_price, image_url, is_active, '
     'stock_quantity, unit, category, is_weight_based, pieces, '
@@ -483,6 +505,44 @@ final adminProductsProvider =
     return words.every((word) => name.contains(word.toLowerCase()));
   }).toList();
 });
+
+/// Products belonging to promotion programs (by barcode), read-only.
+Future<List<Map<String, dynamic>>> fetchProductsByBarcodes(
+  Set<String> barcodes,
+) async {
+  if (barcodes.isEmpty) return const [];
+  final list = barcodes.toList();
+  final out = <Map<String, dynamic>>[];
+  const chunk = 80;
+  for (var i = 0; i < list.length; i += chunk) {
+    final slice = list.sublist(i, (i + chunk).clamp(0, list.length));
+    Future<List<Map<String, dynamic>>> run(String columns) async {
+      final rows = await Supabase.instance.client
+          .from('products')
+          .select(columns)
+          .inFilter('barcode', slice)
+          .order('name')
+          .limit(500);
+      return List<Map<String, dynamic>>.from(rows);
+    }
+
+    try {
+      out.addAll(await run(_adminProductColumnsWithOffers));
+    } on PostgrestException catch (error) {
+      final msg = error.message.toLowerCase();
+      if (!msg.contains('offer_start_date') && !msg.contains('offer_end_date')) {
+        rethrow;
+      }
+      out.addAll(await run(_adminProductColumnsPlain));
+    }
+  }
+  // De-dupe by id.
+  final seen = <String>{};
+  return [
+    for (final row in out)
+      if (seen.add('${row['id']}')) row,
+  ];
+}
 
 /// All active offers across the catalog (for magazine when nothing is selected).
 Future<List<Map<String, dynamic>>> fetchAllAdminOfferRows({
@@ -3797,14 +3857,36 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
     );
   }
 
-  List<Map<String, dynamic>> _applyExtraFilters(
-    List<Map<String, dynamic>> rows,
+  Set<String> _barcodesForSelectedPrograms(
+    List<PromoProgramFilterOption> programs,
+    Set<String> selectedIds,
   ) {
+    if (selectedIds.isEmpty) return const {};
+    final out = <String>{};
+    for (final program in programs) {
+      if (!selectedIds.contains(program.id)) continue;
+      out.addAll(program.barcodes);
+    }
+    return out;
+  }
+
+  List<Map<String, dynamic>> _applyExtraFilters(
+    List<Map<String, dynamic>> rows, {
+    Set<String>? promoBarcodes,
+  }) {
     final packs = ref.read(adminProductPacksProvider);
-    if (packs.isEmpty) return rows;
+    final selectedProgramIds = ref.read(adminProductPromoProgramIdsProvider);
+    final barcodes = promoBarcodes ??
+        _barcodesForSelectedPrograms(
+          ref.read(adminPromoProgramsFilterProvider).valueOrNull ?? const [],
+          selectedProgramIds,
+        );
     return [
       for (final row in rows)
-        if (_matchesPack(_asProduct(row), packs)) row,
+        if ((packs.isEmpty || _matchesPack(_asProduct(row), packs)) &&
+            (selectedProgramIds.isEmpty ||
+                barcodes.contains('${row['barcode'] ?? ''}'.trim())))
+          row,
     ];
   }
 
@@ -3834,12 +3916,37 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
 
   Future<void> _openMagazine({required bool selectedOnly}) async {
     List<Product> products;
+    final programIds = ref.read(adminProductPromoProgramIdsProvider);
     if (selectedOnly) {
       products = [
         for (final row in _selectedProductsMap.values) _asProduct(row),
       ];
       if (products.isEmpty) {
-        _toast('حدّد أصنافاً أولاً أو اختر العروض النشطة');
+        _toast('حدّد أصنافاً أولاً أو اختر برامج الترويج / العروض');
+        return;
+      }
+    } else if (programIds.isNotEmpty) {
+      _toast('جاري تحميل أصناف برامج الترويج…');
+      try {
+        final programs =
+            await ref.read(adminPromoProgramsFilterProvider.future);
+        final barcodes = _barcodesForSelectedPrograms(programs, programIds);
+        if (barcodes.isEmpty) {
+          if (!mounted) return;
+          _toast('لا توجد أصناف في البرامج المحددة');
+          return;
+        }
+        final rows = await fetchProductsByBarcodes(barcodes);
+        final filtered = _applyExtraFilters(rows, promoBarcodes: barcodes);
+        products = [for (final r in filtered) _asProduct(r)];
+      } catch (e) {
+        if (!mounted) return;
+        _toast('تعذّر تحميل برامج الترويج: $e');
+        return;
+      }
+      if (products.isEmpty) {
+        if (!mounted) return;
+        _toast('لا توجد أصناف مطابقة لبرامج الترويج المحددة');
         return;
       }
     } else {
@@ -3867,6 +3974,102 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
     }
     if (!mounted) return;
     await showPromotionalMagazineGenerator(context, products: products);
+  }
+
+  Future<void> _openPromoProgramsFilter() async {
+    final programsAsync = ref.read(adminPromoProgramsFilterProvider);
+    List<PromoProgramFilterOption> programs;
+    try {
+      programs = programsAsync.valueOrNull ??
+          await ref.read(adminPromoProgramsFilterProvider.future);
+    } catch (e) {
+      if (!mounted) return;
+      _toast('تعذّر تحميل برامج الترويج: $e');
+      return;
+    }
+    if (!mounted) return;
+    if (programs.isEmpty) {
+      _toast('لا توجد برامج ترويج بعد');
+      return;
+    }
+    var draft = {...ref.read(adminProductPromoProgramIdsProvider)};
+    final saved = await showDialog<Set<String>>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setLocal) {
+            return AlertDialog(
+              title: const Text('برامج الترويج'),
+              content: SizedBox(
+                width: 420,
+                height: 420,
+                child: Column(
+                  children: [
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TextButton(
+                        onPressed: draft.isEmpty
+                            ? null
+                            : () => setLocal(() => draft.clear()),
+                        child: const Text('مسح الاختيار'),
+                      ),
+                    ),
+                    Expanded(
+                      child: ListView.builder(
+                        itemCount: programs.length,
+                        itemBuilder: (context, index) {
+                          final program = programs[index];
+                          final selected = draft.contains(program.id);
+                          return CheckboxListTile(
+                            value: selected,
+                            dense: true,
+                            controlAffinity: ListTileControlAffinity.leading,
+                            title: Text(
+                              program.label,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13,
+                              ),
+                            ),
+                            subtitle: Text(
+                              '${program.itemCount} صنف'
+                              '${program.status.isEmpty ? '' : ' · ${program.status}'}',
+                            ),
+                            onChanged: (v) => setLocal(() {
+                              if (v == true) {
+                                draft.add(program.id);
+                              } else {
+                                draft.remove(program.id);
+                              }
+                            }),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('إلغاء'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, draft),
+                  child: Text(
+                    draft.isEmpty
+                        ? 'تطبيق'
+                        : 'تطبيق (${draft.length})',
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    if (saved == null || !mounted) return;
+    ref.read(adminProductPromoProgramIdsProvider.notifier).state = saved;
   }
 
   void _toast(String message) {
@@ -3991,6 +4194,8 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
     final offersOnly = ref.watch(adminProductOffersOnlyProvider);
     final categoryId = ref.watch(adminProductCategoryIdProvider);
     final packs = ref.watch(adminProductPacksProvider);
+    final selectedProgramIds = ref.watch(adminProductPromoProgramIdsProvider);
+    final promoProgramsAsync = ref.watch(adminPromoProgramsFilterProvider);
     final palette = context.palette;
     final selectedCount = _selectedProductsMap.length;
 
@@ -4030,13 +4235,6 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                     style: const TextStyle(
                         fontSize: 24, fontWeight: FontWeight.w900)),
               ),
-              OutlinedButton.icon(
-                key: const Key('admin-magazine-branding'),
-                onPressed: () => showPromoMagazineBrandingDialog(context),
-                icon: const Icon(Icons.image_outlined),
-                label: const Text('تخصيص هيدر وغلاف المجلة'),
-              ),
-              const SizedBox(width: 8),
               FilledButton.tonalIcon(
                 key: const Key('admin-create-promo-program'),
                 onPressed: () => showPromoProgramTypeDialog(
@@ -4178,6 +4376,78 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                       .state = v,
                 ),
               ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 260,
+                child: InputDecorator(
+                  decoration: InputDecoration(
+                    labelText: 'برامج الترويج',
+                    filled: true,
+                    fillColor: palette.card,
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    suffixIcon: selectedProgramIds.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'مسح الاختيار',
+                            onPressed: () => ref
+                                .read(
+                                    adminProductPromoProgramIdsProvider
+                                        .notifier)
+                                .state = {},
+                            icon: const Icon(Icons.clear_rounded, size: 18),
+                          ),
+                  ),
+                  child: InkWell(
+                    key: const Key('admin-products-promo-programs-filter'),
+                    onTap: () => unawaited(_openPromoProgramsFilter()),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            selectedProgramIds.isEmpty
+                                ? (promoProgramsAsync.isLoading
+                                    ? 'جاري التحميل…'
+                                    : 'كل البرامج')
+                                : '${selectedProgramIds.length} برنامج محدد',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: selectedProgramIds.isEmpty
+                                  ? FontWeight.w600
+                                  : FontWeight.w800,
+                              color: selectedProgramIds.isEmpty
+                                  ? palette.muted
+                                  : palette.accent,
+                            ),
+                          ),
+                        ),
+                        if (selectedProgramIds.isNotEmpty)
+                          Container(
+                            margin: const EdgeInsetsDirectional.only(end: 4),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: palette.accent.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '${selectedProgramIds.length}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w900,
+                                fontSize: 12,
+                                color: palette.accent,
+                              ),
+                            ),
+                          ),
+                        const Icon(Icons.arrow_drop_down_rounded),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -4227,7 +4497,11 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
           ),
           const SizedBox(height: 12),
           Expanded(
-            child: productsAsync.when(
+            child: () {
+              final sourceAsync = selectedProgramIds.isEmpty
+                  ? productsAsync
+                  : ref.watch(adminPromoFilteredProductsProvider);
+              return sourceAsync.when(
               loading: () => const Center(child: CircularProgressIndicator()),
               error: (err, stack) =>
                   Center(child: Text(l10n.adminErrorOccurred('$err'))),
@@ -4235,7 +4509,10 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                 final products = _applyExtraFilters(rawProducts);
                 if (products.isEmpty) {
                   return Center(
-                      child: Text(l10n.adminNoProducts,
+                      child: Text(
+                          selectedProgramIds.isEmpty
+                              ? l10n.adminNoProducts
+                              : 'لا توجد أصناف في برامج الترويج المحددة',
                           style:
                               TextStyle(fontSize: 18, color: palette.muted)));
                 }
@@ -4532,7 +4809,8 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                       );
                     });
               },
-            ),
+            );
+            }(),
           ),
         ],
       ),

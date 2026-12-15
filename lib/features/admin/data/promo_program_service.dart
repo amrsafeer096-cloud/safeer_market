@@ -165,6 +165,42 @@ class PromoProgramService {
     return List<Map<String, dynamic>>.from(rows);
   }
 
+  /// Active/approved/draft programs with barcodes for Product Management filter.
+  Future<List<PromoProgramFilterOption>> listProgramsForMagazineFilter({
+    int limit = 100,
+  }) async {
+    final rows = await _client
+        .from('promo_programs')
+        .select(
+          'id, description, status, fujitsu_prom_id, '
+          'promo_program_items(barcode)',
+        )
+        .inFilter('status', const ['approved', 'saved_fujitsu', 'draft'])
+        .order('created_at', ascending: false)
+        .limit(limit);
+
+    final out = <PromoProgramFilterOption>[];
+    for (final row in List<Map<String, dynamic>>.from(rows)) {
+      final items = row['promo_program_items'];
+      final barcodes = <String>{};
+      if (items is List) {
+        for (final item in items) {
+          if (item is! Map) continue;
+          final barcode = '${item['barcode'] ?? ''}'.trim();
+          if (barcode.isNotEmpty) barcodes.add(barcode);
+        }
+      }
+      out.add(PromoProgramFilterOption(
+        id: '${row['id']}',
+        description: '${row['description'] ?? ''}'.trim(),
+        status: '${row['status'] ?? ''}',
+        fujitsuPromId: int.tryParse('${row['fujitsu_prom_id'] ?? ''}'),
+        barcodes: barcodes,
+      ));
+    }
+    return out;
+  }
+
   /// Poll until Fujitsu create finishes (or timeout / failed).
   Future<Map<String, dynamic>> waitForFujitsuSave(
     String programId, {
@@ -212,6 +248,32 @@ class PromoProgramService {
     throw StateError(
       'انتهت مهلة انتظار الاعتماد — تأكد أن sync_promos_to_fujitsu.py يعمل',
     );
+  }
+}
+
+/// Compact program row for the Product Management multi-select filter.
+class PromoProgramFilterOption {
+  const PromoProgramFilterOption({
+    required this.id,
+    required this.description,
+    required this.status,
+    required this.fujitsuPromId,
+    required this.barcodes,
+  });
+
+  final String id;
+  final String description;
+  final String status;
+  final int? fujitsuPromId;
+  final Set<String> barcodes;
+
+  int get itemCount => barcodes.length;
+
+  String get label {
+    final no = fujitsuPromId;
+    final desc = description.isEmpty ? 'برنامج ترويج' : description;
+    if (no != null) return '#$no - $desc';
+    return desc;
   }
 }
 
