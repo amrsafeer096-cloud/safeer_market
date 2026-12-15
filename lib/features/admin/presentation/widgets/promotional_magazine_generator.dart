@@ -28,9 +28,11 @@ import '../../data/promo_brand_ad_models.dart';
 import '../../data/promo_magazine_branding_store.dart';
 import '../../data/promo_magazine_studio_models.dart';
 import '../../data/promo_white_bg_cutout.dart';
+import '../../domain/product_search_filter.dart';
 
 part 'promo_brand_zone_widgets.dart';
 part 'promo_magazine_history.dart';
+part 'promo_magazine_pickers.dart';
 
 /// Safeer Market branch line printed on every flyer page.
 const _branchAddress =
@@ -494,6 +496,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   var _historyLocked = false;
   Timer? _historyDebounce;
   final _studioFocusNode = FocusNode();
+  final _canvasPanLock = ValueNotifier<bool>(false);
 
   static String _categorySortKey(Product p) {
     final main = MainCategories.byProductCategory(p.category);
@@ -671,6 +674,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _brandSaveTimer?.cancel();
     _historyDebounce?.cancel();
     _studioFocusNode.dispose();
+    _canvasPanLock.dispose();
     if (_brandDirty) _enqueueBrandSave();
     _coverTitleCtrl.dispose();
     super.dispose();
@@ -1628,7 +1632,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       }
       if (_productById(id) == null) continue;
       clean.add(id);
-      if (clean.length == 4) break;
+      if (clean.length >= 12) break;
     }
     if (clean.length < 2) return;
     for (final id in clean) {
@@ -1726,7 +1730,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         if (used.contains(seed.id)) continue;
         final cluster = <Product>[seed];
         for (final other in sorted) {
-          if (cluster.length >= 4) break;
+          if (cluster.length >= 12) break;
           if (other.id == seed.id || used.contains(other.id)) continue;
           if (sameCategory &&
               _categorySortKey(other) != _categorySortKey(seed)) {
@@ -1761,7 +1765,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (id == null) return;
     final existing = _mergeGroupFor(id);
     final base = existing == null ? <String>[id] : List<String>.from(existing);
-    final room = 4 - base.length;
+    final room = 12 - base.length;
     final primary = _productById(base.first);
     final others = [
       for (final product in _currentPageSlotProducts())
@@ -1778,7 +1782,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('دمج في كارت واحد'),
-          content: const Text('الكارت وصل للحد الأقصى: 4 أصناف.'),
+          content: const Text('الكارت وصل للحد الأقصى: 12 صنفاً.'),
           actions: [
             FilledButton(
               onPressed: () => Navigator.pop(ctx),
@@ -1807,7 +1811,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             Text(
-                              'يمكن إضافة $room أصناف كحد أقصى (الإجمالي 4).',
+                              'يمكن دمج حتى 12 نوعاً في كارت واحد (متبقي $room).',
                               style:
                                   const TextStyle(fontWeight: FontWeight.w700),
                             ),
@@ -2780,12 +2784,175 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     });
   }
 
+  void _setSelectedCardBg(Color? color, {bool clear = false}) {
+    final id = _selectedProductId;
+    if (id == null) return;
+    _pushHistory();
+    setState(() {
+      final prev = _itemOverrides[id] ?? const PromoItemOverride();
+      _itemOverrides[id] = prev.copyWith(
+        cardBgColor: color,
+        clearCardBg: clear,
+      );
+    });
+  }
+
+  void _applyCardBgToPage(Color color) {
+    final slots = _currentPageSlotProducts();
+    if (slots.isEmpty) return;
+    _pushHistory();
+    setState(() {
+      for (final product in slots) {
+        final prev = _itemOverrides[product.id] ?? const PromoItemOverride();
+        _itemOverrides[product.id] = prev.copyWith(cardBgColor: color);
+      }
+    });
+  }
+
+  void _toggleSelectedPopOut() {
+    final id = _selectedProductId;
+    if (id == null) return;
+    _pushHistory();
+    setState(() {
+      final prev = _itemOverrides[id] ?? const PromoItemOverride();
+      final next = prev.isPoppedOut == true ? false : true;
+      _itemOverrides[id] = prev.copyWith(isPoppedOut: next);
+    });
+  }
+
+  void _applyAlternatingPopOut() {
+    final slots = _currentPageSlotProducts();
+    if (slots.isEmpty) return;
+    _pushHistory();
+    setState(() {
+      for (var i = 0; i < slots.length; i++) {
+        final id = slots[i].id;
+        final prev = _itemOverrides[id] ?? const PromoItemOverride();
+        _itemOverrides[id] = prev.copyWith(isPoppedOut: i.isEven);
+      }
+    });
+  }
+
+  Future<void> _openCardColorPicker() async {
+    final id = _selectedProductId;
+    if (id == null) return;
+    final initial =
+        _itemOverrides[id]?.cardBgColor ?? const Color(0xFFFFFFFF);
+    final picked = await showDialog<Color>(
+      context: context,
+      builder: (ctx) => _HsvColorPickerDialog(initial: initial),
+    );
+    if (picked == null || !mounted) return;
+    _setSelectedCardBg(picked);
+  }
+
+  void _nudgeBrandPlacement(double dx, double dy) {
+    final page = _pageIndex;
+    final zoneId = _effectiveZone(page);
+    final productId = _selectedProductId;
+    if (zoneId == null || productId == null) return;
+    final zone = _brandConfig(page).zone(zoneId);
+    if (!zone.productIds.contains(productId)) return;
+    PromoZoneItemPlacement? current;
+    for (final placement in zone.placements) {
+      if (placement.productId == productId) {
+        current = placement;
+        break;
+      }
+    }
+    current ??= PromoZoneItemPlacement(productId: productId);
+    _updatePlacement(
+      page,
+      zoneId,
+      productId,
+      (placement) => placement.copyWith(
+        x: (placement.x + dx).clamp(0.0, 1.0),
+        y: (placement.y + dy).clamp(0.0, 1.0),
+      ),
+      debounceHistory: false,
+    );
+  }
+
+  void _nudgeBrandOverlay(String overlayId, double dx, double dy) {
+    final page = _pageIndex;
+    final zoneId = _effectiveZone(page);
+    if (zoneId == null) return;
+    _updateOverlay(
+      page,
+      zoneId,
+      overlayId,
+      (current) => current.copyWith(
+        x: (current.x + dx).clamp(0.0, 1.0),
+        y: (current.y + dy).clamp(0.0, 1.0),
+      ),
+    );
+  }
+
+  Widget _nudgePad({
+    required VoidCallback onUp,
+    required VoidCallback onDown,
+    required VoidCallback onLeft,
+    required VoidCallback onRight,
+    VoidCallback? onUpFine,
+    VoidCallback? onDownFine,
+    VoidCallback? onLeftFine,
+    VoidCallback? onRightFine,
+  }) {
+    Widget btn(IconData icon, VoidCallback? coarse, VoidCallback? fine) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: '5px',
+            visualDensity: VisualDensity.compact,
+            onPressed: coarse,
+            icon: Icon(icon, size: 18),
+          ),
+          if (fine != null)
+            TextButton(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                minimumSize: const Size(28, 22),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: fine,
+              child: const Text('1', style: TextStyle(fontSize: 10)),
+            ),
+        ],
+      );
+    }
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        btn(Icons.arrow_back, onLeft, onLeftFine),
+        Column(
+          children: [
+            btn(Icons.arrow_upward, onUp, onUpFine),
+            btn(Icons.arrow_downward, onDown, onDownFine),
+          ],
+        ),
+        btn(Icons.arrow_forward, onRight, onRightFine),
+      ],
+    );
+  }
+
   Widget _buildItemTools() {
     final id = _selectedProductId;
     if (id == null) return const SizedBox.shrink();
-    final hero = _itemOverrides[id]?.hero ?? false;
+    final override = _itemOverrides[id];
+    final hero = override?.hero ?? false;
     final mergedCount = _mergeGroupFor(id)?.length ?? 0;
     final merged = mergedCount > 1;
+    final cardBg = override?.cardBgColor;
+    final popped = override?.isPoppedOut == true;
+    final page = _pageIndex;
+    final zoneId = _effectiveZone(page);
+    final zone = zoneId == null ? null : _brandConfig(page).zone(zoneId);
+    final inFreeZone = zone != null &&
+        zone.placementMode == PromoZonePlacementMode.freeDrag &&
+        zone.productIds.contains(id);
     return Padding(
       padding: const EdgeInsets.fromLTRB(2, 4, 2, 8),
       child: Column(
@@ -2832,6 +2999,98 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                 ),
               ),
             ),
+          Text(
+            'لون خلفية الكارت',
+            style: TextStyle(
+              fontWeight: FontWeight.w900,
+              color: context.palette.muted,
+              fontSize: 12,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final swatch in promoCardColorSwatches)
+                Tooltip(
+                  message: swatch.$1,
+                  child: InkWell(
+                    onTap: () => _setSelectedCardBg(Color(swatch.$2)),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: Color(swatch.$2),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: cardBg?.toARGB32() == swatch.$2
+                              ? const Color(0xFF2563EB)
+                              : Colors.black26,
+                          width: cardBg?.toARGB32() == swatch.$2 ? 2.5 : 1,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () => unawaited(_openCardColorPicker()),
+                icon: const Icon(Icons.gradient_rounded, size: 16),
+                label: const Text('مربع الألوان المتدرج'),
+              ),
+              if (cardBg != null) ...[
+                TextButton(
+                  onPressed: () => _setSelectedCardBg(null, clear: true),
+                  child: const Text('إعادة أبيض'),
+                ),
+                TextButton(
+                  onPressed: () => _applyCardBgToPage(cardBg),
+                  child: const Text('تطبيق اللون على كل كروت الصفحة'),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text(
+              'تضخيم وبروز الكارت (3D Pop-Out)',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+            ),
+            value: popped,
+            onChanged: (_) => _toggleSelectedPopOut(),
+          ),
+          OutlinedButton.icon(
+            onPressed: _applyAlternatingPopOut,
+            icon: const Icon(Icons.view_week_rounded, size: 16),
+            label: const Text('نمط تبادلي 3D (كارت بارز / كارت عادي)'),
+          ),
+          if (inFreeZone) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'تحريك دقيق',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+            ),
+            _nudgePad(
+              onUp: () => _nudgeBrandPlacement(0, -5 / _pageH),
+              onDown: () => _nudgeBrandPlacement(0, 5 / _pageH),
+              onLeft: () => _nudgeBrandPlacement(-5 / _pageW, 0),
+              onRight: () => _nudgeBrandPlacement(5 / _pageW, 0),
+              onUpFine: () => _nudgeBrandPlacement(0, -1 / _pageH),
+              onDownFine: () => _nudgeBrandPlacement(0, 1 / _pageH),
+              onLeftFine: () => _nudgeBrandPlacement(-1 / _pageW, 0),
+              onRightFine: () => _nudgeBrandPlacement(1 / _pageW, 0),
+            ),
+          ],
           Wrap(
             spacing: 4,
             runSpacing: 0,
@@ -3337,22 +3596,27 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       );
     }
     final scale = _canvasZoom.scale;
-    return InteractiveViewer(
-      constrained: false,
-      scaleEnabled: false,
-      panEnabled: true,
-      alignment: Alignment.center,
-      boundaryMargin: const EdgeInsets.all(120),
-      minScale: 1,
-      maxScale: 1,
-      child: SizedBox(
-        width: _pageW * scale,
-        height: _pageH * scale,
-        child: FittedBox(
-          fit: BoxFit.fill,
-          child: canvas,
-        ),
-      ),
+    return ValueListenableBuilder<bool>(
+      valueListenable: _canvasPanLock,
+      builder: (context, locked, _) {
+        return InteractiveViewer(
+          constrained: false,
+          scaleEnabled: false,
+          panEnabled: !locked,
+          alignment: Alignment.center,
+          boundaryMargin: const EdgeInsets.all(120),
+          minScale: 1,
+          maxScale: 1,
+          child: SizedBox(
+            width: _pageW * scale,
+            height: _pageH * scale,
+            child: FittedBox(
+              fit: BoxFit.fill,
+              child: canvas,
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -3858,6 +4122,29 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
               (current) => current.copyWith(oldPriceText: value),
             ),
           ),
+          const SizedBox(height: 4),
+          const Text(
+            'تحريك الشارة',
+            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+          ),
+          _nudgePad(
+            onUp: () =>
+                _nudgeBrandOverlay(overlay.id, 0, -5 / _pageH),
+            onDown: () =>
+                _nudgeBrandOverlay(overlay.id, 0, 5 / _pageH),
+            onLeft: () =>
+                _nudgeBrandOverlay(overlay.id, -5 / _pageW, 0),
+            onRight: () =>
+                _nudgeBrandOverlay(overlay.id, 5 / _pageW, 0),
+            onUpFine: () =>
+                _nudgeBrandOverlay(overlay.id, 0, -1 / _pageH),
+            onDownFine: () =>
+                _nudgeBrandOverlay(overlay.id, 0, 1 / _pageH),
+            onLeftFine: () =>
+                _nudgeBrandOverlay(overlay.id, -1 / _pageW, 0),
+            onRightFine: () =>
+                _nudgeBrandOverlay(overlay.id, 1 / _pageW, 0),
+          ),
           const SizedBox(height: 8),
         ],
       ],
@@ -4036,72 +4323,32 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
 
   Future<void> _pickZoneProducts(int page, PromoBrandZoneId zoneId) async {
     final zone = _brandConfig(page).zone(zoneId);
-    final selected = zone.productIds.toSet();
-    final items = <Product>[..._visibleProducts];
-    final seen = items.map((product) => product.id).toSet();
+    final magazineItems = <Product>[..._visibleProducts];
+    final magazineSeen = magazineItems.map((p) => p.id).toSet();
     for (final id in zone.productIds) {
-      if (seen.add(id)) {
+      if (magazineSeen.add(id)) {
         final product = _productById(id);
-        if (product != null) items.add(product);
+        if (product != null) magazineItems.add(product);
       }
+    }
+    final catalogItems = <Product>[];
+    final catalogSeen = <String>{};
+    for (final product in _orderedProducts) {
+      if (catalogSeen.add(product.id)) catalogItems.add(product);
+    }
+    for (final product in widget.products) {
+      if (catalogSeen.add(product.id)) catalogItems.add(product);
     }
     if (!mounted) return;
     final result = await showDialog<List<String>>(
       context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setLocal) {
-            return AlertDialog(
-              title: const Text('إضافة أصناف للمنطقة'),
-              content: SizedBox(
-                width: 440,
-                height: 460,
-                child: items.isEmpty
-                    ? const Center(child: Text('لا توجد أصناف ظاهرة'))
-                    : ListView(
-                        children: [
-                          for (final product in items)
-                            CheckboxListTile(
-                              dense: true,
-                              value: selected.contains(product.id),
-                              title: Text(
-                                product.name,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              subtitle: Text(
-                                '${_magazineOfferPrice(product).toStringAsFixed(2)} ج.م',
-                              ),
-                              onChanged: (checked) {
-                                setLocal(() {
-                                  if (checked == true) {
-                                    selected.add(product.id);
-                                  } else {
-                                    selected.remove(product.id);
-                                  }
-                                });
-                              },
-                            ),
-                        ],
-                      ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('إلغاء'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(ctx, [
-                    for (final product in items)
-                      if (selected.contains(product.id)) product.id,
-                  ]),
-                  child: const Text('حفظ'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      builder: (ctx) => _ZoneProductPickerDialog(
+        magazineItems: magazineItems,
+        catalogItems: catalogItems,
+        initialSelected: zone.productIds.toSet(),
+        priceOf: _magazineOfferPrice,
+        categoryOf: _categorySortKey,
+      ),
     );
     if (!mounted || result == null) return;
     _applyZoneProducts(page, zoneId, result);
@@ -4857,6 +5104,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                                   x,
                                                                   y,
                                                                 );
+                                                              },
+                                                              onDragActiveChanged:
+                                                                  (active) {
+                                                                _canvasPanLock
+                                                                    .value = active;
                                                               },
                                                             )
                                                           : _FlyerPage(
@@ -6024,58 +6276,99 @@ class _FlyerProductCard extends StatelessWidget {
         itemOverride?.hideOldPrice == true ? null : listPrice;
     final showDiscount = pct > 0 && itemOverride?.hideDiscountBadge != true;
 
+    final cardBg = itemOverride?.cardBgColor ?? Colors.white;
+    final darkCard = _isDarkCardBg(cardBg);
+    final fg = darkCard ? Colors.white : _titleNavy;
+    final pop = itemOverride?.isPoppedOut;
+    final popScale = pop == true ? 1.10 : (pop == false ? 0.95 : 1.0);
+    final popShadow = pop == true
+        ? <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.28),
+              blurRadius: 22,
+              offset: const Offset(0, 10),
+            ),
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.12),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
+            ),
+          ]
+        : (pop == false
+            ? <BoxShadow>[
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.06),
+                  blurRadius: 2,
+                  offset: const Offset(0, 1),
+                ),
+              ]
+            : const <BoxShadow>[]);
+
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
-      child: Container(
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: selected
-                ? (swapMode ? const Color(0xFFF59E0B) : const Color(0xFF2563EB))
-                : _cardBorder,
-            width: selected ? 3 : 1.2,
+      child: Transform.scale(
+        scale: popScale,
+        child: Container(
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: selected
+                  ? (swapMode
+                      ? const Color(0xFFF59E0B)
+                      : const Color(0xFF2563EB))
+                  : (pop == true
+                      ? Colors.white.withValues(alpha: 0.85)
+                      : _cardBorder),
+              width: selected ? 3 : (pop == true ? 1.6 : 1.2),
+            ),
+            boxShadow: popShadow,
           ),
-        ),
-        clipBehavior: Clip.hardEdge,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              flex: 56,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  const ColoredBox(color: Colors.white),
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      8,
-                      showRibbon ? 26 : (badge == null ? 8 : 22),
-                      8,
-                      4,
+          clipBehavior: Clip.hardEdge,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                flex: 56,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ColoredBox(color: cardBg),
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        8,
+                        showRibbon ? 26 : (badge == null ? 8 : 22),
+                        8,
+                        4,
+                      ),
+                      child: Transform.scale(
+                        scale: zoom.toDouble(),
+                        child: merged
+                            ? _MergedVariantArt(
+                                products: variants,
+                                overrides: variantOverrides,
+                              )
+                            : itemOverride?.cutoutBytes != null
+                                ? Image.memory(
+                                    itemOverride!.cutoutBytes!,
+                                    fit: BoxFit.contain,
+                                    gaplessPlayback: true,
+                                  )
+                                : itemOverride?.customImageBytes != null
+                                    ? Image.memory(
+                                        itemOverride!.customImageBytes!,
+                                        fit: BoxFit.contain,
+                                      )
+                                    : ProductImage(
+                                        imageUrl: product.hasValidImageUrl
+                                            ? product.imageUrl
+                                            : null,
+                                        fit: BoxFit.contain,
+                                        placeholderBackground: false,
+                                      ),
+                      ),
                     ),
-                    child: Transform.scale(
-                      scale: zoom.toDouble(),
-                      child: merged
-                          ? _MergedVariantArt(
-                              products: variants,
-                              overrides: variantOverrides,
-                            )
-                          : itemOverride?.customImageBytes != null
-                              ? Image.memory(
-                                  itemOverride!.customImageBytes!,
-                                  fit: BoxFit.contain,
-                                )
-                              : ProductImage(
-                                  imageUrl: product.hasValidImageUrl
-                                      ? product.imageUrl
-                                      : null,
-                                  fit: BoxFit.contain,
-                                  placeholderBackground: false,
-                                ),
-                    ),
-                  ),
                   if (showRibbon)
                     Positioned(
                       top: 0,
@@ -6173,7 +6466,7 @@ class _FlyerProductCard extends StatelessWidget {
                             fontWeight: FontWeight.w800,
                             fontSize: nameSize.toDouble(),
                             height: 1.15,
-                            color: _titleNavy,
+                            color: fg,
                           ),
                         ),
                       ),
@@ -6257,6 +6550,7 @@ class _FlyerProductCard extends StatelessWidget {
               ),
             ),
           ],
+        ),
         ),
       ),
     );
@@ -6390,7 +6684,7 @@ class _MergedVariantArt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final count = products.length.clamp(2, 4);
+    final count = products.length.clamp(2, 12);
     final shown = products.take(count).toList();
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -6399,9 +6693,18 @@ class _MergedVariantArt extends StatelessWidget {
         if (!width.isFinite || !height.isFinite || width <= 0 || height <= 0) {
           return const SizedBox.shrink();
         }
-        final tileW = (width / (1 + (count - 1) * 0.55)).clamp(28.0, width);
-        final tileH = height * 0.9;
-        final step = tileW * 0.55;
+        // Dynamic overlap: more bottles → tighter step so the lineup fits.
+        final overlap = count <= 3
+            ? 0.58
+            : count <= 5
+                ? 0.48
+                : count <= 7
+                    ? 0.40
+                    : 0.34;
+        final tileW =
+            (width / (1 + (count - 1) * overlap)).clamp(22.0, width);
+        final tileH = height * 0.92;
+        final step = tileW * overlap;
         final total = tileW + step * (count - 1);
         final start = ((width - total) / 2).clamp(0.0, width);
         final paintOrder = <int>[
@@ -6414,7 +6717,7 @@ class _MergedVariantArt extends StatelessWidget {
             for (final index in paintOrder)
               Positioned(
                 left: start + index * step,
-                top: ((height - tileH) / 2) + (index.isEven ? 0 : 3),
+                top: ((height - tileH) / 2) + (index.isEven ? 0 : 2),
                 width: tileW,
                 height: tileH,
                 child: _variantTile(shown[index]),
@@ -6434,13 +6737,13 @@ class _MergedVariantArt extends StatelessWidget {
             cutout,
             fit: BoxFit.contain,
             gaplessPlayback: true,
-            filterQuality: FilterQuality.medium,
+            filterQuality: FilterQuality.high,
           )
         : custom != null
             ? Image.memory(
                 custom,
                 fit: BoxFit.contain,
-                colorBlendMode: BlendMode.multiply,
+                filterQuality: FilterQuality.high,
               )
             : ProductImage(
                 imageUrl: product.hasValidImageUrl ? product.imageUrl : null,
@@ -6451,9 +6754,9 @@ class _MergedVariantArt extends StatelessWidget {
       decoration: BoxDecoration(
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: hasCutout ? 0.22 : 0.10),
-            blurRadius: hasCutout ? 10 : 5,
-            offset: const Offset(1.2, 2.2),
+            color: Colors.black.withValues(alpha: hasCutout ? 0.24 : 0.08),
+            blurRadius: hasCutout ? 12 : 4,
+            offset: const Offset(1.5, 3),
           ),
         ],
       ),

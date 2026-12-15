@@ -4,11 +4,13 @@ import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 
 /// Converts near-white background pixels (edge-flooded) to transparent alpha
-/// so supermarket catalog photos can sit on brand artwork as cutouts.
+/// so supermarket catalog photos can sit on brand artwork / merged cards as
+/// crisp cutouts. Only border-connected white is removed so logos and white
+/// print on packs stay sharp and vibrant.
 Uint8List? removeWhiteBackground(
   Uint8List bytes, {
-  int whiteThreshold = 240,
-  int softEdge = 12,
+  int whiteThreshold = 244,
+  int softEdge = 3,
 }) {
   try {
     final decoded = img.decodeImage(bytes);
@@ -61,12 +63,15 @@ Uint8List? removeWhiteBackground(
         if (!visited[i]) continue;
         final p = image.getPixel(x, y);
         final minC = [p.r, p.g, p.b].reduce((a, b) => a < b ? a : b);
-        // Soft fade near threshold so edges aren't jagged.
-        final alpha = minC >= whiteThreshold + softEdge
-            ? 0
-            : ((whiteThreshold + softEdge - minC) * 255 / softEdge)
-                .round()
-                .clamp(0, 255);
+        // Hard cut for pure white; tiny soft edge only at the threshold rim.
+        final int alpha;
+        if (softEdge <= 0 || minC >= whiteThreshold) {
+          alpha = 0;
+        } else {
+          alpha = ((whiteThreshold - minC) * 255 / softEdge)
+              .round()
+              .clamp(0, 255);
+        }
         image.setPixelRgba(x, y, p.r.toInt(), p.g.toInt(), p.b.toInt(), alpha);
       }
     }
@@ -83,4 +88,5 @@ Future<Uint8List?> removeWhiteBackgroundAsync(Uint8List bytes) {
   return compute(_cutoutIsolate, bytes);
 }
 
-Uint8List? _cutoutIsolate(Uint8List bytes) => removeWhiteBackground(bytes);
+Uint8List? _cutoutIsolate(Uint8List bytes) =>
+    removeWhiteBackground(bytes, whiteThreshold: 244, softEdge: 3);

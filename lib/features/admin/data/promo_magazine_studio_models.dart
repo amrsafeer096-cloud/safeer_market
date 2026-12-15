@@ -72,6 +72,19 @@ enum PromoBleedFit {
   final String label;
 }
 
+/// Curated supermarket card background swatches for the magazine studio.
+const promoCardColorSwatches = <(String, int)>[
+  ('أبيض ناصع', 0xFFFFFFFF),
+  ('كريمي دافئ', 0xFFFFFBEB),
+  ('ذهبي فاتح', 0xFFFEF3C7),
+  ('سماوي هادئ', 0xFFE0F2FE),
+  ('نعناعي', 0xFFDCFCE7),
+  ('وردي ناعم', 0xFFFCE7F3),
+  ('أحمر عروض', 0xFFFEE2E2),
+  ('كحلي فاخر', 0xFF0F172A),
+  ('أسود عصري', 0xFF18181B),
+];
+
 /// Magazine-only display overrides for one product (not written to DB).
 class PromoItemOverride {
   const PromoItemOverride({
@@ -84,6 +97,8 @@ class PromoItemOverride {
     this.cutoutBytes,
     this.imageZoom = 1.0,
     this.hero = false,
+    this.cardBgColor,
+    this.isPoppedOut,
   });
 
   final String? displayName;
@@ -98,6 +113,12 @@ class PromoItemOverride {
   final double imageZoom;
   final bool hero;
 
+  /// Custom card fill; null keeps the default white card.
+  final Color? cardBgColor;
+
+  /// `true` = 3D pop-out, `false` = recessed, `null` = normal scale.
+  final bool? isPoppedOut;
+
   PromoItemOverride copyWith({
     String? displayName,
     String? ribbon,
@@ -108,10 +129,14 @@ class PromoItemOverride {
     Uint8List? cutoutBytes,
     double? imageZoom,
     bool? hero,
+    Color? cardBgColor,
+    bool? isPoppedOut,
     bool clearName = false,
     bool clearRibbon = false,
     bool clearImage = false,
     bool clearCutout = false,
+    bool clearCardBg = false,
+    bool clearPopOut = false,
   }) {
     return PromoItemOverride(
       displayName: clearName ? null : (displayName ?? this.displayName),
@@ -124,6 +149,8 @@ class PromoItemOverride {
       cutoutBytes: clearCutout ? null : (cutoutBytes ?? this.cutoutBytes),
       imageZoom: imageZoom ?? this.imageZoom,
       hero: hero ?? this.hero,
+      cardBgColor: clearCardBg ? null : (cardBgColor ?? this.cardBgColor),
+      isPoppedOut: clearPopOut ? null : (isPoppedOut ?? this.isPoppedOut),
     );
   }
 
@@ -138,6 +165,8 @@ class PromoItemOverride {
         if (cutoutBytes != null) 'cutoutB64': base64Encode(cutoutBytes!),
         'imageZoom': imageZoom,
         'hero': hero,
+        if (cardBgColor != null) 'cardBgColor': cardBgColor!.toARGB32(),
+        if (isPoppedOut != null) 'isPoppedOut': isPoppedOut,
       };
 
   factory PromoItemOverride.fromJson(Map<String, dynamic> json) {
@@ -155,6 +184,18 @@ class PromoItemOverride {
         cutout = base64Decode(cutB64);
       } catch (_) {}
     }
+    Color? cardBg;
+    final rawBg = json['cardBgColor'];
+    if (rawBg is int) {
+      cardBg = Color(rawBg);
+    } else if (rawBg is num) {
+      cardBg = Color(rawBg.toInt());
+    }
+    bool? popOut;
+    if (json.containsKey('isPoppedOut')) {
+      popOut = json['isPoppedOut'] == true;
+      if (json['isPoppedOut'] == false) popOut = false;
+    }
     return PromoItemOverride(
       displayName: json['displayName']?.toString(),
       ribbon: json['ribbon']?.toString(),
@@ -165,6 +206,8 @@ class PromoItemOverride {
       cutoutBytes: cutout,
       imageZoom: (json['imageZoom'] as num?)?.toDouble() ?? 1.0,
       hero: json['hero'] == true,
+      cardBgColor: cardBg,
+      isPoppedOut: popOut,
     );
   }
 }
