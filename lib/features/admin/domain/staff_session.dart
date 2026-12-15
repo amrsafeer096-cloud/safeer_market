@@ -1,5 +1,8 @@
-/// A staff member authenticated into the admin dashboard (separate from the
-/// Supabase Auth account that opened the app).
+/// Active dashboard staff member for the current shift (separate from the
+/// device's Supabase Auth account that opened the app).
+///
+/// All Reception / Preparer / Driver attribution MUST read from this session
+/// — never from a stale `auth.currentUser` left by a previous employee.
 class StaffSession {
   const StaffSession({
     required this.id,
@@ -7,6 +10,9 @@ class StaffSession {
     required this.role,
     required this.username,
     this.phone,
+    this.profileId,
+    this.email,
+    this.deviceUserId,
   });
 
   final String id;
@@ -16,6 +22,15 @@ class StaffSession {
   final String role;
   final String username;
   final String? phone;
+
+  /// Linked Supabase Auth / profiles id when the staff row is tied to an email.
+  final String? profileId;
+
+  /// Linked Auth email (when [profileId] resolves).
+  final String? email;
+
+  /// Device Auth user id captured at staff login (for diagnostics).
+  final String? deviceUserId;
 
   bool get isAdmin => role == 'admin';
   bool get isTaker => role == 'taker';
@@ -48,8 +63,6 @@ class StaffSession {
   bool get canOpenSystemMenu => isAdmin;
 
   /// Top tabs plus (for admin) the system sidebar sections.
-  /// Without this, tapping sidebar items was immediately reset because
-  /// only [allowedTabs] were treated as valid.
   bool canOpenMenu(int menu) {
     if (allowedTabs.contains(menu)) return true;
     return canOpenSystemMenu && systemSidebarMenus.contains(menu);
@@ -66,12 +79,18 @@ class StaffSession {
         _ => role,
       };
 
+  /// Pill text: `الموظف النشط: الاسم • الدور`
+  String get activeBadgeLabel => 'الموظف النشط: $name • $roleLabel';
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
         'role': role,
         'username': username,
         if (phone != null) 'phone': phone,
+        if (profileId != null) 'profileId': profileId,
+        if (email != null) 'email': email,
+        if (deviceUserId != null) 'deviceUserId': deviceUserId,
       };
 
   factory StaffSession.fromJson(Map<String, dynamic> json) => StaffSession(
@@ -80,5 +99,12 @@ class StaffSession {
         role: '${json['role'] ?? ''}',
         username: '${json['username'] ?? ''}',
         phone: json['phone']?.toString(),
+        profileId: json['profileId']?.toString() ?? json['profile_id']?.toString(),
+        email: json['email']?.toString(),
+        deviceUserId:
+            json['deviceUserId']?.toString() ?? json['device_user_id']?.toString(),
       );
 }
+
+/// Alias used by newer call sites — same type as [StaffSession].
+typedef ActiveStaffSession = StaffSession;

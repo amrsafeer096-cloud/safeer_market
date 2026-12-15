@@ -1,4 +1,5 @@
 import 'entities/order_status.dart';
+import 'order_hold_switch.dart';
 import 'order_prep_timer.dart';
 import '../../orders/domain/order_payment.dart';
 import 'order_rating.dart';
@@ -585,11 +586,8 @@ ReportTable _preparers(
     ..sort((a, b) => b.value.length.compareTo(a.value.length));
 
   Duration? prepTime(Map<String, dynamic> o) {
-    final created = _time(o['created_at']);
-    final done = _time(o['prep_completed_at']);
-    if (created == null || done == null) return null;
-    final d = done.difference(created);
-    return d.isNegative ? Duration.zero : d;
+    // Net of official hold — hold time never counts against punctuality.
+    return orderNetPrepDuration(o, now: now, completedAt: _time(o['prep_completed_at']));
   }
 
   bool late(Map<String, dynamic> o) {
@@ -648,13 +646,13 @@ ReportTable _preparerScores(List<Map<String, dynamic>> orders) {
     });
 
   Duration? durationOf(Map<String, dynamic> o) {
+    // Prefer stored net duration (already hold-adjusted after migration).
     final secs = _num(o['prep_duration_seconds']);
     if (secs > 0) return Duration(seconds: secs.round());
-    final started = _time(o['prep_started_at']) ?? _time(o['created_at']);
-    final done = _time(o['prep_completed_at']);
-    if (started == null || done == null) return null;
-    final d = done.difference(started);
-    return d.isNegative ? Duration.zero : d;
+    return orderNetPrepDuration(
+      o,
+      completedAt: _time(o['prep_completed_at']),
+    );
   }
 
   final allScores = [

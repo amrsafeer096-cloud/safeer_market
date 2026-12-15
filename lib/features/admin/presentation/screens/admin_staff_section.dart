@@ -52,6 +52,7 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
     if (result == null || !mounted) return;
     try {
       final service = ref.read(systemAdminServiceProvider);
+      String staffId = existing?.id ?? '';
       if (existing == null) {
         await service.addStaff(
           name: result.name,
@@ -60,6 +61,13 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
           username: result.username,
           password: result.password!,
         );
+        // Resolve the new row id for optional email linking.
+        final members = await service.staff(roles: [widget.role]);
+        final created = members.where(
+          (m) =>
+              m.username?.toLowerCase() == result.username.toLowerCase(),
+        );
+        staffId = created.isEmpty ? '' : created.first.id;
       } else {
         await service.updateStaff(
           id: existing.id,
@@ -68,6 +76,16 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
           username: result.username,
           password: result.password,
         );
+      }
+      if (staffId.isNotEmpty) {
+        final email = result.email?.trim() ?? '';
+        if (email.isEmpty) {
+          if (existing?.profileId != null) {
+            await service.linkStaffProfile(staffId: staffId, clear: true);
+          }
+        } else {
+          await service.linkStaffProfile(staffId: staffId, email: email);
+        }
       }
       ref.invalidate(adminStaffMembersProvider);
       if (mounted) {
@@ -344,6 +362,7 @@ class _StaffFormResult {
     required this.phone,
     required this.username,
     this.password,
+    this.email,
   });
 
   final String name;
@@ -352,6 +371,9 @@ class _StaffFormResult {
 
   /// Null on edit when the password field is left blank (keep current).
   final String? password;
+
+  /// Linked Auth email; empty clears the staff↔profile link.
+  final String? email;
 }
 
 class _StaffCredentialsDialog extends StatefulWidget {
@@ -371,6 +393,8 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
   late final _phone = TextEditingController(text: widget.existing?.phone ?? '');
   late final _username =
       TextEditingController(text: widget.existing?.username ?? '');
+  late final _email =
+      TextEditingController(text: widget.existing?.email ?? '');
   final _password = TextEditingController();
   var _obscure = true;
 
@@ -381,6 +405,7 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
     _name.dispose();
     _phone.dispose();
     _username.dispose();
+    _email.dispose();
     _password.dispose();
     super.dispose();
   }
@@ -395,6 +420,7 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
         phone: _phone.text.trim(),
         username: _username.text.trim(),
         password: password.isEmpty ? null : password,
+        email: _email.text.trim(),
       ),
     );
   }
@@ -473,6 +499,27 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
                   }
                   if (p.isNotEmpty && p.length < 4) {
                     return 'كلمة المرور قصيرة جداً (٤ أحرف على الأقل)';
+                  }
+                  return null;
+                },
+              ),
+              TextFormField(
+                key: const Key('staff-email'),
+                controller: _email,
+                keyboardType: TextInputType.emailAddress,
+                textDirection: TextDirection.ltr,
+                decoration: InputDecoration(
+                  labelText: 'البريد المرتبط (Auth)',
+                  hintText: 'user@example.com',
+                  helperText: widget.existing?.profileId != null
+                      ? 'مرتبط حالياً بحساب تطبيق'
+                      : 'اربط اسم المستخدم بحساب البريد لتوحيد الجلسة',
+                ),
+                validator: (v) {
+                  final email = (v ?? '').trim();
+                  if (email.isEmpty) return null;
+                  if (!email.contains('@') || email.length < 5) {
+                    return 'اكتب بريداً إلكترونياً صحيحاً';
                   }
                   return null;
                 },

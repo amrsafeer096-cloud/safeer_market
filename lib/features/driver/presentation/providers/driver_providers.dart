@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/network/supabase_providers.dart';
+import '../../../admin/presentation/providers/staff_session_providers.dart';
 import '../../data/repositories/supabase_driver_orders_repository.dart';
 import '../../data/services/geolocator_driver_location_service.dart';
 import '../../domain/entities/driver_order.dart';
@@ -14,7 +15,17 @@ import '../../domain/repositories/driver_orders_repository.dart';
 import '../../domain/services/driver_location_service.dart';
 
 final driverOrdersRepositoryProvider = Provider<DriverOrdersRepository>((ref) {
-  return SupabaseDriverOrdersRepository(ref.watch(supabaseClientProvider));
+  final staff = ref.watch(staffSessionProvider);
+  return SupabaseDriverOrdersRepository(
+    ref.watch(supabaseClientProvider),
+    activeStaff: staff == null
+        ? null
+        : ActiveDriverIdentity(
+            profileId: staff.profileId,
+            name: staff.name,
+            phone: staff.phone,
+          ),
+  );
 });
 
 final driverLocationServiceProvider = Provider<DriverLocationService>(

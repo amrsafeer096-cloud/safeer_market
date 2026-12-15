@@ -13,6 +13,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/widgets/mobile_frame.dart';
 import '../../../../l10n/app_localizations.dart';
+import '../../../admin/presentation/providers/staff_session_providers.dart';
 import '../../../admin/presentation/widgets/admin_status_chip.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../profile/domain/entities/user_role.dart';
@@ -60,7 +61,11 @@ class _WarehouseDashboardScreenState
       confirmLabel: l10n.signOut,
     );
     if (confirmed) {
-      await ref.read(authControllerProvider.notifier).signOut();
+      try {
+        await ref.read(staffSessionProvider.notifier).logoutDevice();
+      } catch (_) {
+        await ref.read(authControllerProvider.notifier).signOut();
+      }
     }
   }
 

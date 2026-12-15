@@ -1,4 +1,5 @@
 import 'entities/order_status.dart';
+import 'order_hold_switch.dart';
 import 'prep_time.dart';
 
 /// Sentinel for the status filter: new/preparing orders over their allowed
@@ -30,8 +31,9 @@ class PrepCountdown {
     DateTime createdAt,
     DateTime now, {
     int itemCount = 0,
+    Duration holdExcluded = Duration.zero,
   }) {
-    final elapsed = now.difference(createdAt);
+    final elapsed = now.difference(createdAt) - holdExcluded;
     return PrepCountdown._(
       elapsed.isNegative ? Duration.zero : elapsed,
       allowedPrepDuration(itemCount),
@@ -93,12 +95,17 @@ bool orderRunsPrepClock(Map<String, dynamic> order) {
 }
 
 /// The countdown of [order], or null when its clock isn't running.
+///
+/// Official hold seconds ([orderHoldSeconds]) are excluded so punctuality
+/// and the visible timer never penalize Admin/Reception hold time.
 PrepCountdown? orderPrepCountdown(Map<String, dynamic> order, DateTime now) {
   if (!orderRunsPrepClock(order)) return null;
+  final holdSecs = orderHoldSeconds(order, now);
   return PrepCountdown.since(
     _createdAt(order)!,
     now,
     itemCount: orderItemCount(order),
+    holdExcluded: Duration(seconds: holdSecs),
   );
 }
 

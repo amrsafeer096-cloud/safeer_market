@@ -8,16 +8,23 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/network/supabase_providers.dart';
 import '../../../../core/notifications/push_notification_service.dart';
+import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../domain/staff_session.dart';
 
 const _staffSessionKey = 'safeer_staff_session_v1';
 
-/// Currently logged-in dashboard staff member, or null when the login gate
-/// should be shown.
+/// Currently logged-in dashboard staff member (active shift), or null when
+/// the staff login gate should be shown.
+///
+/// Prefer this (or [activeStaffSessionProvider]) for all order attribution —
+/// never fall back to a previous employee's `auth.currentUser` profile name.
 final staffSessionProvider =
     StateNotifierProvider<StaffSessionController, StaffSession?>(
   (ref) => StaffSessionController(ref),
 );
+
+/// Explicit alias for the unified active staff identity.
+final activeStaffSessionProvider = staffSessionProvider;
 
 class StaffSessionController extends StateNotifier<StaffSession?> {
   StaffSessionController(this._ref, {StaffSession? initial}) : super(initial) {
@@ -34,7 +41,10 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
       if (raw == null || raw.isEmpty) return;
       final map = jsonDecode(raw);
       if (map is Map<String, dynamic>) {
-        state = StaffSession.fromJson(map);
+        final session = StaffSession.fromJson(map);
+        state = session;
+        // Re-register server-side shift actor after cold start.
+        unawaited(_registerDeviceSession(session.id));
       }
     } catch (error) {
       debugPrint('staff session restore failed: $error');
@@ -50,12 +60,47 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
     }
   }
 
+  Future<void> _clearLocalMemoryAndPrefs() async {
+    state = null;
+    await _persist(null);
+  }
+
+  Future<void> _registerDeviceSession(String staffId) async {
+    try {
+      final client = _ref.read(supabaseClientProvider);
+      await client.rpc(
+        'register_device_staff_session',
+        params: {'p_staff_id': staffId},
+      );
+    } catch (error) {
+      debugPrint('register_device_staff_session failed: $error');
+    }
+  }
+
+  Future<void> _clearDeviceSession() async {
+    try {
+      final client = _ref.read(supabaseClientProvider);
+      await client.rpc('clear_device_staff_session');
+    } catch (error) {
+      debugPrint('clear_device_staff_session failed: $error');
+    }
+  }
+
   /// Verifies credentials via `staff_login` and opens the dashboard.
+  ///
+  /// Always clears any previous staff session from memory + localStorage
+  /// before loading the new profile so a prior employee never leaks.
   Future<StaffSession> login({
     required String username,
     required String password,
   }) async {
     final client = _ref.read(supabaseClientProvider);
+
+    // 1) Wipe previous shift actor first.
+    await _clearDeviceSession();
+    await _clearLocalMemoryAndPrefs();
+    unawaited(_syncPushRole(null));
+
     try {
       final rows = await client.rpc(
         'staff_login',
@@ -69,15 +114,21 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
         throw const StaffLoginFailure('اسم المستخدم أو كلمة المرور غير صحيحة');
       }
       final row = list.first;
+      final deviceUserId = client.auth.currentUser?.id;
       final session = StaffSession(
         id: '${row['id']}',
         name: '${row['name'] ?? ''}',
         role: '${row['role'] ?? ''}',
         username: '${row['username'] ?? username.trim()}',
         phone: row['phone']?.toString(),
+        profileId: row['profile_id']?.toString(),
+        email: row['email']?.toString(),
+        deviceUserId: deviceUserId,
       );
       state = session;
       await _persist(session);
+      // staff_login already registers the device session; reinforce client-side.
+      unawaited(_registerDeviceSession(session.id));
       unawaited(_syncPushRole(session));
       return session;
     } on PostgrestException catch (error) {
@@ -90,15 +141,37 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
       if (text.contains('invalid_credentials')) {
         throw const StaffLoginFailure('اسم المستخدم أو كلمة المرور غير صحيحة');
       }
+      if (text.contains('not_signed_in')) {
+        throw const StaffLoginFailure(
+          'سجّل الدخول بحساب التطبيق أولاً ثم افتح تسجيل دخول الموظفين',
+        );
+      }
       throw StaffLoginFailure(error.message);
     }
   }
 
-  Future<void> logout() async {
-    state = null;
-    await _persist(null);
-    // Revert the device token to the signed-in profile's push role.
+  /// Ends the staff shift only (keeps the device Supabase Auth session).
+  /// Use for «تبديل الموظف».
+  Future<void> logout() => switchStaff();
+
+  /// Alias: clear active staff + server device session, show staff login again.
+  Future<void> switchStaff() async {
+    await _clearDeviceSession();
+    await _clearLocalMemoryAndPrefs();
     unawaited(_syncPushRole(null));
+  }
+
+  /// Full dual logout: staff shift + Supabase Auth. Use for «تسجيل الخروج».
+  Future<void> logoutDevice() async {
+    await switchStaff();
+    try {
+      await _ref.read(authControllerProvider.notifier).signOut();
+    } catch (error) {
+      debugPrint('device auth signOut failed: $error');
+      try {
+        await _ref.read(supabaseClientProvider).auth.signOut();
+      } catch (_) {}
+    }
   }
 
   Future<void> _syncPushRole(StaffSession? session) async {

@@ -8,8 +8,31 @@ import '../../../orders/domain/delivery_instructions.dart';
 import '../../domain/entities/driver_order.dart';
 import '../../domain/repositories/driver_orders_repository.dart';
 
+/// Optional active-shift identity so driver attribution never falls back to a
+/// stale `auth.currentUser` left by a previous employee on a shared device.
+class ActiveDriverIdentity {
+  const ActiveDriverIdentity({
+    this.profileId,
+    this.name,
+    this.phone,
+  });
+
+  /// Linked `profiles.id` / Auth user id for the active staff driver.
+  final String? profileId;
+  final String? name;
+  final String? phone;
+
+  bool get hasProfileId =>
+      profileId != null && profileId!.trim().isNotEmpty;
+
+  bool get hasName => name != null && name!.trim().isNotEmpty;
+}
+
 class SupabaseDriverOrdersRepository implements DriverOrdersRepository {
-  const SupabaseDriverOrdersRepository(this._client);
+  const SupabaseDriverOrdersRepository(
+    this._client, {
+    this.activeStaff,
+  });
 
   static const _columns = 'id, created_at, status, total_amount, delivery_fee, '
       'address_details, delivery_instructions, payment_method, '
@@ -17,11 +40,25 @@ class SupabaseDriverOrdersRepository implements DriverOrdersRepository {
       'delivery_longitude, profiles!user_id(full_name, phone)';
 
   final SupabaseClient _client;
+  final ActiveDriverIdentity? activeStaff;
 
+  /// Prefer the active staff's linked profile; only then the device Auth user.
   String get _driverId {
+    final staffId = activeStaff?.profileId?.trim();
+    if (staffId != null && staffId.isNotEmpty) return staffId;
     final user = _client.auth.currentUser;
     if (user == null) throw DriverFailure(L10n.current.pleaseSignInFirst);
     return user.id;
+  }
+
+  String? get _staffName {
+    final name = activeStaff?.name?.trim();
+    return name == null || name.isEmpty ? null : name;
+  }
+
+  String? get _staffPhone {
+    final phone = activeStaff?.phone?.trim();
+    return phone == null || phone.isEmpty ? null : phone;
   }
 
   @override
@@ -37,33 +74,57 @@ class SupabaseDriverOrdersRepository implements DriverOrdersRepository {
 
   @override
   Future<List<DriverOrder>> fetchMyDeliveries() async {
-    final rows = await _client
-        .from('orders')
-        .select(_columns)
-        .eq('driver_id', _driverId)
-        .eq('status', 'out_for_delivery')
-        .order('created_at');
-    return rows.map(_toOrder).toList();
+    // Prefer linked staff profile_id; otherwise match by active staff name so
+    // a previous email login never leaks another driver's orders.
+    final staffName = _staffName;
+    final List<dynamic> rows;
+    if (activeStaff?.hasProfileId == true) {
+      rows = await _client
+          .from('orders')
+          .select(_columns)
+          .eq('driver_id', _driverId)
+          .eq('status', 'out_for_delivery')
+          .order('created_at');
+    } else if (staffName != null) {
+      rows = await _client
+          .from('orders')
+          .select(_columns)
+          .eq('driver_name', staffName)
+          .eq('status', 'out_for_delivery')
+          .order('created_at');
+    } else {
+      rows = await _client
+          .from('orders')
+          .select(_columns)
+          .eq('driver_id', _driverId)
+          .eq('status', 'out_for_delivery')
+          .order('created_at');
+    }
+    return rows.map((row) => _toOrder(Map<String, dynamic>.from(row as Map))).toList();
   }
 
   @override
   Future<void> acceptOrder(String orderId) async {
     try {
-      // Copy the driver's contact onto the order so the customer's
-      // out-for-delivery push and tracking "call" button have a number.
-      final profile = await _client
-          .from('profiles')
-          .select('full_name, phone')
-          .eq('id', _driverId)
-          .maybeSingle();
-      final name = profile?['full_name']?.toString().trim();
-      final phone = profile?['phone']?.toString().trim();
+      final driverId = _driverId;
+      // Prefer ActiveStaffSession name/phone; fall back to linked profile row.
+      var name = _staffName;
+      var phone = _staffPhone;
+      if (name == null || phone == null) {
+        final profile = await _client
+            .from('profiles')
+            .select('full_name, phone')
+            .eq('id', driverId)
+            .maybeSingle();
+        name ??= profile?['full_name']?.toString().trim();
+        phone ??= profile?['phone']?.toString().trim();
+      }
 
       final updated = await _client
           .from('orders')
           .update({
             'status': 'out_for_delivery',
-            'driver_id': _driverId,
+            'driver_id': driverId,
             'picked_up_at': DateTime.now().toUtc().toIso8601String(),
             if (name != null && name.isNotEmpty) 'driver_name': name,
             if (phone != null && phone.isNotEmpty) 'driver_phone': phone,
@@ -89,12 +150,30 @@ class SupabaseDriverOrdersRepository implements DriverOrdersRepository {
   @override
   Future<void> markDelivered(String orderId) async {
     try {
-      final updated = await _client
-          .from('orders')
-          .update({'status': 'delivered'})
-          .eq('id', orderId)
-          .eq('driver_id', _driverId)
-          .select('id');
+      final staffName = _staffName;
+      late final List<dynamic> updated;
+      if (activeStaff?.hasProfileId == true) {
+        updated = await _client
+            .from('orders')
+            .update({'status': 'delivered'})
+            .eq('id', orderId)
+            .eq('driver_id', _driverId)
+            .select('id');
+      } else if (staffName != null) {
+        updated = await _client
+            .from('orders')
+            .update({'status': 'delivered'})
+            .eq('id', orderId)
+            .eq('driver_name', staffName)
+            .select('id');
+      } else {
+        updated = await _client
+            .from('orders')
+            .update({'status': 'delivered'})
+            .eq('id', orderId)
+            .eq('driver_id', _driverId)
+            .select('id');
+      }
       if (updated.isEmpty) {
         throw DriverFailure(L10n.current.noPermissionToEditOrder);
       }

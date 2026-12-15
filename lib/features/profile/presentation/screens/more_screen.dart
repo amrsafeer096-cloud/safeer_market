@@ -6,6 +6,7 @@ import '../../../../core/routing/app_routes.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../l10n/app_localizations.dart';
+import '../../../admin/presentation/providers/staff_session_providers.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../auth/presentation/widgets/sign_in_prompt.dart';
 import '../../../support/presentation/providers/support_providers.dart';
@@ -163,7 +164,13 @@ class MoreScreen extends ConsumerWidget {
     if (!confirmed || !context.mounted) return;
 
     final messenger = ScaffoldMessenger.of(context);
-    await ref.read(authControllerProvider.notifier).signOut();
+    // Dual logout: clear active staff shift AND Supabase Auth so the next
+    // employee never inherits the previous session.
+    try {
+      await ref.read(staffSessionProvider.notifier).logoutDevice();
+    } catch (_) {
+      await ref.read(authControllerProvider.notifier).signOut();
+    }
     messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(l10n.signedOut)));

@@ -3866,7 +3866,18 @@ def _build_prep_kpi_patch(
     )
     if started is None:
         started = done
-    duration = max(0, int((done - started).total_seconds()))
+    raw_duration = max(0, int((done - started).total_seconds()))
+    # Official Admin/Reception hold time never penalizes punctuality.
+    hold_secs = 0
+    try:
+        hold_secs = max(0, int(order.get("total_hold_seconds") or 0))
+    except (TypeError, ValueError):
+        hold_secs = 0
+    if order.get("is_on_hold") and order.get("hold_started_at"):
+        hold_started = _parse_iso_dt(order.get("hold_started_at"))
+        if hold_started is not None:
+            hold_secs += max(0, int((done - hold_started).total_seconds()))
+    duration = max(0, raw_duration - hold_secs)
     order_id = str(order.get("id") or "")
     items = int(item_count_hint or 0)
     if items <= 0 and order_id:
@@ -3877,6 +3888,10 @@ def _build_prep_kpi_patch(
         "prep_duration_seconds": duration,
         "prep_score_pct": score,
         "prep_item_count": items,
+        "is_switched": False,
+        "is_on_hold": False,
+        "hold_started_at": None,
+        "total_hold_seconds": hold_secs,
     }
     if not order.get("prep_started_at"):
         patch["prep_started_at"] = started.isoformat()

@@ -13,6 +13,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/widgets/mobile_frame.dart';
 import '../../../../l10n/app_localizations.dart';
+import '../../../admin/presentation/providers/staff_session_providers.dart';
 import '../../../admin/presentation/widgets/admin_status_chip.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../checkout/domain/delivery_pricing.dart';
@@ -108,6 +109,12 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     }
   }
 
+  Future<void> _switchStaff() async {
+    await ref.read(staffSessionProvider.notifier).switchStaff();
+    if (!mounted) return;
+    context.go(AppRoutes.adminOrders);
+  }
+
   Future<void> _signOut() async {
     final l10n = AppLocalizations.of(context)!;
     final confirmed = await showConfirmDialog(
@@ -117,14 +124,23 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
       confirmLabel: l10n.signOut,
     );
     if (confirmed) {
-      await ref.read(authControllerProvider.notifier).signOut();
+      try {
+        await ref.read(staffSessionProvider.notifier).logoutDevice();
+      } catch (_) {
+        await ref.read(authControllerProvider.notifier).signOut();
+      }
+      if (mounted) context.go('/home');
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final name = ref.watch(userProfileProvider).valueOrNull?.displayName;
+    final staff = ref.watch(staffSessionProvider);
+    final profileName =
+        ref.watch(userProfileProvider).valueOrNull?.displayName;
+    final badgeLabel = staff?.activeBadgeLabel ??
+        (profileName == null ? null : l10n.helloName(profileName));
     final availableCount =
         ref.watch(availableOrdersProvider).valueOrNull?.length;
     final mineCount = ref.watch(myDeliveriesProvider).valueOrNull?.length;
@@ -144,14 +160,29 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                   l10n.driverDashboardTitle,
                   style: const TextStyle(fontWeight: FontWeight.w900),
                 ),
-                if (name != null)
-                  Text(
-                    l10n.helloName(name),
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppColors.onPrimary.withValues(alpha: 0.8),
+                if (badgeLabel != null) ...[
+                  const SizedBox(height: 3),
+                  Container(
+                    key: const Key('active-staff-badge'),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Text(
+                      badgeLabel,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        height: 1.2,
+                      ),
                     ),
                   ),
+                ],
               ],
             ),
             actions: [
@@ -162,6 +193,13 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                   ..invalidate(myDeliveriesProvider),
                 icon: const Icon(Icons.refresh_rounded),
               ),
+              if (staff != null)
+                IconButton(
+                  key: const Key('staff-switch'),
+                  tooltip: 'تبديل الموظف',
+                  onPressed: _switchStaff,
+                  icon: const Icon(Icons.switch_account_rounded),
+                ),
               IconButton(
                 tooltip: l10n.signOut,
                 onPressed: _signOut,

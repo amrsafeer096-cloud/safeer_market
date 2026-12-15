@@ -65,6 +65,7 @@ class StaffMember {
     this.phone,
     this.username,
     this.profileId,
+    this.email,
     this.isActive = true,
   });
 
@@ -76,6 +77,9 @@ class StaffMember {
   final String? phone;
   final String? username;
   final String? profileId;
+
+  /// Linked Auth email when [profileId] is set (filled by list join when available).
+  final String? email;
   final bool isActive;
 }
 
@@ -170,6 +174,14 @@ abstract class SystemAdminService {
     String? username,
     String? password,
   });
+
+  /// Links [staffId] to the Auth user with [email], or clears the link.
+  Future<void> linkStaffProfile({
+    required String staffId,
+    String? email,
+    bool clear = false,
+  });
+
   Future<void> setStaffActive({required String id, required bool active});
   Future<void> deleteStaff(String id);
 
@@ -242,6 +254,12 @@ String describeAdminError(Object error) {
   }
   if (text.contains('account_disabled')) {
     return 'هذا الحساب معطّل، تواصل مع الإدارة';
+  }
+  if (text.contains('email_not_found')) {
+    return 'لا يوجد حساب بهذا البريد الإلكتروني';
+  }
+  if (text.contains('invalid_email')) {
+    return 'اكتب بريداً إلكترونياً صحيحاً';
   }
   return error is PostgrestException ? error.message : text;
 }
@@ -370,6 +388,20 @@ class SupabaseSystemAdminService implements SystemAdminService {
           'p_phone': phone?.trim(),
           'p_username': username?.trim(),
           'p_password': password == null || password.isEmpty ? null : password,
+        });
+      });
+
+  @override
+  Future<void> linkStaffProfile({
+    required String staffId,
+    String? email,
+    bool clear = false,
+  }) =>
+      _guard(() async {
+        await _client.rpc('admin_link_staff_profile', params: {
+          'p_staff_id': staffId,
+          'p_email': email?.trim(),
+          'p_clear': clear,
         });
       });
 

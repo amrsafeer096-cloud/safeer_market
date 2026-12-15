@@ -30,6 +30,7 @@ import '../widgets/admin_product_image_upload.dart';
 import '../widgets/draggable_product_image.dart';
 import '../../domain/entities/admin_order.dart';
 import '../../domain/entities/order_status.dart';
+import '../../domain/order_hold_switch.dart';
 import '../../domain/order_prep_timer.dart';
 import '../../domain/prep_time.dart';
 import '../widgets/preparer_zoom.dart';
@@ -311,6 +312,84 @@ final liveOrderCustomersProvider =
     name: text(order['customer_name']) ?? profile?.fullName,
     phone: text(order['customer_phone']) ?? profile?.phone,
   );
+}
+
+/// Reason picker with quick chips. Returns null on cancel, empty string if
+/// confirmed with no text (caller may store null).
+Future<String?> _pickReasonDialog(
+  BuildContext context, {
+  required String title,
+  required List<String> chips,
+  required String confirmLabel,
+}) async {
+  var selected = chips.isNotEmpty ? chips.first : '';
+  final custom = TextEditingController();
+  final result = await showDialog<String>(
+    context: context,
+    builder: (ctx) {
+      return StatefulBuilder(
+        builder: (ctx, setLocal) {
+          return AlertDialog(
+            title: Text(title),
+            content: SizedBox(
+              width: 360,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final chip in chips)
+                        ChoiceChip(
+                          label: Text(chip, style: const TextStyle(fontSize: 12)),
+                          selected: selected == chip,
+                          onSelected: (_) => setLocal(() {
+                            selected = chip;
+                            if (chip != switchReasonChips.last) {
+                              custom.clear();
+                            }
+                          }),
+                        ),
+                    ],
+                  ),
+                  if (selected == switchReasonChips.last) ...[
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: custom,
+                      decoration: const InputDecoration(
+                        labelText: 'سبب آخر',
+                        border: OutlineInputBorder(),
+                      ),
+                      maxLines: 2,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('إلغاء'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final text = selected == switchReasonChips.last
+                      ? custom.text.trim()
+                      : selected.trim();
+                  Navigator.pop(ctx, text);
+                },
+                child: Text(confirmLabel),
+              ),
+            ],
+          );
+        },
+      );
+    },
+  );
+  custom.dispose();
+  return result;
 }
 
 final activeStaffProvider =
@@ -601,6 +680,10 @@ class _UnifiedDashboardScreenState
   /// the local alarm (other devices still hear them).
   final Set<String> _locallyPlacedOrderIds = {};
 
+  /// Recurring «تنبيه الأوردر المعلق» every 3 minutes for admin/reception.
+  Timer? _holdReminderTimer;
+  bool _holdReminderDialogOpen = false;
+
   @override
   void initState() {
     super.initState();
@@ -612,6 +695,7 @@ class _UnifiedDashboardScreenState
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onHardwareEscape);
+    _holdReminderTimer?.cancel();
     unawaited(AppSoundService.instance.stopLoop());
     // Always reopen on the orders list — never restore a stale detail view.
     ref.read(selectedOrderIdProvider.notifier).state = null;
@@ -753,6 +837,129 @@ class _UnifiedDashboardScreenState
       unawaited(AppSoundService.instance.stopLoop());
     }
     _pendingCount = currentPending;
+  }
+
+  List<Map<String, dynamic>> _activeHeldOrders(
+    List<Map<String, dynamic>> orders,
+  ) {
+    return [
+      for (final o in orders)
+        if (orderIsOnHold(o) &&
+            o['prep_completed_at'] == null &&
+            OrderStatus.normalize('${o['status'] ?? ''}') !=
+                OrderStatus.cancelled.value &&
+            OrderStatus.normalize('${o['status'] ?? ''}') !=
+                OrderStatus.delivered.value)
+          o,
+    ];
+  }
+
+  void _syncHoldReminderTimer(List<Map<String, dynamic>> orders) {
+    final held = _activeHeldOrders(orders);
+    if (held.isEmpty) {
+      _holdReminderTimer?.cancel();
+      _holdReminderTimer = null;
+      return;
+    }
+    if (_holdReminderTimer != null) return;
+    _holdReminderTimer = Timer.periodic(const Duration(minutes: 3), (_) {
+      if (!mounted) return;
+      final latest = ref.read(liveOrdersProvider).valueOrNull ?? const [];
+      final stillHeld = _activeHeldOrders(latest);
+      if (stillHeld.isEmpty) {
+        _holdReminderTimer?.cancel();
+        _holdReminderTimer = null;
+        return;
+      }
+      unawaited(_showHoldReminderDialog(stillHeld));
+    });
+  }
+
+  Future<void> _showHoldReminderDialog(
+    List<Map<String, dynamic>> held,
+  ) async {
+    if (!mounted || _holdReminderDialogOpen || held.isEmpty) return;
+    _holdReminderDialogOpen = true;
+    try {
+      AppSoundService.instance.unlock();
+      AppSoundService.instance.playBeep();
+      final now = DateTime.now();
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          key: const Key('hold-reminder-dialog'),
+          title: const Text('تنبيه: يوجد أوردر معلق!'),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final o in held) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.amber.shade300),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'رقم الأوردر: ${_shortOrderId(o)}',
+                            style: const TextStyle(fontWeight: FontWeight.w900),
+                          ),
+                          Text(
+                            'العميل: ${orderCustomerOf(ref, o).name ?? '—'}',
+                          ),
+                          Text(
+                            'المحضّر: ${o['preparer_name'] ?? '—'}',
+                          ),
+                          Text(
+                            'سبب التعليق: ${orderHoldReason(o) ?? '—'}',
+                          ),
+                          Text(
+                            'معلق منذ ${formatHoldDurationLabel(orderHoldSeconds(o, now))}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: Colors.orange.shade900,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            FilledButton(
+              key: const Key('hold-reminder-ack'),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('موافق'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _holdReminderDialogOpen = false;
+      // Ack restarts the 3-minute cycle while holds remain.
+      _holdReminderTimer?.cancel();
+      _holdReminderTimer = null;
+      final latest = ref.read(liveOrdersProvider).valueOrNull ?? const [];
+      _syncHoldReminderTimer(latest);
+    }
+  }
+
+  static String _shortOrderId(Map<String, dynamic> order) {
+    final raw =
+        '${order['fujitsu_order_id'] ?? order['pos_receipt_number'] ?? order['id']}';
+    return raw.length > 8 ? raw.substring(0, 8) : raw;
   }
 
   /// Unread count per open support chat when last seen; null until the
@@ -941,6 +1148,17 @@ class _UnifiedDashboardScreenState
       });
     }
 
+    // Admin / Reception: 3-minute recurring reminder while any order is held.
+    if (staffSession.isAdmin || staffSession.isTaker) {
+      ref.listen(liveOrdersProvider, (previous, next) {
+        next.whenData(_syncHoldReminderTimer);
+      });
+      liveOrdersAsync.whenData(_syncHoldReminderTimer);
+    } else {
+      _holdReminderTimer?.cancel();
+      _holdReminderTimer = null;
+    }
+
     // Top-level route PopScope (exact `/admin/orders` page child). canPop is
     // always false so Android back hits onPopInvoked and clears selected
     // order before ever leaving the dashboard.
@@ -1106,9 +1324,26 @@ class _UnifiedDashboardScreenState
                 style:
                     const TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
               ),
-              Text(
-                '${staffSession.name} • ${staffSession.roleLabel}',
-                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+              const SizedBox(height: 3),
+              Container(
+                key: const Key('active-staff-badge'),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Text(
+                  staffSession.activeBadgeLabel,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    height: 1.2,
+                  ),
+                ),
               ),
             ],
           ),
@@ -1173,14 +1408,46 @@ class _UnifiedDashboardScreenState
                 ),
             ],
             IconButton(
-              key: const Key('staff-logout'),
-              tooltip: 'تبديل الموظف / تسجيل الخروج',
+              key: const Key('staff-switch'),
+              tooltip: 'تبديل الموظف',
               icon: const Icon(Icons.switch_account_rounded),
               onPressed: () async {
-                await ref.read(staffSessionProvider.notifier).logout();
+                await ref.read(staffSessionProvider.notifier).switchStaff();
                 ref.read(adminMenuProvider.notifier).state =
                     AdminMenu.orderStatus;
                 ref.read(localAdminModeProvider.notifier).state = false;
+              },
+            ),
+            IconButton(
+              key: const Key('staff-logout'),
+              tooltip: 'تسجيل خروج',
+              icon: const Icon(Icons.logout_rounded),
+              onPressed: () async {
+                final confirmed = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('تسجيل الخروج'),
+                    content: const Text(
+                      'سيتم إنهاء جلسة الموظف وتسجيل الخروج من حساب التطبيق بالكامل.',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('إلغاء'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('تسجيل خروج'),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirmed != true) return;
+                await ref.read(staffSessionProvider.notifier).logoutDevice();
+                ref.read(adminMenuProvider.notifier).state =
+                    AdminMenu.orderStatus;
+                ref.read(localAdminModeProvider.notifier).state = false;
+                if (context.mounted) context.go('/home');
               },
             ),
             if (!isSuperAdmin && staffSession.isAdmin)
@@ -1521,6 +1788,17 @@ class _OrdersList extends ConsumerWidget {
       cancelled: l10n.adminStatusCancelledShort,
     );
 
+    final staff = ref.watch(staffSessionProvider);
+    final switchedMine = staff?.isPreparer == true
+        ? [
+            for (final o in roleOrders)
+              if (orderIsSwitched(o) &&
+                  o['prep_completed_at'] == null &&
+                  (o['preparer_name']?.toString().trim() == staff!.name))
+                o,
+          ]
+        : const <Map<String, dynamic>>[];
+
     // One clock for the whole list: the countdowns, the late filter and the
     // tab counts all read the same `now`, so they never disagree.
     return LiveClock(
@@ -1546,6 +1824,65 @@ class _OrdersList extends ConsumerWidget {
                     .state = filter,
               ),
             ),
+            if (switchedMine.isNotEmpty)
+              Material(
+                color: Colors.deepOrange.shade50,
+                child: InkWell(
+                  key: const Key('switched-orders-banner'),
+                  onTap: () {
+                    ref.read(selectedOrderIdProvider.notifier).state =
+                        '${switchedMine.first['id']}';
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    child: Row(
+                      children: [
+                        Icon(Icons.swap_horiz_rounded,
+                            color: Colors.deepOrange.shade800),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'أوردرات مبدّلة / بانتظار استكمال (${switchedMine.length}) — اضغط للرجوع واستكمال الأوردر',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w900,
+                              color: Colors.deepOrange.shade900,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          key: const Key('resume-switched-from-banner'),
+                          onPressed: () async {
+                            final order = switchedMine.first;
+                            final orderId = '${order['id']}';
+                            final patch = <String, dynamic>{
+                              'is_switched': false,
+                              'switch_reason': null,
+                            };
+                            if (orderIsOnHold(order)) {
+                              patch['total_hold_seconds'] =
+                                  orderHoldSeconds(order, now);
+                              patch['is_on_hold'] = false;
+                              patch['hold_started_at'] = null;
+                            }
+                            try {
+                              await Supabase.instance.client
+                                  .from('orders')
+                                  .update(patch)
+                                  .eq('id', orderId);
+                              ref
+                                  .read(selectedOrderIdProvider.notifier)
+                                  .state = orderId;
+                            } catch (_) {}
+                          },
+                          child: const Text('استكمال الأوردر'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             const Divider(height: 1),
             Expanded(
               child: visibleOrders.isEmpty
@@ -1683,6 +2020,65 @@ class _OrderCard extends ConsumerWidget {
                         ),
                       ),
                     ]),
+                    if (orderIsSwitched(order))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Container(
+                          key: const Key('card-switched-badge'),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.deepOrange.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Row(
+                            children: [
+                              Icon(Icons.swap_horiz_rounded,
+                                  size: 14, color: Colors.deepOrange),
+                              SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  'المحضر بدّل الأوردر — العداد شغال عليه',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w900,
+                                    color: Colors.deepOrange,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (orderIsOnHold(order))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Container(
+                          key: const Key('card-hold-badge'),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.withValues(alpha: 0.2),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.pause_circle_filled_rounded,
+                                  size: 14, color: Color(0xFFF57F17)),
+                              SizedBox(width: 4),
+                              Text(
+                                'موقوف مؤقتاً (معلق)',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                  color: Color(0xFFF57F17),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     Builder(builder: (_) {
                       final pendingIds = ref
                               .watch(pendingAlternativeOrderIdsProvider)
@@ -1741,7 +2137,28 @@ class _OrderCard extends ConsumerWidget {
                               ),
                             ),
                           ),
-                          PrepCountdownLabel(countdown: countdown),
+                          if (orderIsOnHold(order))
+                            Container(
+                              key: const Key('prep-timer-held'),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.amber.shade100,
+                                borderRadius: BorderRadius.circular(8),
+                                border:
+                                    Border.all(color: Colors.amber.shade400),
+                              ),
+                              child: Text(
+                                'موقوف مؤقتاً (معلق)',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                  color: Colors.amber.shade900,
+                                ),
+                              ),
+                            )
+                          else
+                            PrepCountdownLabel(countdown: countdown),
                           Expanded(
                             child: Align(
                               alignment: AlignmentDirectional.centerEnd,
@@ -2176,6 +2593,26 @@ class _OrderDetailsView extends ConsumerWidget {
           Text(l10n.adminPreparerName('${order['preparer_name']}'),
               style: const TextStyle(
                   fontWeight: FontWeight.bold, color: Colors.orange)),
+          if (orderIsSwitched(order)) ...[
+            const SizedBox(height: 8),
+            _StatusBanner(
+              key: const Key('switched-order-banner'),
+              color: Colors.deepOrange,
+              icon: Icons.swap_horiz_rounded,
+              text: orderSwitchReason(order) == null
+                  ? 'المحضر بدّل الأوردر — العداد شغال عليه'
+                  : 'مبدّل: ${orderSwitchReason(order)} — العداد شغال',
+            ),
+          ],
+          if (orderIsOnHold(order)) ...[
+            const SizedBox(height: 8),
+            const _StatusBanner(
+              key: Key('held-order-banner'),
+              color: Colors.amber,
+              icon: Icons.pause_circle_filled_rounded,
+              text: 'موقوف مؤقتاً (معلق) — لا يُحتسب على نسبة الانتظام',
+            ),
+          ],
           if (canReassignPreparer) ...[
             const SizedBox(height: 8),
             OutlinedButton.icon(
@@ -2197,6 +2634,53 @@ class _OrderDetailsView extends ConsumerWidget {
                     const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
               ),
             ),
+          ],
+          // Preparer: switch away / resume. Admin+Reception: official hold.
+          if (!prepDone && !isDriver && !isStaffDriver) ...[
+            if (isStaffPreparer &&
+                hasPreparer &&
+                preparerName == staff?.name) ...[
+              const SizedBox(height: 8),
+              if (orderIsSwitched(order))
+                _ActionCard(
+                  key: const Key('action-resume-order'),
+                  title: 'استكمال الأوردر',
+                  desc: 'الرجوع واستكمال الأوردر المبدّل',
+                  icon: Icons.play_circle_fill_rounded,
+                  color: const Color(0xFF2E7D32),
+                  onTap: () => _resumeSwitchedOrder(context, ref, order),
+                )
+              else
+                _ActionCard(
+                  key: const Key('action-switch-order'),
+                  title: 'تبديل الأوردر',
+                  desc: 'فتح طلب آخر والعداد يظل شغال على هذا الأوردر',
+                  icon: Icons.swap_horiz_rounded,
+                  color: const Color(0xFFE65100),
+                  onTap: () => _switchOrder(context, ref, order),
+                ),
+            ],
+            if (isStaffAdmin || isStaffTaker || showAdminFeatures) ...[
+              const SizedBox(height: 8),
+              if (orderIsOnHold(order))
+                _ActionCard(
+                  key: const Key('action-release-hold'),
+                  title: 'فك التعليق',
+                  desc: 'استئناف العداد واحتساب زمن التعليق في الاستثناء',
+                  icon: Icons.play_arrow_rounded,
+                  color: const Color(0xFF1565C0),
+                  onTap: () => _releaseOrderHold(context, ref, order),
+                )
+              else
+                _ActionCard(
+                  key: const Key('action-hold-order'),
+                  title: 'تعليق الأوردر',
+                  desc: 'إيقاف العداد مؤقتاً بدون خصم من نسبة الانتظام',
+                  icon: Icons.pause_circle_filled_rounded,
+                  color: const Color(0xFFF9A825),
+                  onTap: () => _putOrderOnHold(context, ref, order),
+                ),
+            ],
           ],
           gap(),
           if (prepDone)
@@ -2354,17 +2838,20 @@ class _OrderDetailsView extends ConsumerWidget {
       // Only unfinished prep counts: «إتمام تجهيز الطلب» stamps
       // prep_completed_at while status stays «preparing» until a driver
       // is assigned — those must not block the next order.
+      // Switched orders unlock the workspace — only a non-switched active
+      // prep blocks starting another order.
       final busy = await Supabase.instance.client
           .from('orders')
           .select('id')
           .eq('status', OrderStatus.preparing.value)
           .eq('preparer_name', staff.name)
           .isFilter('prep_completed_at', null)
+          .eq('is_switched', false)
           .limit(1);
       if ((busy as List).isNotEmpty) {
         messenger.showSnackBar(const SnackBar(
           content: Text(
-            'لديك طلب قيد التجهيز حالياً، يرجى إتمام تجهيزه أولاً قبل بدء طلب جديد',
+            'لديك طلب قيد التجهيز حالياً، بدّل الأوردر أولاً أو أتمّ تجهيزه قبل بدء طلب جديد',
           ),
           backgroundColor: AppColors.secondary,
         ));
@@ -2375,6 +2862,8 @@ class _OrderDetailsView extends ConsumerWidget {
         'status': OrderStatus.preparing.value,
         'preparer_name': staff.name,
         'prep_started_at': DateTime.now().toUtc().toIso8601String(),
+        if (staff.profileId != null && staff.profileId!.isNotEmpty)
+          'preparer_id': staff.profileId,
       };
       Map<String, dynamic>? existing;
       for (final o in orders) {
@@ -2402,6 +2891,129 @@ class _OrderDetailsView extends ConsumerWidget {
         previousStatus: OrderStatus.pending.value,
       );
       AppSoundService.instance.playAcceptOrder();
+    } on PostgrestException catch (error) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(error.message),
+        backgroundColor: AppColors.secondary,
+      ));
+    }
+  }
+
+  Future<void> _switchOrder(
+    BuildContext context,
+    WidgetRef ref,
+    Map<String, dynamic> order,
+  ) async {
+    final reason = await _pickReasonDialog(
+      context,
+      title: 'تبديل الأوردر',
+      chips: switchReasonChips,
+      confirmLabel: 'تبديل الأوردر',
+    );
+    if (reason == null) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await Supabase.instance.client.from('orders').update({
+        'is_switched': true,
+        'switch_reason': reason.isEmpty ? null : reason,
+      }).eq('id', order['id']);
+      ref.read(selectedOrderIdProvider.notifier).state = null;
+      messenger.showSnackBar(const SnackBar(
+        content: Text(
+          'تم تبديل الأوردر — العداد يظل شغال عليه، ويمكنك بدء طلب آخر ثم الرجوع لاستكماله',
+        ),
+        backgroundColor: AppColors.success,
+      ));
+    } on PostgrestException catch (error) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(error.message),
+        backgroundColor: AppColors.secondary,
+      ));
+    }
+  }
+
+  Future<void> _resumeSwitchedOrder(
+    BuildContext context,
+    WidgetRef ref,
+    Map<String, dynamic> order,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final orderId = '${order['id']}';
+    try {
+      final patch = <String, dynamic>{
+        'is_switched': false,
+        'switch_reason': null,
+      };
+      if (orderIsOnHold(order)) {
+        final holdSecs = orderHoldSeconds(order);
+        patch['total_hold_seconds'] = holdSecs;
+        patch['is_on_hold'] = false;
+        patch['hold_started_at'] = null;
+      }
+      await Supabase.instance.client
+          .from('orders')
+          .update(patch)
+          .eq('id', orderId);
+      ref.read(selectedOrderIdProvider.notifier).state = orderId;
+      messenger.showSnackBar(const SnackBar(
+        content: Text('تم استكمال الأوردر'),
+        backgroundColor: AppColors.success,
+      ));
+    } on PostgrestException catch (error) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(error.message),
+        backgroundColor: AppColors.secondary,
+      ));
+    }
+  }
+
+  Future<void> _putOrderOnHold(
+    BuildContext context,
+    WidgetRef ref,
+    Map<String, dynamic> order,
+  ) async {
+    final reason = await _pickReasonDialog(
+      context,
+      title: 'تعليق الأوردر',
+      chips: holdReasonChips,
+      confirmLabel: 'تعليق الأوردر',
+    );
+    if (reason == null) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await Supabase.instance.client.from('orders').update({
+        'is_on_hold': true,
+        'hold_reason': reason.isEmpty ? null : reason,
+        'hold_started_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', order['id']);
+      messenger.showSnackBar(const SnackBar(
+        content: Text('تم تعليق الأوردر — العداد موقوف ولن يُحتسب على نسبة الانتظام'),
+        backgroundColor: AppColors.success,
+      ));
+    } on PostgrestException catch (error) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(error.message),
+        backgroundColor: AppColors.secondary,
+      ));
+    }
+  }
+
+  Future<void> _releaseOrderHold(
+    BuildContext context,
+    WidgetRef ref,
+    Map<String, dynamic> order,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await Supabase.instance.client.from('orders').update({
+        'total_hold_seconds': orderHoldSeconds(order),
+        'is_on_hold': false,
+        'hold_started_at': null,
+      }).eq('id', order['id']);
+      messenger.showSnackBar(const SnackBar(
+        content: Text('تم فك التعليق — استؤنف العداد'),
+        backgroundColor: AppColors.success,
+      ));
     } on PostgrestException catch (error) {
       messenger.showSnackBar(SnackBar(
         content: Text(error.message),
@@ -2465,11 +3077,23 @@ class _OrderDetailsView extends ConsumerWidget {
     }
 
     try {
-      await Supabase.instance.client.from('orders').update({
+      final driverPatch = <String, dynamic>{
         'status': OrderStatus.outForDelivery.value,
         'driver_name': assignName,
         'picked_up_at': DateTime.now().toUtc().toIso8601String(),
-      }).eq('id', orderId);
+      };
+      // Prefer the active staff's linked Auth profile so RLS + driver filters
+      // never stick to a previous email user on the shared device.
+      if (!isAdminActor &&
+          staff?.isDriver == true &&
+          staff?.profileId != null &&
+          staff!.profileId!.isNotEmpty) {
+        driverPatch['driver_id'] = staff.profileId;
+      }
+      await Supabase.instance.client
+          .from('orders')
+          .update(driverPatch)
+          .eq('id', orderId);
       dispatchOrderPush(
         Supabase.instance.client,
         orderId: orderId,
@@ -2704,7 +3328,7 @@ class _OrderDetailsView extends ConsumerWidget {
         content: FutureBuilder<List<Map<String, dynamic>>>(
             future: Supabase.instance.client
                 .from('staff')
-                .select('name, is_active')
+                .select('id, name, profile_id, is_active')
                 .eq('role', 'preparer')
                 .order('name'),
             builder: (context, snapshot) {
@@ -2736,6 +3360,10 @@ class _OrderDetailsView extends ConsumerWidget {
                               'prep_started_at':
                                   DateTime.now().toUtc().toIso8601String(),
                             };
+                            final profileId = p['profile_id']?.toString();
+                            if (profileId != null && profileId.isNotEmpty) {
+                              patch['preparer_id'] = profileId;
+                            }
                             // Keep taker on the receipt when missing.
                             Map<String, dynamic>? existing;
                             for (final o in orders) {
@@ -2939,9 +3567,18 @@ class _AdminForceFinishPrepButton extends ConsumerWidget {
           backgroundColor: AppColors.success));
     } on PostgrestException catch (error) {
       try {
+        final done = DateTime.now().toUtc();
+        final holdSecs = orderHoldSeconds(order, done);
+        final net = orderNetPrepDuration(order, completedAt: done);
         await Supabase.instance.client.from('orders').update({
-          'prep_completed_at': DateTime.now().toUtc().toIso8601String(),
+          'prep_completed_at': done.toIso8601String(),
           'status': OrderStatus.readyForDelivery.value,
+          'is_switched': false,
+          'switch_reason': null,
+          'is_on_hold': false,
+          'hold_started_at': null,
+          'total_hold_seconds': holdSecs,
+          if (net != null) 'prep_duration_seconds': net.inSeconds,
         }).eq('id', order['id']);
         messenger.showSnackBar(SnackBar(
             content: Text(l10n.adminPreparationFinished),
