@@ -20,6 +20,8 @@ class Product {
     this.isActive = true,
     this.createdAt,
     this.pieces = 1,
+    this.posItemEan,
+    this.lastCost,
     bool isWeightBased = false,
   }) : _isWeightBased = isWeightBased;
 
@@ -77,6 +79,12 @@ class Product {
   /// Fujitsu `v_hd_items.Pieces` for this barcode (1 = loose/weight unit,
   /// >1 = sealed pack/sack sold by integer quantity).
   final int pieces;
+
+  /// Fujitsu item code (`products.pos_item_ean`), distinct from [barcode].
+  final String? posItemEan;
+
+  /// آخر سعر تكلفة from the latest supplier receipt, when known.
+  final double? lastCost;
 
   final bool _isWeightBased;
 

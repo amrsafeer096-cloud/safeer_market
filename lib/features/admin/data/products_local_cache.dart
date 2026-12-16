@@ -17,13 +17,14 @@ import '../domain/product_search_filter.dart';
 class ProductsLocalCache {
   ProductsLocalCache(this._client);
 
-  static const _prefsKey = 'admin_products_cache_v1';
+  static const _prefsKey = 'admin_products_cache_v2';
   static const _prefsAtKey = 'admin_products_cache_at_v1';
   static const refreshInterval = Duration(minutes: 15);
   static const _pageSize = 1000;
   static const _select =
       'id, barcode, name, price, discount_price, unit, category, '
-      'category_id, stock_quantity, is_active, image_url, is_weight_based, pieces';
+      'category_id, stock_quantity, is_active, image_url, is_weight_based, '
+      'pieces, pos_item_ean, last_cost';
 
   final SupabaseClient _client;
 

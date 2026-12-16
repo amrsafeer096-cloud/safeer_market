@@ -1,5 +1,9 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../home/data/models/product_model.dart';
+import '../../home/domain/entities/product.dart';
+import '../domain/product_search_filter.dart';
+
 /// Phase-1 ترويج صنف program API (Supabase → local Fujitsu bridge).
 class PromoProgramService {
   PromoProgramService({SupabaseClient? client})
@@ -24,52 +28,100 @@ class PromoProgramService {
     return null;
   }
 
-  Future<List<Map<String, dynamic>>> searchProducts({
+  static const _searchColumns =
+      'id, barcode, name, price, discount_price, unit, category, '
+      'category_id, stock_quantity, is_active, image_url, is_weight_based, '
+      'pieces, pos_item_ean, last_cost';
+
+  /// Network fallback when the local catalog snapshot is not ready.
+  /// Token matching matches «تلقي الطلبات» (normalized Arabic, any order)
+  /// and also the Fujitsu item code.
+  Future<List<Product>> searchProducts({
     required String query,
-    String? unitFilter,
-    String? category,
-    int limit = 40,
+    ProductSearchFilterMode stock = ProductSearchFilterMode.inStock,
+    bool offersOnly = false,
+    String unitFilter = 'الكل',
+    List<String> categories = const [],
+    bool allowEmptyQuery = false,
+    int limit = 500,
   }) async {
-    final q = query.trim();
-    final safe = q.replaceAll(',', ' ').replaceAll('%', '');
-    var filter = _client
-        .from('products')
-        .select(
-          'id, barcode, name, price, discount_price, unit, category, '
-          'pieces, pos_item_ean, is_weight_based',
-        )
-        .eq('is_active', true);
-    if (safe.isNotEmpty) {
-      filter = filter.or(
-        'name.ilike.%$safe%,barcode.ilike.%$safe%,pos_item_ean.ilike.%$safe%',
-      );
+    final trimmed = query.trim();
+    if (trimmed.isEmpty && categories.isEmpty && !allowEmptyQuery) {
+      return const [];
     }
-    if (category != null && category.trim().isNotEmpty) {
-      filter = filter.eq('category', category.trim());
+    final words =
+        trimmed.split(RegExp(r'\s+')).where((word) => word.isNotEmpty).toList();
+    var filter = _client.from('products').select(_searchColumns);
+    filter = switch (stock) {
+      ProductSearchFilterMode.inStock =>
+        filter.eq('is_active', true).gt('stock_quantity', 0),
+      ProductSearchFilterMode.outOfStock => filter.lte('stock_quantity', 0),
+      ProductSearchFilterMode.allItems ||
+      ProductSearchFilterMode.offers =>
+        filter,
+    };
+    if (offersOnly || stock == ProductSearchFilterMode.offers) {
+      filter = filter.not('discount_price', 'is', null).gt('discount_price', 0);
+    }
+    if (categories.isNotEmpty) {
+      filter = filter.inFilter('category', categories);
+    }
+    if (words.isNotEmpty) {
+      if (RegExp(r'^\d{4,}$').hasMatch(trimmed)) {
+        final code = trimmed.replaceAll(',', '');
+        filter = filter.or(
+          'barcode.ilike.$code*,name.ilike.*$code*,pos_item_ean.ilike.*$code*',
+        );
+      } else {
+        for (final word in words) {
+          final escaped = word.replaceAll(',', ' ').replaceAll('%', '');
+          filter = filter.or(
+            'name.ilike.*$escaped*,barcode.ilike.*$escaped*,'
+            'pos_item_ean.ilike.*$escaped*',
+          );
+        }
+      }
     }
     final rows = List<Map<String, dynamic>>.from(
       await filter.order('name').limit(limit),
     );
-    if (unitFilter == null || unitFilter == 'الكل') return rows;
-
+    final products = [for (final row in rows) ProductModel.fromJson(row)];
     return [
-      for (final row in rows)
-        if (_matchesUnitFilter(row, unitFilter)) row,
+      for (final product in products)
+        if (_matchesUnit(product, unitFilter) &&
+            _matchesTokens(product, words, trimmed))
+          product,
     ];
   }
 
-  bool _matchesUnitFilter(Map<String, dynamic> row, String filter) {
-    final unit = '${row['unit'] ?? ''}';
-    final pieces = int.tryParse('${row['pieces'] ?? 1}') ?? 1;
-    final weighted = row['is_weight_based'] == true || unit.contains('وزن');
+  bool _matchesTokens(Product product, List<String> words, String trimmed) {
+    if (words.isEmpty) return true;
+    final name = product.name;
+    final barcode = product.barcode ?? '';
+    final ean = product.posItemEan ?? '';
+    if (RegExp(r'^\d{4,}$').hasMatch(trimmed)) {
+      return barcode.startsWith(trimmed) ||
+          ean.startsWith(trimmed) ||
+          arabicSearchContains(name, trimmed) ||
+          arabicSearchContains(barcode, trimmed) ||
+          arabicSearchContains(ean, trimmed);
+    }
+    return words.every(
+      (word) =>
+          arabicSearchContains(name, word) ||
+          arabicSearchContains(barcode, word) ||
+          arabicSearchContains(ean, word),
+    );
+  }
+
+  bool _matchesUnit(Product product, String filter) {
     switch (filter) {
-      case 'علبة':
-        return !weighted && pieces > 1 && !unit.contains('كرتون');
-      case 'كرتونة':
-        return unit.contains('كرتون') ||
-            (pieces > 1 && unit.toLowerCase().contains('ك'));
       case 'قطعة':
-        return !weighted && pieces <= 1;
+        return product.isPieceUnit;
+      case 'علبة':
+        return product.isBoxUnit;
+      case 'وزن':
+        return product.isWeightBased;
       default:
         return true;
     }
@@ -289,6 +341,10 @@ class PromoProgramLine {
     this.previousOfferPrice,
     this.costPrice,
     this.pieces = 1,
+    this.productId,
+    this.lastCost,
+    this.stock = 0,
+    this.unit = 'قطعة',
   });
 
   final String barcode;
@@ -301,6 +357,16 @@ class PromoProgramLine {
   final double? previousOfferPrice;
   final double? costPrice;
   final int pieces;
+  final String? productId;
+  final double? lastCost;
+  final int stock;
+  final String unit;
+
+  /// Offer the user already confirmed while it is below [lastCost].
+  double? acceptedBelowCostOffer;
+
+  bool get isBelowCost =>
+      lastCost != null && lastCost! > 0 && offerPrice < lastCost!;
 
   double get discountPercent =>
       retailPrice <= 0 ? 0 : ((retailPrice - offerPrice) / retailPrice) * 100;

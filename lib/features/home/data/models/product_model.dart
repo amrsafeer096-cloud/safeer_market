@@ -29,6 +29,8 @@ class ProductModel {
       isActive: _parseBool(json['is_active']) ?? true,
       createdAt: _parseDate(json['created_at']),
       pieces: (_parseInt(json['pieces']) ?? 1).clamp(1, 999999),
+      posItemEan: _parseText(json['pos_item_ean']?.toString()),
+      lastCost: _parseNumber(json['last_cost']),
       // Persist DB flag; [Product.isWeightBased] still enforces pieces<=1.
       isWeightBased: json['is_weight_based'] == true,
     );
@@ -55,6 +57,8 @@ class ProductModel {
         if (product.createdAt case final createdAt?)
           'created_at': createdAt.toUtc().toIso8601String(),
         'pieces': product.pieces < 1 ? 1 : product.pieces,
+        'pos_item_ean': product.posItemEan,
+        'last_cost': product.lastCost,
         // Store the rule-aware value so caches/offline carts stay consistent.
         'is_weight_based': product.isWeightBased,
       };

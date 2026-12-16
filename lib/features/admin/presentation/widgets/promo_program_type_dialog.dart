@@ -11,14 +11,19 @@ Future<void> showPromoProgramTypeDialog(
   return showDialog<void>(
     context: context,
     builder: (ctx) => _PromoProgramTypeDialog(
+      host: context,
       selectedProducts: selectedProducts,
     ),
   );
 }
 
 class _PromoProgramTypeDialog extends StatelessWidget {
-  const _PromoProgramTypeDialog({required this.selectedProducts});
+  const _PromoProgramTypeDialog({
+    required this.host,
+    required this.selectedProducts,
+  });
 
+  final BuildContext host;
   final List<Map<String, dynamic>> selectedProducts;
 
   @override
@@ -50,7 +55,7 @@ class _PromoProgramTypeDialog extends StatelessWidget {
               onTap: () {
                 Navigator.of(context).pop();
                 showItemPromoProgramDialog(
-                  context,
+                  host,
                   selectedProducts: selectedProducts,
                 );
               },

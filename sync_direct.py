@@ -244,6 +244,78 @@ def _iso_ts(value):
     return str(value)
 
 
+def _load_last_supplier_costs(cursor) -> dict[str, float]:
+    """Latest supplier unit cost per barcode.
+
+    Prefer the newest goods-receipt line (``stk_order`` doctype 2010,
+    ``stk_order_items.costprice``). When a barcode has no receipt in the last
+    two years, fall back to ``sys_item_units.costprice``.
+    """
+    latest: dict[str, tuple] = {}
+    try:
+        cursor.execute(
+            """
+            SELECT
+                LTRIM(RTRIM(CAST(oi.barcode AS NVARCHAR(50)))) AS barcode,
+                o.orderdate,
+                oi.costprice
+            FROM stk_order o WITH (NOLOCK)
+            JOIN stk_order_items oi WITH (NOLOCK)
+              ON o.company = oi.company
+             AND o.branch = oi.branch
+             AND o.doctype = oi.doctype
+             AND o.orderno = oi.orderno
+             AND o.orderdate = oi.orderdate
+            WHERE o.doctype = 2010
+              AND o.branch = ?
+              AND oi.costprice > 0
+              AND o.orderdate >= DATEADD(year, -2, GETDATE())
+            """,
+            (BRANCH_ID,),
+        )
+        for barcode, orderdate, cost in cursor.fetchall():
+            bc = str(barcode or "").strip()
+            if not bc:
+                continue
+            try:
+                value = float(cost or 0)
+            except (TypeError, ValueError):
+                continue
+            if value <= 0:
+                continue
+            prev = latest.get(bc)
+            stamp = orderdate or datetime.min
+            if prev is None or stamp >= prev[0]:
+                latest[bc] = (stamp, value)
+    except Exception as exc:
+        print(f"  last GRN cost lookup skipped: {exc}")
+
+    costs = {bc: pair[1] for bc, pair in latest.items()}
+    try:
+        cursor.execute(
+            """
+            SELECT
+                LTRIM(RTRIM(CAST(barcode AS NVARCHAR(50)))) AS barcode,
+                costprice
+            FROM sys_item_units WITH (NOLOCK)
+            WHERE costprice > 0
+            """
+        )
+        for barcode, cost in cursor.fetchall():
+            bc = str(barcode or "").strip()
+            if not bc or bc in costs:
+                continue
+            try:
+                value = float(cost or 0)
+            except (TypeError, ValueError):
+                continue
+            if value > 0:
+                costs[bc] = value
+    except Exception as exc:
+        print(f"  unit cost fallback skipped: {exc}")
+    return costs
+
+
 def sync_active_with_categories(*, purge_missing: bool = False):
     """Trusty SyncItemCache parity: v_hd_items + Func_ItemBalanceOf + active Fujitsu promos.
 
@@ -462,6 +534,9 @@ def sync_active_with_categories(*, purge_missing: bool = False):
             f"({sum(len(v) for v in discount_by_barcode.values())} rows)"
         )
 
+        last_costs = _load_last_supplier_costs(cursor)
+        print(f"  last supplier costs: {len(last_costs)} barcodes")
+
         data_to_upsert_dict = {}
         for row in item_rows:
             barcode_val = str(row.barcode or "").strip()
@@ -559,6 +634,7 @@ def sync_active_with_categories(*, purge_missing: bool = False):
                 "unit": final_unit,
                 "pieces": pieces,
                 "is_weight_based": is_weighted,
+                "last_cost": last_costs.get(barcode_val),
             }
             data_to_upsert_dict[barcode_val] = item_data
         data_to_upsert = list(data_to_upsert_dict.values())
@@ -588,6 +664,7 @@ def sync_active_with_categories(*, purge_missing: bool = False):
             "offer_end_date",
             "offer_price",
             "is_offer",
+            "last_cost",
         )
         for i in range(0, len(data_to_upsert), batch_size):
             batch = [dict(row) for row in data_to_upsert[i : i + batch_size]]
