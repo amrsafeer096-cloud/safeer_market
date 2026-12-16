@@ -2231,46 +2231,69 @@ def insert_hd_order(
     return net_total
 
 
+def should_reuse_fujitsu_order(
+    *,
+    reserved1_matches_order: bool,
+    receipt_owned_by_other: bool,
+) -> bool:
+    """Relink only when this exact Supabase order id was already inserted.
+
+    Identical phone / items / total on the same day must NOT reuse another
+    order's POS receipt.
+    """
+    return reserved1_matches_order and not receipt_owned_by_other
+
+
+def pos_receipt_claimed_by_other(receipt: str, order_id: str) -> bool:
+    """True when another Supabase order already stores this receipt number."""
+    number = str(receipt or "").strip()
+    sid = str(order_id or "").strip()
+    if not number or not sid:
+        return False
+
+    def _run(client: Client) -> bool:
+        res = (
+            client.table("orders")
+            .select("id")
+            .eq("pos_receipt_number", number)
+            .neq("id", sid)
+            .limit(1)
+            .execute()
+        )
+        return bool(res.data)
+
+    try:
+        return bool(supabase_call(_run))
+    except Exception as exc:
+        log(f"⚠️ pos_receipt ownership check failed: {exc}")
+        return False
+
+
 def find_existing_fujitsu_order(
     cursor,
     *,
     supabase_order_id: str,
-    customer_no: int,
-    total_value: float,
-    line_count: int,
+    customer_no: int = 0,
+    total_value: float = 0.0,
+    line_count: int = 0,
 ) -> Optional[tuple[int, int, datetime]]:
-    """Return (OrderId, OrderNo, OrderDate) if this app order was already inserted.
+    """Return (OrderId, OrderNo, OrderDate) only for this Supabase order id.
 
-    1) Exact match on Reserved1 = Supabase UUID (preferred).
-    2) Fallback: same CustomerNo + OrderLineCount + TotalValue within 5 minutes
-       (covers rows inserted before Reserved1 was populated).
+    Match is Reserved1 = orders.id. Customer phone, line count, and total are
+    ignored so repeat identical orders each get a new POS receipt.
     """
+    del customer_no, total_value, line_count  # kept for call-site compatibility
     sid = truncate(supabase_order_id, 100)
-    if sid:
-        cursor.execute(
-            """
-            SELECT TOP 1 OrderId, OrderNo, OrderDate
-            FROM hd_orders
-            WHERE Reserved1 = ?
-            ORDER BY CreatedTime DESC
-            """,
-            (sid,),
-        )
-        row = cursor.fetchone()
-        if row:
-            return int(row[0]), int(row[1] or 0), row[2]
-
+    if not sid:
+        return None
     cursor.execute(
         """
         SELECT TOP 1 OrderId, OrderNo, OrderDate
         FROM hd_orders
-        WHERE CustomerNo = ?
-          AND OrderLineCount = ?
-          AND ABS(CAST(TotalValue AS float) - ?) < 0.51
-          AND CreatedTime >= DATEADD(minute, -5, GETDATE())
+        WHERE Reserved1 = ?
         ORDER BY CreatedTime DESC
         """,
-        (int(customer_no), int(line_count), float(total_value)),
+        (sid,),
     )
     row = cursor.fetchone()
     if row:
@@ -2534,10 +2557,15 @@ def sync_one_order(order: dict[str, Any]) -> None:
         existing = find_existing_fujitsu_order(
             cursor,
             supabase_order_id=order_id,
-            customer_no=customer_no,
-            total_value=expected_net,
-            line_count=len(line_payloads),
         )
+        if existing is not None and pos_receipt_claimed_by_other(
+            str(existing[0]), order_id
+        ):
+            log(
+                f"⚠️ receipt {existing[0]} already belongs to another order — "
+                f"inserting a new POS order for {order_id[:8]}…"
+            )
+            existing = None
         if existing is not None:
             fujitsu_order_id, seq, order_date_raw = existing
             fujitsu_order_id_str = str(fujitsu_order_id)

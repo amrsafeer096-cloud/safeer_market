@@ -302,7 +302,8 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
                 textAlign: TextAlign.center,
                 style: TextStyle(color: palette.muted),
               ),
-              if (r.fujitsuSyncError != null) ...[
+              if (r.fujitsuSyncError != null &&
+                  r.receiptNumber.trim().isEmpty) ...[
                 const SizedBox(height: 12),
                 Text(
                   r.fujitsuSyncError!,
