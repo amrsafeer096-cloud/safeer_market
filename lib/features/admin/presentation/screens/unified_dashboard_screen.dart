@@ -26,6 +26,7 @@ import '../../../home/domain/entities/product.dart';
 import '../../../home/presentation/widgets/product_thumb.dart';
 import '../../domain/admin_permissions.dart';
 import '../../domain/business_day.dart';
+import '../widgets/admin_status_chip.dart';
 import '../widgets/admin_product_image_upload.dart';
 import '../widgets/draggable_product_image.dart';
 import '../../domain/entities/admin_order.dart';
@@ -1980,8 +1981,19 @@ class _OrderCard extends ConsumerWidget {
     final displayId = id.length >= 6 ? id.substring(0, 6) : id;
     // Hide item-count-based countdown on locked «جديد» cards so preparers
     // cannot infer order size from the allowed prep window.
-    final countdown =
-        itemsLocked ? null : orderPrepCountdown(order, now);
+    final status = OrderStatus.normalize('${order['status'] ?? ''}');
+    final prepStillOpen = status == OrderStatus.pending.value ||
+        (status == OrderStatus.preparing.value &&
+            order['prep_completed_at'] == null);
+    // Countdown only while the order is new or still being prepared.
+    // After prep closes, show the order creation time instead.
+    final countdown = (itemsLocked || !prepStillOpen)
+        ? null
+        : orderPrepCountdown(order, now);
+    final createdStamp =
+        prepStillOpen ? null : adminOrderCreatedStamp(order['created_at']);
+    final preparerName = order['preparer_name']?.toString().trim();
+    final driverName = order['driver_name']?.toString().trim();
 
     final total = Text(
       AppCurrency.of(double.tryParse(order['total_amount'].toString()) ?? 0),
@@ -2054,6 +2066,29 @@ class _OrderCard extends ConsumerWidget {
                         ),
                       ),
                     ]),
+                    if ((preparerName != null && preparerName.isNotEmpty) ||
+                        (driverName != null && driverName.isNotEmpty))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            if (preparerName != null && preparerName.isNotEmpty)
+                              _StaffIconChip(
+                                icon: Icons.inventory_2_outlined,
+                                iconSize: 14,
+                                name: preparerName,
+                              ),
+                            if (driverName != null && driverName.isNotEmpty)
+                              _StaffIconChip(
+                                icon: Icons.two_wheeler_rounded,
+                                iconSize: 15,
+                                name: driverName,
+                              ),
+                          ],
+                        ),
+                      ),
                     if (orderIsSwitched(order))
                       Padding(
                         padding: const EdgeInsets.only(top: 6),
@@ -2187,7 +2222,7 @@ class _OrderCard extends ConsumerWidget {
                           ],
                         ],
                       )
-                    else if (countdown == null)
+                    else if (countdown == null && createdStamp == null)
                       Row(
                         children: [
                           Expanded(child: total),
@@ -2207,7 +2242,17 @@ class _OrderCard extends ConsumerWidget {
                               ),
                             ),
                           ),
-                          if (orderIsOnHold(order))
+                          if (createdStamp != null)
+                            Text(
+                              createdStamp,
+                              key: const Key('order-created-stamp'),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: palette.muted,
+                              ),
+                            )
+                          else if (orderIsOnHold(order))
                             Container(
                               key: const Key('prep-timer-held'),
                               padding: const EdgeInsets.symmetric(
@@ -2227,8 +2272,10 @@ class _OrderCard extends ConsumerWidget {
                                 ),
                               ),
                             )
+                          else if (countdown != null)
+                            PrepCountdownLabel(countdown: countdown)
                           else
-                            PrepCountdownLabel(countdown: countdown),
+                            const SizedBox.shrink(),
                           Expanded(
                             child: Align(
                               alignment: AlignmentDirectional.centerEnd,
@@ -2491,10 +2538,21 @@ class _OrderDetailsView extends ConsumerWidget {
             ref.watch(isRealAdminProvider) ||
             ref.watch(adminCanProvider(AdminPermission.cancelOrder)));
     // Admin / supervisor: reassign while a preparer owns a live preparing order.
+    final canSwitchOrder = isStaffAdmin ||
+        ref.watch(isRealAdminProvider) ||
+        ref.watch(adminCanProvider(AdminPermission.switchOrder));
+    final canHoldOrder = isStaffAdmin ||
+        isStaffTaker ||
+        showAdminFeatures ||
+        ref.watch(adminCanProvider(AdminPermission.holdOrder));
+    // Admin / reception keep reassign. Preparers only when granted.
     final canReassignPreparer = hasPreparer &&
         status == OrderStatus.preparing.value &&
         !prepDone &&
-        (isStaffAdmin || ref.watch(isRealAdminProvider));
+        canSwitchOrder &&
+        (isStaffAdmin ||
+            ref.watch(isRealAdminProvider) ||
+            isStaffPreparer);
     final beingEdited = order['is_being_edited'] == true;
     final deliveryFee = switch (order['delivery_fee']) {
       final num n => n.toDouble(),
@@ -2719,7 +2777,8 @@ class _OrderDetailsView extends ConsumerWidget {
           ],
           // Preparer: switch away / resume. Admin+Reception: official hold.
           if (!prepDone && !isDriver && !isStaffDriver) ...[
-            if (isStaffPreparer &&
+            if (canSwitchOrder &&
+                isStaffPreparer &&
                 hasPreparer &&
                 preparerName == staff?.name) ...[
               const SizedBox(height: 8),
@@ -2742,7 +2801,7 @@ class _OrderDetailsView extends ConsumerWidget {
                   onTap: () => _switchOrder(context, ref, order),
                 ),
             ],
-            if (isStaffAdmin || isStaffTaker || showAdminFeatures) ...[
+            if (canHoldOrder) ...[
               const SizedBox(height: 8),
               if (orderIsOnHold(order))
                 _ActionCard(
@@ -3542,6 +3601,38 @@ class _PreparerScoreBadge extends ConsumerWidget {
 }
 
 /// A coloured one-line status note in the actions panel.
+class _StaffIconChip extends StatelessWidget {
+  const _StaffIconChip({
+    required this.icon,
+    required this.name,
+    this.iconSize = 14,
+  });
+
+  final IconData icon;
+  final String name;
+  final double iconSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: iconSize, color: palette.muted),
+        const SizedBox(width: 3),
+        Text(
+          name,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w800,
+            color: palette.onSurface,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _StatusBanner extends StatelessWidget {
   const _StatusBanner({
     super.key,

@@ -9,6 +9,21 @@ import '../../domain/entities/order_status.dart';
 DateFormat get adminDateFormat =>
     DateFormat('d MMM yyyy • h:mm a', L10n.localeName)..useNativeDigits = false;
 
+/// Order-card stamp once prep is finished (e.g. `16/12 • 5:42 م`).
+String adminOrderCreatedStamp(Object? raw) {
+  final parsed = switch (raw) {
+    final DateTime dt => dt,
+    final String text => DateTime.tryParse(text),
+    _ => null,
+  };
+  if (parsed == null) return '—';
+  final local = parsed.toLocal();
+  final day = DateFormat('dd/MM', 'en').format(local);
+  final clock = DateFormat('hh:mm', 'en').format(local);
+  final period = local.hour < 12 ? 'ص' : 'م';
+  return '$day • $clock $period';
+}
+
 /// Clock-only stamp for prep / driver times (e.g. `9:05 م`).
 String adminClockTime(Object? raw) {
   final parsed = switch (raw) {

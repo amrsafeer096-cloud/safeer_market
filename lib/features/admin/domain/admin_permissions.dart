@@ -61,6 +61,14 @@ enum AdminPermission {
   editOrders(
       'edit_orders',
       'تعديل الطلبات',
+      AdminPermissionGroup.orderActions),
+  switchOrder(
+      'can_switch_order',
+      'تغيير المحضر / تبديل الأوردر',
+      AdminPermissionGroup.orderActions),
+  holdOrder(
+      'can_hold_order',
+      'تعليق الأوردر',
       AdminPermissionGroup.orderActions);
 
   const AdminPermission(this.key, this.label, this.group);

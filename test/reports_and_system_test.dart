@@ -73,6 +73,13 @@ class _FakeService implements SystemAdminService {
       ];
 
   @override
+  Future<void> linkStaffProfile({
+    required String staffId,
+    String? email,
+    bool clear = false,
+  }) async {}
+
+  @override
   Future<void> deleteCustomer(int id) async {
     deletedCustomers.add(id);
     customerRows.removeWhere((c) => c.id == id);
