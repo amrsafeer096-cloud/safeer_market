@@ -2537,22 +2537,14 @@ class _OrderDetailsView extends ConsumerWidget {
             isStaffTaker ||
             ref.watch(isRealAdminProvider) ||
             ref.watch(adminCanProvider(AdminPermission.cancelOrder)));
-    // Admin / supervisor: reassign while a preparer owns a live preparing order.
-    final canSwitchOrder = isStaffAdmin ||
-        ref.watch(isRealAdminProvider) ||
-        ref.watch(adminCanProvider(AdminPermission.switchOrder));
-    final canHoldOrder = isStaffAdmin ||
-        isStaffTaker ||
-        showAdminFeatures ||
-        ref.watch(adminCanProvider(AdminPermission.holdOrder));
-    // Admin / reception keep reassign. Preparers only when granted.
+    // Default deny. The shared device Auth role is not a grant.
+    final canChangePreparer =
+        staffAllows(staff, AdminPermission.switchOrder);
+    final canHoldOrder = staffAllows(staff, AdminPermission.holdOrder);
     final canReassignPreparer = hasPreparer &&
         status == OrderStatus.preparing.value &&
         !prepDone &&
-        canSwitchOrder &&
-        (isStaffAdmin ||
-            ref.watch(isRealAdminProvider) ||
-            isStaffPreparer);
+        canChangePreparer;
     final beingEdited = order['is_being_edited'] == true;
     final deliveryFee = switch (order['delivery_fee']) {
       final num n => n.toDouble(),
@@ -2777,7 +2769,7 @@ class _OrderDetailsView extends ConsumerWidget {
           ],
           // Preparer: switch away / resume. Admin+Reception: official hold.
           if (!prepDone && !isDriver && !isStaffDriver) ...[
-            if (canSwitchOrder &&
+            if (canChangePreparer &&
                 isStaffPreparer &&
                 hasPreparer &&
                 preparerName == staff?.name) ...[

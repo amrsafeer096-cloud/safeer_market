@@ -1,3 +1,5 @@
+import 'staff_session.dart';
+
 /// A granular permission an administrator can give an employee in
 /// «الصلاحيات». Stored in `admin_permissions.permissions` by [key] and
 /// checked server-side by `public.has_permission(key)`.
@@ -87,6 +89,185 @@ enum AdminPermission {
 
   /// Every permission, as an administrator holds them.
   static Set<String> get allKeys => {for (final p in values) p.key};
+}
+
+/// One switch in the parallel permissions table.
+class StaffPermissionItem {
+  const StaffPermissionItem({
+    required this.key,
+    required this.label,
+    required this.column,
+    this.legacy,
+  });
+
+  /// Canonical key stored on `staff.permissions`.
+  final String key;
+  final String label;
+
+  /// `orders` | `catalog` | `system`.
+  final String column;
+
+  /// Older `admin_permissions` key that means the same grant.
+  final AdminPermission? legacy;
+}
+
+/// The three columns shown together in «جدول الصلاحيات المتوازي».
+abstract final class StaffPermissionCatalog {
+  static const orders = 'orders';
+  static const catalog = 'catalog';
+  static const system = 'system';
+
+  static const items = <StaffPermissionItem>[
+    StaffPermissionItem(
+      key: 'can_receive_orders',
+      label: 'تلقي الطلبات',
+      column: orders,
+      legacy: AdminPermission.receiveOrders,
+    ),
+    StaffPermissionItem(
+      key: 'can_edit_orders',
+      label: 'تعديل الطلبات',
+      column: orders,
+      legacy: AdminPermission.editOrders,
+    ),
+    StaffPermissionItem(
+      key: 'can_cancel_orders',
+      label: 'إلغاء الطلبات',
+      column: orders,
+      legacy: AdminPermission.cancelOrder,
+    ),
+    StaffPermissionItem(
+      key: 'can_set_delivery_fee',
+      label: 'تحديد رسوم التوصيل',
+      column: orders,
+      legacy: AdminPermission.canSetDeliveryFee,
+    ),
+    StaffPermissionItem(
+      key: 'can_view_order_status',
+      label: 'حالة الطلب',
+      column: orders,
+      legacy: AdminPermission.orderStatus,
+    ),
+    StaffPermissionItem(
+      key: 'can_search_orders',
+      label: 'بحث الطلبات',
+      column: orders,
+      legacy: AdminPermission.searchOrders,
+    ),
+    StaffPermissionItem(
+      key: 'can_change_preparer',
+      label: 'تغيير المحضر / تبديل الأوردر',
+      column: orders,
+      legacy: AdminPermission.switchOrder,
+    ),
+    StaffPermissionItem(
+      key: 'can_hold_order',
+      label: 'تعليق الأوردر',
+      column: orders,
+      legacy: AdminPermission.holdOrder,
+    ),
+    StaffPermissionItem(
+      key: 'can_manage_products',
+      label: 'إدارة المنتجات',
+      column: catalog,
+      legacy: AdminPermission.manageProducts,
+    ),
+    StaffPermissionItem(
+      key: 'can_manage_promotions',
+      label: 'إنشاء برامج الترويج',
+      column: catalog,
+    ),
+    StaffPermissionItem(
+      key: 'can_manage_magazines',
+      label: 'إدارة المجلات',
+      column: catalog,
+      legacy: AdminPermission.manageMagazines,
+    ),
+    StaffPermissionItem(
+      key: 'can_manage_support',
+      label: 'الشكاوى والمحادثات',
+      column: catalog,
+      legacy: AdminPermission.manageSupport,
+    ),
+    StaffPermissionItem(
+      key: 'can_send_notifications',
+      label: 'إرسال الإشعارات',
+      column: catalog,
+      legacy: AdminPermission.sendNotifications,
+    ),
+    StaffPermissionItem(
+      key: 'can_view_reports',
+      label: 'عرض التقارير واليومية',
+      column: system,
+      legacy: AdminPermission.viewReports,
+    ),
+    StaffPermissionItem(
+      key: 'can_export_reports',
+      label: 'تصدير / طباعة التقارير PDF',
+      column: system,
+      legacy: AdminPermission.exportReports,
+    ),
+    StaffPermissionItem(
+      key: 'can_access_system_admin',
+      label: 'فتح إدارة النظام',
+      column: system,
+      legacy: AdminPermission.manageSystem,
+    ),
+    StaffPermissionItem(
+      key: 'can_manage_staff_permissions',
+      label: 'إدارة الصلاحيات والموظفين',
+      column: system,
+      legacy: AdminPermission.manageUsers,
+    ),
+  ];
+
+  static List<StaffPermissionItem> ofColumn(String column) =>
+      [for (final item in items) if (item.column == column) item];
+
+  /// Role preset. Switch and hold stay off for every non-admin role.
+  static Set<String> defaultsForRole(String role) => switch (role) {
+        'admin' => {for (final item in items) item.key},
+        'taker' => const {
+            'can_receive_orders',
+            'can_edit_orders',
+            'can_cancel_orders',
+            'can_set_delivery_fee',
+            'can_view_order_status',
+            'can_search_orders',
+            'can_view_reports',
+          },
+        'driver' => const {'can_view_order_status'},
+        'preparer' => const {
+            'can_view_order_status',
+            'can_search_orders',
+          },
+        _ => const {},
+      };
+}
+
+/// True when [keys] contains [permission] or its canonical alias.
+///
+/// Missing keys are denied. Nothing here defaults a flag to true.
+bool staffGrants(Set<String> keys, AdminPermission permission) {
+  if (keys.contains(permission.key)) return true;
+  for (final item in StaffPermissionCatalog.items) {
+    final legacy = item.legacy;
+    if (legacy == permission && keys.contains(item.key)) return true;
+    if (item.key == permission.key &&
+        legacy != null &&
+        keys.contains(legacy.key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Admin always; every other role only when the flag was loaded and is on.
+bool staffAllows(StaffSession? staff, AdminPermission permission) {
+  if (staff == null) return false;
+  if (staff.isAdmin) return true;
+  if (!staff.permissionsLoaded) return false;
+  return staffGrants(staff.permissionKeys, permission);
 }
 
 /// Groups shown as section headers in «الصلاحيات».

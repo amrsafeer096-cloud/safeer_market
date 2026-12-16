@@ -10,6 +10,7 @@ import '../../domain/admin_permissions.dart';
 import '../../domain/reports.dart';
 import '../providers/system_admin_providers.dart';
 import '../widgets/admin_section_widgets.dart';
+import '../widgets/staff_permissions_dialog.dart';
 import 'admin_reports_view.dart';
 
 /// «المحضرين» / «الطيارين»: search, add, edit and delete, and open a member's
@@ -17,7 +18,7 @@ import 'admin_reports_view.dart';
 class AdminStaffSection extends ConsumerStatefulWidget {
   const AdminStaffSection({super.key, required this.role});
 
-  /// `preparer` or `driver`.
+  /// `preparer`, `driver`, `taker`, or `admin`.
   final String role;
 
   @override
@@ -29,11 +30,29 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
   String _query = '';
 
   bool get _isPreparer => widget.role == 'preparer';
-  AdminPermission get _managePermission => _isPreparer
-      ? AdminPermission.managePreparers
-      : AdminPermission.manageDrivers;
-  String get _title => _isPreparer ? 'المحضرين' : 'الطيارين';
-  String get _single => _isPreparer ? 'محضر' : 'طيار';
+  AdminPermission get _managePermission => switch (widget.role) {
+        'driver' => AdminPermission.manageDrivers,
+        'preparer' => AdminPermission.managePreparers,
+        _ => AdminPermission.manageUsers,
+      };
+  String get _title => switch (widget.role) {
+        'driver' => 'الطيارين',
+        'taker' => 'متلقي الطلبات',
+        'admin' => 'المديرين',
+        _ => 'المحضرين',
+      };
+  String get _single => switch (widget.role) {
+        'driver' => 'طيار',
+        'taker' => 'متلقي طلبات',
+        'admin' => 'مدير',
+        _ => 'محضر',
+      };
+  IconData get _icon => switch (widget.role) {
+        'driver' => Icons.motorcycle_rounded,
+        'taker' => Icons.headset_mic_rounded,
+        'admin' => Icons.shield_outlined,
+        _ => Icons.inventory_2_rounded,
+      };
 
   @override
   void dispose() {
@@ -54,20 +73,31 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
       final service = ref.read(systemAdminServiceProvider);
       String staffId = existing?.id ?? '';
       if (existing == null) {
-        await service.addStaff(
+        final members = await service.staff();
+        final username = result.username.toLowerCase();
+        final phone = result.phone.trim();
+        final duplicate = members.any(
+          (member) =>
+              (member.username ?? '').toLowerCase() == username ||
+              (phone.isNotEmpty && (member.phone ?? '').trim() == phone),
+        );
+        if (duplicate) {
+          if (mounted) {
+            showAdminSnack(
+              context,
+              'هذا الموظف موجود بالفعل. عدّل البطاقة الحالية بدل إنشاء سجل جديد',
+              error: true,
+            );
+          }
+          return;
+        }
+        staffId = await service.addStaff(
           name: result.name,
           role: widget.role,
           phone: result.phone,
           username: result.username,
           password: result.password!,
         );
-        // Resolve the new row id for optional email linking.
-        final members = await service.staff(roles: [widget.role]);
-        final created = members.where(
-          (m) =>
-              m.username?.toLowerCase() == result.username.toLowerCase(),
-        );
-        staffId = created.isEmpty ? '' : created.first.id;
       } else {
         await service.updateStaff(
           id: existing.id,
@@ -79,12 +109,11 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
       }
       if (staffId.isNotEmpty) {
         final email = result.email?.trim() ?? '';
-        if (email.isEmpty) {
-          if (existing?.profileId != null) {
-            await service.linkStaffProfile(staffId: staffId, clear: true);
-          }
-        } else {
+        final hadEmail = (existing?.email ?? '').trim().isNotEmpty;
+        if (email.isNotEmpty) {
           await service.linkStaffProfile(staffId: staffId, email: email);
+        } else if (hadEmail) {
+          await service.linkStaffProfile(staffId: staffId, clear: true);
         }
       }
       ref.invalidate(adminStaffMembersProvider);
@@ -213,8 +242,8 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
                 return GridView.builder(
                   key: const Key('staff-list'),
                   gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 420,
-                    mainAxisExtent: 160,
+                    maxCrossAxisExtent: 460,
+                    mainAxisExtent: 176,
                     crossAxisSpacing: 12,
                     mainAxisSpacing: 12,
                   ),
@@ -240,9 +269,7 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
                                         : Colors.grey)
                                     .withValues(alpha: 0.12),
                                 child: Icon(
-                                  _isPreparer
-                                      ? Icons.inventory_2_rounded
-                                      : Icons.motorcycle_rounded,
+                                  _icon,
                                   color: member.isActive
                                       ? palette.accent
                                       : Colors.grey,
@@ -295,18 +322,30 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
                           Row(
                             children: [
                               if (canReport)
-                                Flexible(
-                                  child: TextButton.icon(
-                                    key: Key('staff-report-${member.id}'),
-                                    onPressed: () => showDialog<void>(
-                                      context: context,
-                                      builder: (_) => StaffProductivityDialog(
-                                          member: member),
-                                    ),
-                                    icon: const Icon(Icons.bar_chart_rounded,
-                                        size: 18),
-                                    label: const Text('تقرير الإنتاجية',
-                                        overflow: TextOverflow.ellipsis),
+                                IconButton(
+                                  key: Key('staff-report-${member.id}'),
+                                  tooltip: 'تقرير',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () => showDialog<void>(
+                                    context: context,
+                                    builder: (_) => StaffProductivityDialog(
+                                        member: member),
+                                  ),
+                                  icon: const Icon(Icons.bar_chart_rounded),
+                                ),
+                              if (canManage)
+                                IconButton(
+                                  key: Key('staff-permissions-${member.id}'),
+                                  tooltip: 'الصلاحيات',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () => showStaffPermissionsDialog(
+                                    context,
+                                    ref,
+                                    member: member,
+                                  ),
+                                  icon: Icon(
+                                    Icons.admin_panel_settings_outlined,
+                                    color: palette.accent,
                                   ),
                                 ),
                               const Spacer(),
@@ -315,6 +354,7 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
                                   key: Key('staff-toggle-${member.id}'),
                                   tooltip:
                                       member.isActive ? 'تعطيل' : 'تفعيل',
+                                  visualDensity: VisualDensity.compact,
                                   onPressed: () => _toggleActive(member),
                                   icon: Icon(
                                     member.isActive
@@ -328,6 +368,7 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
                                 IconButton(
                                   key: Key('staff-edit-${member.id}'),
                                   tooltip: 'تعديل',
+                                  visualDensity: VisualDensity.compact,
                                   onPressed: () =>
                                       _openEditor(existing: member),
                                   icon: const Icon(Icons.edit_outlined),
@@ -335,6 +376,7 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
                                 IconButton(
                                   key: Key('staff-delete-${member.id}'),
                                   tooltip: 'حذف',
+                                  visualDensity: VisualDensity.compact,
                                   onPressed: () => _delete(member),
                                   icon: const Icon(Icons.delete_outline,
                                       color: Colors.red),
@@ -440,7 +482,7 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
                 key: const Key('staff-name'),
                 controller: _name,
                 autofocus: true,
-                decoration: const InputDecoration(labelText: 'الاسم'),
+                decoration: const InputDecoration(labelText: 'الاسم الكامل'),
                 validator: (v) =>
                     (v ?? '').trim().isEmpty ? 'اكتب الاسم' : null,
               ),
@@ -467,7 +509,8 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
                 controller: _username,
                 textDirection: TextDirection.ltr,
                 decoration:
-                    const InputDecoration(labelText: 'اسم المستخدم'),
+                    const InputDecoration(
+                        labelText: 'اسم المستخدم (للدخول)'),
                 validator: (v) {
                   final u = (v ?? '').trim();
                   if (u.length < 3) {
@@ -509,7 +552,7 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
                 keyboardType: TextInputType.emailAddress,
                 textDirection: TextDirection.ltr,
                 decoration: InputDecoration(
-                  labelText: 'البريد المرتبط (Auth)',
+                  labelText: 'البريد الإلكتروني المرتبط',
                   hintText: 'user@example.com',
                   helperText: widget.existing?.profileId != null
                       ? 'مرتبط حالياً بحساب تطبيق'

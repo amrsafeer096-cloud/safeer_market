@@ -33,6 +33,7 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
   }
 
   final Ref _ref;
+  RealtimeChannel? _permissionChannel;
 
   Future<void> _restore() async {
     try {
@@ -42,14 +43,21 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
       final map = jsonDecode(raw);
       if (map is Map<String, dynamic>) {
         final session = StaffSession.fromJson(map);
-        state = session;
+        // Identity may restore locally. Permissions never do — they are
+        // fetched from the staff row so a saved flag cannot stay on.
+        state = session.copyWith(
+          permissionKeys: const {},
+          permissionsLoaded: false,
+        );
         // Cold start after full logout may be anon — re-auth then bind shift.
         unawaited(() async {
           try {
             await _ensureAuthenticatedSession();
             await _registerDeviceSession(session.id);
+            await refreshPermissions();
           } catch (error) {
             debugPrint('staff session rebind failed: $error');
+            await refreshPermissions();
           }
         }());
       }
@@ -68,8 +76,86 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
   }
 
   Future<void> _clearLocalMemoryAndPrefs() async {
+    await _stopPermissionWatch();
     state = null;
     await _persist(null);
+  }
+
+  Future<void> _stopPermissionWatch() async {
+    final channel = _permissionChannel;
+    _permissionChannel = null;
+    if (channel == null) return;
+    try {
+      await _ref.read(supabaseClientProvider).removeChannel(channel);
+    } catch (error) {
+      debugPrint('staff permission channel close failed: $error');
+    }
+  }
+
+  void _watchPermissionRevision(String staffId) {
+    unawaited(_stopPermissionWatch().whenComplete(() {
+      if (state?.id != staffId) return;
+      final client = _ref.read(supabaseClientProvider);
+      final channel = client.channel('staff-perm-$staffId');
+      channel.onPostgresChanges(
+        event: PostgresChangeEvent.update,
+        schema: 'public',
+        table: 'staff_permission_revisions',
+        filter: PostgresChangeFilter(
+          type: PostgresChangeFilterType.eq,
+          column: 'staff_id',
+          value: staffId,
+        ),
+        callback: (_) {
+          unawaited(refreshPermissions());
+        },
+      );
+      channel.onPostgresChanges(
+        event: PostgresChangeEvent.insert,
+        schema: 'public',
+        table: 'staff_permission_revisions',
+        filter: PostgresChangeFilter(
+          type: PostgresChangeFilterType.eq,
+          column: 'staff_id',
+          value: staffId,
+        ),
+        callback: (_) {
+          unawaited(refreshPermissions());
+        },
+      );
+      channel.subscribe();
+      _permissionChannel = channel;
+    }));
+  }
+
+  /// Reloads permission flags from the staff row. Missing flags stay off.
+  Future<void> refreshPermissions() async {
+    final current = state;
+    if (current == null) return;
+    final staffId = current.id;
+    try {
+      final raw = await _ref.read(supabaseClientProvider).rpc(
+        'staff_member_permissions',
+        params: {'p_staff_id': staffId},
+      );
+      if (state?.id != staffId) return;
+      final keys = <String>{
+        for (final key in (raw as List? ?? const [])) '$key',
+      };
+      state = state!.copyWith(
+        permissionKeys: keys,
+        permissionsLoaded: true,
+      );
+      _watchPermissionRevision(staffId);
+    } catch (error) {
+      debugPrint('staff permissions refresh failed: $error');
+      if (state?.id != staffId) return;
+      // Fail closed: an unread or failed load must not keep old grants.
+      state = state!.copyWith(
+        permissionKeys: const {},
+        permissionsLoaded: true,
+      );
+    }
   }
 
   Future<void> _registerDeviceSession(String staffId) async {
@@ -161,12 +247,16 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
         email: row['email']?.toString(),
         deviceUserId: deviceUserId,
       );
-      state = session;
-      await _persist(session);
+      state = session.copyWith(
+        permissionKeys: const {},
+        permissionsLoaded: false,
+      );
+      await _persist(state);
       // Bind this Auth user to the active staff shift for RLS.
       await _registerDeviceSession(session.id);
-      unawaited(_syncPushRole(session));
-      return session;
+      await refreshPermissions();
+      unawaited(_syncPushRole(state));
+      return state ?? session;
     } on StaffLoginFailure {
       rethrow;
     } on PostgrestException catch (error) {

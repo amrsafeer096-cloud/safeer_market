@@ -159,7 +159,7 @@ abstract class SystemAdminService {
   Future<void> deleteCustomer(int id);
 
   Future<List<StaffMember>> staff({List<String>? roles});
-  Future<void> addStaff({
+  Future<String> addStaff({
     required String name,
     required String role,
     required String phone,
@@ -206,6 +206,9 @@ abstract class SystemAdminService {
   Future<Set<String>> permissionsOf(String userId);
   Future<void> setPermissions(String userId, Set<String> permissions);
 
+  /// Writes the canonical permission keys onto the staff row.
+  Future<void> setStaffPermissions(String staffId, Set<String> permissions);
+
   Future<List<DeliveryZone>> zones();
   Future<void> saveZone({
     required String fujitsuZoneId,
@@ -218,6 +221,13 @@ abstract class SystemAdminService {
   });
   Future<void> deleteZone(String fujitsuZoneId);
 }
+
+String _staffRole(String raw) => switch (raw.trim().toLowerCase()) {
+      'warehouse' => 'preparer',
+      'cashier' => 'taker',
+      'delivery' => 'driver',
+      _ => raw.trim().toLowerCase(),
+    };
 
 /// A readable (Arabic) message for [error].
 String describeAdminError(Object error) {
@@ -333,18 +343,20 @@ class SupabaseSystemAdminService implements SystemAdminService {
 
   @override
   Future<List<StaffMember>> staff({List<String>? roles}) => _guard(() async {
-        final filter = roles ?? const ['preparer', 'driver'];
+        final filter = (roles ??
+                const ['admin', 'taker', 'preparer', 'driver'])
+            .toSet();
         final rows = await _client
             .from('staff')
             .select('id, name, role, phone, username, profile_id, is_active')
-            .inFilter('role', filter)
             .order('name');
         return [
           for (final row in rows)
+            if (filter.contains(_staffRole('${row['role']}')))
             StaffMember(
               id: '${row['id']}',
               name: _text(row['name']) ?? '—',
-              role: '${row['role']}',
+              role: _staffRole('${row['role']}'),
               phone: _text(row['phone']),
               username: _text(row['username']),
               profileId: _text(row['profile_id']),
@@ -354,7 +366,7 @@ class SupabaseSystemAdminService implements SystemAdminService {
       });
 
   @override
-  Future<void> addStaff({
+  Future<String> addStaff({
     required String name,
     required String role,
     required String phone,
@@ -363,7 +375,7 @@ class SupabaseSystemAdminService implements SystemAdminService {
     String? profileId,
   }) =>
       _guard(() async {
-        await _client.rpc('admin_add_staff', params: {
+        final id = await _client.rpc('admin_add_staff', params: {
           'p_name': name.trim(),
           'p_role': role,
           'p_phone': phone.trim(),
@@ -371,6 +383,7 @@ class SupabaseSystemAdminService implements SystemAdminService {
           'p_password': password,
           'p_profile_id': profileId,
         });
+        return '$id';
       });
 
   @override
@@ -500,6 +513,18 @@ class SupabaseSystemAdminService implements SystemAdminService {
       _guard(() async {
         await _client.rpc('admin_set_permissions', params: {
           'p_user_id': userId,
+          'p_permissions': permissions.toList()..sort(),
+        });
+      });
+
+  @override
+  Future<void> setStaffPermissions(
+    String staffId,
+    Set<String> permissions,
+  ) =>
+      _guard(() async {
+        await _client.rpc('admin_set_staff_permissions', params: {
+          'p_staff_id': staffId,
           'p_permissions': permissions.toList()..sort(),
         });
       });

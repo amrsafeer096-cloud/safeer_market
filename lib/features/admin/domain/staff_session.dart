@@ -13,6 +13,8 @@ class StaffSession {
     this.profileId,
     this.email,
     this.deviceUserId,
+    this.permissionKeys = const {},
+    this.permissionsLoaded = false,
   });
 
   final String id;
@@ -31,6 +33,32 @@ class StaffSession {
 
   /// Device Auth user id captured at staff login (for diagnostics).
   final String? deviceUserId;
+
+  /// Grants loaded from `staff.permissions` for this shift.
+  ///
+  /// Not restored from local storage. Missing keys stay denied until the
+  /// database row is fetched.
+  final Set<String> permissionKeys;
+
+  /// False until the latest staff-row permissions have been read.
+  final bool permissionsLoaded;
+
+  StaffSession copyWith({
+    Set<String>? permissionKeys,
+    bool? permissionsLoaded,
+  }) =>
+      StaffSession(
+        id: id,
+        name: name,
+        role: role,
+        username: username,
+        phone: phone,
+        profileId: profileId,
+        email: email,
+        deviceUserId: deviceUserId,
+        permissionKeys: permissionKeys ?? this.permissionKeys,
+        permissionsLoaded: permissionsLoaded ?? this.permissionsLoaded,
+      );
 
   bool get isAdmin => role == 'admin';
   bool get isTaker => role == 'taker';

@@ -62,6 +62,7 @@ class _FakeService implements SystemAdminService {
   final deletedCustomers = <int>[];
   final savedZones = <String>[];
   final savedPermissions = <String, Set<String>>{};
+  final savedStaffPermissions = <String, Set<String>>{};
 
   @override
   Future<List<AdminCustomer>> searchCustomers(String query) async => [
@@ -96,7 +97,7 @@ class _FakeService implements SystemAdminService {
   }
 
   @override
-  Future<void> addStaff({
+  Future<String> addStaff({
     required String name,
     required String role,
     required String phone,
@@ -104,14 +105,16 @@ class _FakeService implements SystemAdminService {
     required String password,
     String? profileId,
   }) async {
-    staffRows.add(StaffMember(
+    final member = StaffMember(
       id: '${staffRows.length + 1}',
       name: name,
       role: role,
       phone: phone,
       username: username,
       profileId: profileId,
-    ));
+    );
+    staffRows.add(member);
+    return member.id;
   }
 
   @override
@@ -178,7 +181,15 @@ class _FakeService implements SystemAdminService {
 
   @override
   Future<Set<String>> staffMemberPermissions(String staffId) async =>
-      permissions;
+      savedStaffPermissions[staffId] ?? {};
+
+  @override
+  Future<void> setStaffPermissions(
+    String staffId,
+    Set<String> permissions,
+  ) async {
+    savedStaffPermissions[staffId] = {...permissions};
+  }
 
   @override
   Future<Set<String>> permissionsOf(String userId) async =>
@@ -621,7 +632,7 @@ void main() {
   });
 
   group('AdminSystemView', () {
-    testWidgets('admin sees all 6 sections including الصلاحيات',
+    testWidgets('admin sees the four role sections and no standalone permissions menu',
         (tester) async {
       await _pump(
         tester,
@@ -629,24 +640,28 @@ void main() {
         role: UserRole.admin,
         service: _FakeService(),
       );
-      for (var i = 0; i < 6; i++) {
+      for (var i = 0; i < 7; i++) {
         expect(find.byKey(Key('system-menu-$i')), findsOneWidget);
       }
-      expect(find.text('الصلاحيات'), findsWidgets);
+      expect(find.text('المحضرين'), findsWidgets);
+      expect(find.text('الطيارين'), findsWidgets);
+      expect(find.text('متلقي الطلبات'), findsWidgets);
+      expect(find.text('المديرين'), findsWidgets);
+      expect(find.text('المستخدمين'), findsNothing);
+      expect(find.text('الصلاحيات'), findsNothing);
     });
 
-    testWidgets('non-admins do not get الصلاحيات', (tester) async {
+    testWidgets('non-admins without grants see no system sections',
+        (tester) async {
       await _pump(
         tester,
         const AdminSystemView(),
         role: UserRole.customer,
         service: _FakeService(permissions: const {}),
       );
-      for (var i = 0; i < 5; i++) {
-        expect(find.byKey(Key('system-menu-$i')), findsOneWidget);
-      }
-      expect(find.byKey(const Key('system-menu-5')), findsNothing);
+      expect(find.byKey(const Key('admin-locked-section')), findsOneWidget);
       expect(find.text('الصلاحيات'), findsNothing);
+      expect(find.text('المستخدمين'), findsNothing);
     });
 
     testWidgets('customers: search, details, delete with confirmation',
@@ -797,7 +812,7 @@ void main() {
         role: UserRole.admin,
         service: service,
       );
-      await tester.tap(find.byKey(const Key('system-menu-4')));
+      await tester.tap(find.byKey(const Key('system-menu-5')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('zone-F1')), findsOneWidget);
       expect(find.textContaining('Fujitsu: F1'), findsOneWidget);
@@ -824,39 +839,34 @@ void main() {
       expect(find.text('الأندلس'), findsOneWidget);
     });
 
-    testWidgets('permissions: toggle and save for a user', (tester) async {
-      final service = _FakeService(users: const [
-        DashboardUser(id: 'u1', role: 'cashier', name: 'منى'),
-        DashboardUser(id: 'u2', role: 'admin', name: 'المدير'),
-      ]);
+    testWidgets('preparer permissions save from the person card', (tester) async {
+      final service = _FakeService();
+      service.staffRows.add(
+        const StaffMember(id: '1', name: 'أحمد', role: 'preparer', username: 'ahmed'),
+      );
       await _pump(
         tester,
         const AdminSystemView(),
         role: UserRole.admin,
         service: service,
       );
-      await tester.tap(find.byKey(const Key('system-menu-5')));
+      await tester.tap(find.byKey(const Key('system-menu-1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('staff-permissions-1')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('permission-user-u1')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('permissions-editor')), findsOneWidget);
+      expect(find.byKey(const Key('staff-permissions-dialog')), findsOneWidget);
+      final hold = find.byKey(const Key('permission-can_hold_order'));
+      final change = find.byKey(const Key('permission-can_change_preparer'));
+      expect(tester.widget<SwitchListTile>(hold).value, isFalse);
+      expect(tester.widget<SwitchListTile>(change).value, isFalse);
 
-      final deleteSwitch = find.byKey(const Key('permission-delete_customers'));
-      expect(tester.widget<SwitchListTile>(deleteSwitch).value, isFalse);
-      await tester.tap(deleteSwitch);
+      await tester.tap(hold);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('permissions-save')));
       await tester.pumpAndSettle();
 
-      expect(service.savedPermissions['u1'],
-          {'view_reports', 'delete_customers'});
-
-      // An administrator's permissions are fixed.
-      await tester.tap(find.byKey(const Key('permission-user-u2')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('permissions-admin-note')), findsOneWidget);
-      expect(find.byKey(const Key('permissions-save')), findsNothing);
+      expect(service.savedStaffPermissions['1'], {'can_hold_order'});
     });
 
     testWidgets('users: locked without manage_users', (tester) async {

@@ -55,12 +55,10 @@ final adminCanProvider =
   if (staff?.isAdmin == true) return true;
 
   if (staff != null) {
-    // Non-admin staff: use staff-linked grants, not the device Auth role.
-    return ref
-            .watch(staffPermissionsProvider)
-            .valueOrNull
-            ?.contains(permission.key) ??
-        false;
+    // Non-admin staff: only flags loaded from their staff row. The device
+    // Auth profile (often a shared admin) must not grant these.
+    if (!staff.permissionsLoaded) return false;
+    return staffGrants(staff.permissionKeys, permission);
   }
 
   if (ref.watch(isRealAdminProvider)) return true;

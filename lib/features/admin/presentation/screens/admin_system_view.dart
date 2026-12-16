@@ -2,17 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/admin_permissions.dart';
+import '../providers/staff_session_providers.dart';
 import '../providers/system_admin_providers.dart';
 import '../widgets/admin_section_widgets.dart';
 import 'admin_customers_section.dart';
 import 'admin_loyalty_settings_section.dart';
-import 'admin_permissions_section.dart';
 import 'admin_staff_section.dart';
-import 'admin_users_section.dart';
 import 'admin_zones_section.dart';
 
-/// The «إدارة النظام» tab: customers, preparers, drivers, dashboard users,
-/// delivery zones and (administrators only) permissions.
+/// The «إدارة النظام» tab: customers, one section per staff role, zones
+/// and loyalty. Permissions are edited from each person's card.
 class AdminSystemView extends ConsumerStatefulWidget {
   const AdminSystemView({super.key});
 
@@ -24,18 +23,17 @@ enum _SystemSection {
   customers('العملاء', Icons.people_alt_rounded, AdminPermission.manageCustomers),
   preparers('المحضرين', Icons.inventory_2_rounded, AdminPermission.managePreparers),
   drivers('الطيارين', Icons.motorcycle_rounded, AdminPermission.manageDrivers),
-  users('المستخدمين', Icons.badge_rounded, AdminPermission.manageUsers),
+  reception(
+      'متلقي الطلبات', Icons.headset_mic_rounded, AdminPermission.manageUsers),
+  managers('المديرين', Icons.shield_rounded, AdminPermission.manageUsers),
   zones('المناطق', Icons.map_rounded, AdminPermission.manageZones),
-  loyalty('نقاط الولاء', Icons.stars_rounded, AdminPermission.manageSystem),
-  permissions('الصلاحيات', Icons.admin_panel_settings_rounded, null);
+  loyalty('نقاط الولاء', Icons.stars_rounded, AdminPermission.manageSystem);
 
   const _SystemSection(this.label, this.icon, this.permission);
 
   final String label;
   final IconData icon;
-
-  /// Null = administrators only (الصلاحيات).
-  final AdminPermission? permission;
+  final AdminPermission permission;
 }
 
 class _AdminSystemViewState extends ConsumerState<AdminSystemView> {
@@ -43,15 +41,11 @@ class _AdminSystemViewState extends ConsumerState<AdminSystemView> {
 
   @override
   Widget build(BuildContext context) {
-    final isAdmin = ref.watch(isRealAdminProvider);
-
-    // «الصلاحيات» exists only for administrators; other sections need their key.
+    final isAdmin = ref.watch(isRealAdminProvider) ||
+        (ref.watch(staffSessionProvider)?.isAdmin ?? false);
     final sections = [
       for (final section in _SystemSection.values)
-        if (section == _SystemSection.permissions
-            ? isAdmin
-            : isAdmin ||
-                ref.watch(adminCanProvider(section.permission!)))
+        if (isAdmin || ref.watch(adminCanProvider(section.permission)))
           section,
     ];
 
@@ -77,10 +71,10 @@ class _AdminSystemViewState extends ConsumerState<AdminSystemView> {
           _SystemSection.customers => const AdminCustomersSection(),
           _SystemSection.preparers => const AdminStaffSection(role: 'preparer'),
           _SystemSection.drivers => const AdminStaffSection(role: 'driver'),
-          _SystemSection.users => const AdminUsersSection(),
+          _SystemSection.reception => const AdminStaffSection(role: 'taker'),
+          _SystemSection.managers => const AdminStaffSection(role: 'admin'),
           _SystemSection.zones => const AdminZonesSection(),
           _SystemSection.loyalty => const AdminLoyaltySettingsSection(),
-          _SystemSection.permissions => const AdminPermissionsSection(),
         },
       ),
     );
