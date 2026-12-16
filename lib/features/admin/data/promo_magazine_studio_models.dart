@@ -25,12 +25,54 @@ enum PromoFlyerLayout {
 
 /// Supermarket price-tag styles for product cards.
 enum PromoPriceBadgeStyle {
-  modernRed('الشارة الحمراء العصرية'),
+  sidePill('شارة دائرية / بيضاوية جانبية'),
+  angledCorner('ملصق الزاوية المائل'),
   burstStar('انفجار العروض'),
-  goldExecutive('البطاقة الفاخرة');
+  stamp('طابع العروض'),
+  splitPill('بطاقة السعر المقسومة'),
+  goldExecutive('البطاقة الذهبية الفاخرة');
 
   const PromoPriceBadgeStyle(this.label);
   final String label;
+
+  static PromoPriceBadgeStyle parse(String? raw) {
+    switch (raw) {
+      case 'modernRed':
+      case 'sidePill':
+        return sidePill;
+      case 'angledCorner':
+        return angledCorner;
+      case 'burstStar':
+        return burstStar;
+      case 'stamp':
+        return stamp;
+      case 'splitPill':
+        return splitPill;
+      case 'goldExecutive':
+        return goldExecutive;
+      default:
+        return sidePill;
+    }
+  }
+}
+
+/// Where the price tag sits on the card. Independent of the tag artwork.
+enum PromoPriceBadgePosition {
+  topLeft('أعلى اليسار (جانبي)'),
+  topRight('أعلى اليمين (جانبي)'),
+  middleLeft('منتصف الجانب الأيسر'),
+  bottomLeft('أسفل اليسار'),
+  bottomBar('أسفل الكارت (عرضي)');
+
+  const PromoPriceBadgePosition(this.label);
+  final String label;
+
+  static PromoPriceBadgePosition parse(String? raw) {
+    for (final position in values) {
+      if (position.name == raw) return position;
+    }
+    return topLeft;
+  }
 }
 
 /// Optional corner sticker on a page.
@@ -99,6 +141,10 @@ class PromoItemOverride {
     this.hero = false,
     this.cardBgColor,
     this.isPoppedOut,
+    this.cardScale,
+    this.priceBadgeStyle,
+    this.priceBadgePosition,
+    this.hotPrice,
   });
 
   final String? displayName;
@@ -119,6 +165,14 @@ class PromoItemOverride {
   /// `true` = 3D pop-out, `false` = recessed, `null` = normal scale.
   final bool? isPoppedOut;
 
+  /// Outer card frame only. Null follows the global `حجم الكارت`.
+  final double? cardScale;
+  final PromoPriceBadgeStyle? priceBadgeStyle;
+  final PromoPriceBadgePosition? priceBadgePosition;
+
+  /// `true` force HOT PRICE, `false` hide it, null follows the 30% rule.
+  final bool? hotPrice;
+
   PromoItemOverride copyWith({
     String? displayName,
     String? ribbon,
@@ -131,12 +185,20 @@ class PromoItemOverride {
     bool? hero,
     Color? cardBgColor,
     bool? isPoppedOut,
+    double? cardScale,
+    PromoPriceBadgeStyle? priceBadgeStyle,
+    PromoPriceBadgePosition? priceBadgePosition,
+    bool? hotPrice,
     bool clearName = false,
     bool clearRibbon = false,
     bool clearImage = false,
     bool clearCutout = false,
     bool clearCardBg = false,
     bool clearPopOut = false,
+    bool clearCardScale = false,
+    bool clearPriceBadgeStyle = false,
+    bool clearPriceBadgePosition = false,
+    bool clearHotPrice = false,
   }) {
     return PromoItemOverride(
       displayName: clearName ? null : (displayName ?? this.displayName),
@@ -151,6 +213,14 @@ class PromoItemOverride {
       hero: hero ?? this.hero,
       cardBgColor: clearCardBg ? null : (cardBgColor ?? this.cardBgColor),
       isPoppedOut: clearPopOut ? null : (isPoppedOut ?? this.isPoppedOut),
+      cardScale: clearCardScale ? null : (cardScale ?? this.cardScale),
+      priceBadgeStyle: clearPriceBadgeStyle
+          ? null
+          : (priceBadgeStyle ?? this.priceBadgeStyle),
+      priceBadgePosition: clearPriceBadgePosition
+          ? null
+          : (priceBadgePosition ?? this.priceBadgePosition),
+      hotPrice: clearHotPrice ? null : (hotPrice ?? this.hotPrice),
     );
   }
 
@@ -167,6 +237,11 @@ class PromoItemOverride {
         'hero': hero,
         if (cardBgColor != null) 'cardBgColor': cardBgColor!.toARGB32(),
         if (isPoppedOut != null) 'isPoppedOut': isPoppedOut,
+        if (cardScale != null) 'cardScale': cardScale,
+        if (priceBadgeStyle != null) 'priceBadgeStyle': priceBadgeStyle!.name,
+        if (priceBadgePosition != null)
+          'priceBadgePosition': priceBadgePosition!.name,
+        if (hotPrice != null) 'hotPrice': hotPrice,
       };
 
   factory PromoItemOverride.fromJson(Map<String, dynamic> json) {
@@ -208,6 +283,18 @@ class PromoItemOverride {
       hero: json['hero'] == true,
       cardBgColor: cardBg,
       isPoppedOut: popOut,
+      cardScale: (json['cardScale'] as num?)?.toDouble(),
+      priceBadgeStyle: json['priceBadgeStyle'] == null
+          ? null
+          : PromoPriceBadgeStyle.parse(json['priceBadgeStyle']?.toString()),
+      priceBadgePosition: json['priceBadgePosition'] == null
+          ? null
+          : PromoPriceBadgePosition.parse(
+              json['priceBadgePosition']?.toString(),
+            ),
+      hotPrice: json.containsKey('hotPrice')
+          ? json['hotPrice'] == true
+          : null,
     );
   }
 }
@@ -312,8 +399,10 @@ class PromoStudioStyleSettings {
     this.imageScale = 1.0,
     this.nameFontSize = 15.0,
     this.priceBadgeScale = 1.0,
+    this.cardScale = 1.0,
     this.gridGap = PromoGridGap.normal,
-    this.priceBadgeStyle = PromoPriceBadgeStyle.modernRed,
+    this.priceBadgeStyle = PromoPriceBadgeStyle.sidePill,
+    this.priceBadgePosition = PromoPriceBadgePosition.topLeft,
     this.layout = PromoFlyerLayout.standard9,
     this.bleedFit = PromoBleedFit.fill,
   });
@@ -321,8 +410,12 @@ class PromoStudioStyleSettings {
   final double imageScale; // 0.75–1.30
   final double nameFontSize; // 11–20
   final double priceBadgeScale; // 0.80–1.30
+
+  /// Outer card frame only. Does not scale the photo, title, or price tag.
+  final double cardScale; // 0.70–1.25
   final PromoGridGap gridGap;
   final PromoPriceBadgeStyle priceBadgeStyle;
+  final PromoPriceBadgePosition priceBadgePosition;
   final PromoFlyerLayout layout;
   final PromoBleedFit bleedFit;
 
@@ -330,8 +423,10 @@ class PromoStudioStyleSettings {
     double? imageScale,
     double? nameFontSize,
     double? priceBadgeScale,
+    double? cardScale,
     PromoGridGap? gridGap,
     PromoPriceBadgeStyle? priceBadgeStyle,
+    PromoPriceBadgePosition? priceBadgePosition,
     PromoFlyerLayout? layout,
     PromoBleedFit? bleedFit,
   }) {
@@ -339,8 +434,10 @@ class PromoStudioStyleSettings {
       imageScale: imageScale ?? this.imageScale,
       nameFontSize: nameFontSize ?? this.nameFontSize,
       priceBadgeScale: priceBadgeScale ?? this.priceBadgeScale,
+      cardScale: cardScale ?? this.cardScale,
       gridGap: gridGap ?? this.gridGap,
       priceBadgeStyle: priceBadgeStyle ?? this.priceBadgeStyle,
+      priceBadgePosition: priceBadgePosition ?? this.priceBadgePosition,
       layout: layout ?? this.layout,
       bleedFit: bleedFit ?? this.bleedFit,
     );
@@ -350,8 +447,10 @@ class PromoStudioStyleSettings {
         'imageScale': imageScale,
         'nameFontSize': nameFontSize,
         'priceBadgeScale': priceBadgeScale,
+        'cardScale': cardScale,
         'gridGap': gridGap.name,
         'priceBadgeStyle': priceBadgeStyle.name,
+        'priceBadgePosition': priceBadgePosition.name,
         'layout': layout.name,
         'bleedFit': bleedFit.name,
       };
@@ -361,10 +460,9 @@ class PromoStudioStyleSettings {
     for (final g in PromoGridGap.values) {
       if (g.name == json['gridGap']) gap = g;
     }
-    PromoPriceBadgeStyle badge = PromoPriceBadgeStyle.modernRed;
-    for (final b in PromoPriceBadgeStyle.values) {
-      if (b.name == json['priceBadgeStyle']) badge = b;
-    }
+    final badge = PromoPriceBadgeStyle.parse(json['priceBadgeStyle']?.toString());
+    final badgePosition =
+        PromoPriceBadgePosition.parse(json['priceBadgePosition']?.toString());
     PromoFlyerLayout layout = PromoFlyerLayout.standard9;
     for (final l in PromoFlyerLayout.values) {
       if (l.name == json['layout']) layout = l;
@@ -380,8 +478,11 @@ class PromoStudioStyleSettings {
           .clamp(11.0, 20.0),
       priceBadgeScale: ((json['priceBadgeScale'] as num?)?.toDouble() ?? 1.0)
           .clamp(0.80, 1.30),
+      cardScale:
+          ((json['cardScale'] as num?)?.toDouble() ?? 1.0).clamp(0.70, 1.25),
       gridGap: gap,
       priceBadgeStyle: badge,
+      priceBadgePosition: badgePosition,
       layout: layout,
       bleedFit: bleed,
     );
@@ -393,6 +494,7 @@ abstract final class PromoMagazineStudioStore {
   static const _themePrefix = 'promo_magazine.theme_custom.';
   static const _styleKey = 'promo_magazine.studio_style_v1';
   static const _activeThemeKey = 'promo_magazine.active_theme';
+  static const _savedPagesKey = 'promo_magazine.saved_pages_v1';
 
   static String themeKey(String themeId) => '$_themePrefix$themeId';
 
@@ -455,6 +557,22 @@ abstract final class PromoMagazineStudioStore {
   static Future<void> saveActiveThemeId(String themeId) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_activeThemeKey, themeId);
+  }
+
+  static Future<Set<String>> loadSavedPages() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_savedPagesKey);
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final list = jsonDecode(raw);
+      if (list is List) return {for (final item in list) '$item'};
+    } catch (_) {}
+    return {};
+  }
+
+  static Future<void> saveSavedPages(Set<String> keys) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_savedPagesKey, jsonEncode(keys.toList()..sort()));
   }
 }
 

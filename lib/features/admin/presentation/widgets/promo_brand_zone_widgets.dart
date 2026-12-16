@@ -10,6 +10,7 @@ class _BrandAdPage extends StatelessWidget {
     required this.mergedByPrimary,
     required this.selectedZoneId,
     required this.selectedProductId,
+    this.selectedIds = const {},
     required this.showSelection,
     required this.interactive,
     required this.swapMode,
@@ -34,6 +35,7 @@ class _BrandAdPage extends StatelessWidget {
   final Map<String, List<Product>> mergedByPrimary;
   final PromoBrandZoneId? selectedZoneId;
   final String? selectedProductId;
+  final Set<String> selectedIds;
   final bool showSelection;
   final bool interactive;
   final bool swapMode;
@@ -105,6 +107,7 @@ class _BrandAdPage extends StatelessWidget {
         mergedByPrimary: mergedByPrimary,
         selected: showSelection && selectedZoneId == zoneId,
         selectedProductId: selectedProductId,
+        selectedIds: selectedIds,
         showSelection: showSelection,
         interactive: interactive,
         swapMode: swapMode,
@@ -137,6 +140,7 @@ class _BrandZoneCanvas extends StatelessWidget {
     required this.mergedByPrimary,
     required this.selected,
     required this.selectedProductId,
+    this.selectedIds = const {},
     required this.showSelection,
     required this.interactive,
     required this.swapMode,
@@ -161,6 +165,7 @@ class _BrandZoneCanvas extends StatelessWidget {
   final Map<String, List<Product>> mergedByPrimary;
   final bool selected;
   final String? selectedProductId;
+  final Set<String> selectedIds;
   final bool showSelection;
   final bool interactive;
   final bool swapMode;
@@ -468,8 +473,11 @@ class _BrandZoneCanvas extends StatelessWidget {
     final placement = item.placement;
     final merged = mergedByPrimary[product.id] ?? const <Product>[];
     final selected = showSelection &&
-        (selectedProductId == product.id ||
-            merged.any((entry) => entry.id == selectedProductId));
+        (selectedIds.contains(product.id) ||
+            selectedProductId == product.id ||
+            merged.any((entry) =>
+                selectedIds.contains(entry.id) ||
+                entry.id == selectedProductId));
     final child = zone.productMode == PromoZoneProductMode.boxedCard
         ? _FlyerProductCard(
             product: product,
@@ -478,6 +486,9 @@ class _BrandZoneCanvas extends StatelessWidget {
             nameFontSize: style.nameFontSize,
             priceBadgeScale: style.priceBadgeScale,
             priceBadgeStyle: style.priceBadgeStyle,
+            priceBadgePosition: style.priceBadgePosition,
+            cardScale: style.cardScale,
+            multiSelected: selectedIds.length > 1 && selected,
             selected: selected,
             swapMode: swapMode && selected,
             pillColor: effectivePrimary,
@@ -531,8 +542,11 @@ class _BrandZoneCanvas extends StatelessWidget {
     final placement = item.placement;
     final merged = mergedByPrimary[product.id] ?? const <Product>[];
     final selected = showSelection &&
-        (selectedProductId == product.id ||
-            merged.any((entry) => entry.id == selectedProductId));
+        (selectedIds.contains(product.id) ||
+            selectedProductId == product.id ||
+            merged.any((entry) =>
+                selectedIds.contains(entry.id) ||
+                entry.id == selectedProductId));
     return zone.productMode == PromoZoneProductMode.boxedCard
         ? _FlyerProductCard(
             product: product,
@@ -541,6 +555,9 @@ class _BrandZoneCanvas extends StatelessWidget {
             nameFontSize: style.nameFontSize,
             priceBadgeScale: style.priceBadgeScale,
             priceBadgeStyle: style.priceBadgeStyle,
+            priceBadgePosition: style.priceBadgePosition,
+            cardScale: style.cardScale,
+            multiSelected: selectedIds.length > 1 && selected,
             selected: selected,
             swapMode: swapMode && selected,
             pillColor: effectivePrimary,
@@ -680,6 +697,7 @@ class _FreeDragPlacementState extends State<_FreeDragPlacement> {
               final ny =
                   (pos.dy + details.delta.dy / widget.zoneH).clamp(0.0, 1.0);
               _pos.value = Offset(nx, ny);
+              widget.onCommit(nx, ny);
             },
             onPanEnd: (_) {
               _dragging = false;
