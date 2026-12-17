@@ -243,10 +243,10 @@ class _BrandZoneCanvas extends StatelessWidget {
         final free = zone.placementMode == PromoZonePlacementMode.freeDrag;
         final brand = zone.brandName.trim();
         final emptyBg = zone.backgroundBytes == null;
-        return ClipRect(
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
+        return Stack(
+          clipBehavior: Clip.none,
+          fit: StackFit.expand,
+          children: [
               _background(zoneW, zoneH),
               Positioned.fill(
                 child: GestureDetector(
@@ -259,6 +259,7 @@ class _BrandZoneCanvas extends StatelessWidget {
               if (free)
                 Positioned.fill(
                   child: Stack(
+                    clipBehavior: Clip.none,
                     children: [
                       for (final item in items) _freeItem(item, zoneW, zoneH),
                     ],
@@ -386,8 +387,7 @@ class _BrandZoneCanvas extends StatelessWidget {
                   ),
                 ),
             ],
-          ),
-        );
+          );
       },
     );
   }
@@ -529,7 +529,12 @@ class _BrandZoneCanvas extends StatelessWidget {
             priceBadgePosition:
                 itemOverrides[product.id]?.priceBadgePosition ??
                     style.priceBadgePosition,
-            cardScale: 1,
+            cardScale: cardScale,
+            slotIsFrame: true,
+            seasonalDecor: style.seasonalDecor,
+            liveResize: resizeFactor,
+            liveLeader: gestureLeader,
+            resizeGroupIds: selectedIds,
             multiSelected: selectedIds.length > 1 && selected,
             selected: selected,
             swapMode: swapMode && selected,
@@ -646,6 +651,7 @@ class _BrandZoneCanvas extends StatelessWidget {
                     style.priceBadgePosition,
             cardScale: (itemOverrides[product.id]?.cardScale ?? style.cardScale)
                 .clamp(0.65, 1.50),
+            seasonalDecor: style.seasonalDecor,
             multiSelected: selectedIds.length > 1 && selected,
             selected: selected,
             swapMode: swapMode && selected,

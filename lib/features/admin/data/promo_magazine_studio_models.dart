@@ -23,36 +23,57 @@ enum PromoFlyerLayout {
   bool get isProDual => this == dualPlus6;
 }
 
-/// Supermarket price-tag styles for product cards.
+/// Supermarket flyer price stickers. Each sticker draws the offer and the
+/// struck-through old price together.
 enum PromoPriceBadgeStyle {
-  sidePill('شارة دائرية / بيضاوية جانبية'),
-  angledCorner('ملصق الزاوية المائل'),
-  burstStar('انفجار العروض'),
-  stamp('طابع العروض'),
-  splitPill('بطاقة السعر المقسومة'),
-  goldExecutive('البطاقة الذهبية الفاخرة');
+  yellowBlueSplit('أصفر × أزرق (شريط متدرج)'),
+  tiltedBlackPill('ملصق أسود مائل'),
+  creamRedBlock('كريمي × أحمر (بلوك عروض)'),
+  creamBlackBlock('كريمي × أسود (فاخر)'),
+  redYellowTag('أحمر × أصفر (زاوية دائرية)');
 
   const PromoPriceBadgeStyle(this.label);
   final String label;
 
   static PromoPriceBadgeStyle parse(String? raw) {
     switch (raw) {
+      case 'yellowBlueSplit':
       case 'modernRed':
       case 'sidePill':
-        return sidePill;
-      case 'angledCorner':
-        return angledCorner;
-      case 'burstStar':
-        return burstStar;
-      case 'stamp':
-        return stamp;
       case 'splitPill':
-        return splitPill;
+        return yellowBlueSplit;
+      case 'tiltedBlackPill':
+      case 'angledCorner':
+      case 'burstStar':
+        return tiltedBlackPill;
+      case 'creamRedBlock':
+      case 'stamp':
+        return creamRedBlock;
+      case 'creamBlackBlock':
       case 'goldExecutive':
-        return goldExecutive;
+        return creamBlackBlock;
+      case 'redYellowTag':
+        return redYellowTag;
       default:
-        return sidePill;
+        return yellowBlueSplit;
     }
+  }
+}
+
+/// Vector decoration drawn with every price sticker.
+enum PromoSeasonalBadgeDecor {
+  none('بدون زينة'),
+  santaHat('قبعة بابا نويل'),
+  ramadanLantern('فانوس رمضان');
+
+  const PromoSeasonalBadgeDecor(this.label);
+  final String label;
+
+  static PromoSeasonalBadgeDecor parse(String? raw) {
+    for (final value in values) {
+      if (value.name == raw) return value;
+    }
+    return none;
   }
 }
 
@@ -145,6 +166,7 @@ class PromoItemOverride {
     this.priceBadgeStyle,
     this.priceBadgePosition,
     this.hotPrice,
+    this.seasonalDecor,
   });
 
   final String? displayName;
@@ -173,6 +195,9 @@ class PromoItemOverride {
   /// `true` force HOT PRICE, `false` hide it, null follows the 30% rule.
   final bool? hotPrice;
 
+  /// Null follows the studio-wide seasonal decoration.
+  final PromoSeasonalBadgeDecor? seasonalDecor;
+
   PromoItemOverride copyWith({
     String? displayName,
     String? ribbon,
@@ -189,6 +214,7 @@ class PromoItemOverride {
     PromoPriceBadgeStyle? priceBadgeStyle,
     PromoPriceBadgePosition? priceBadgePosition,
     bool? hotPrice,
+    PromoSeasonalBadgeDecor? seasonalDecor,
     bool clearName = false,
     bool clearRibbon = false,
     bool clearImage = false,
@@ -199,6 +225,7 @@ class PromoItemOverride {
     bool clearPriceBadgeStyle = false,
     bool clearPriceBadgePosition = false,
     bool clearHotPrice = false,
+    bool clearSeasonalDecor = false,
   }) {
     return PromoItemOverride(
       displayName: clearName ? null : (displayName ?? this.displayName),
@@ -221,6 +248,9 @@ class PromoItemOverride {
           ? null
           : (priceBadgePosition ?? this.priceBadgePosition),
       hotPrice: clearHotPrice ? null : (hotPrice ?? this.hotPrice),
+      seasonalDecor: clearSeasonalDecor
+          ? null
+          : (seasonalDecor ?? this.seasonalDecor),
     );
   }
 
@@ -242,6 +272,7 @@ class PromoItemOverride {
         if (priceBadgePosition != null)
           'priceBadgePosition': priceBadgePosition!.name,
         if (hotPrice != null) 'hotPrice': hotPrice,
+        if (seasonalDecor != null) 'seasonalDecor': seasonalDecor!.name,
       };
 
   factory PromoItemOverride.fromJson(Map<String, dynamic> json) {
@@ -295,6 +326,9 @@ class PromoItemOverride {
       hotPrice: json.containsKey('hotPrice')
           ? json['hotPrice'] == true
           : null,
+      seasonalDecor: json['seasonalDecor'] == null
+          ? null
+          : PromoSeasonalBadgeDecor.parse(json['seasonalDecor']?.toString()),
     );
   }
 }
@@ -401,8 +435,9 @@ class PromoStudioStyleSettings {
     this.priceBadgeScale = 1.0,
     this.cardScale = 1.0,
     this.gridGap = PromoGridGap.normal,
-    this.priceBadgeStyle = PromoPriceBadgeStyle.sidePill,
+    this.priceBadgeStyle = PromoPriceBadgeStyle.yellowBlueSplit,
     this.priceBadgePosition = PromoPriceBadgePosition.topLeft,
+    this.seasonalDecor = PromoSeasonalBadgeDecor.none,
     this.layout = PromoFlyerLayout.standard9,
     this.bleedFit = PromoBleedFit.fill,
   });
@@ -416,6 +451,7 @@ class PromoStudioStyleSettings {
   final PromoGridGap gridGap;
   final PromoPriceBadgeStyle priceBadgeStyle;
   final PromoPriceBadgePosition priceBadgePosition;
+  final PromoSeasonalBadgeDecor seasonalDecor;
   final PromoFlyerLayout layout;
   final PromoBleedFit bleedFit;
 
@@ -427,6 +463,7 @@ class PromoStudioStyleSettings {
     PromoGridGap? gridGap,
     PromoPriceBadgeStyle? priceBadgeStyle,
     PromoPriceBadgePosition? priceBadgePosition,
+    PromoSeasonalBadgeDecor? seasonalDecor,
     PromoFlyerLayout? layout,
     PromoBleedFit? bleedFit,
   }) {
@@ -438,6 +475,7 @@ class PromoStudioStyleSettings {
       gridGap: gridGap ?? this.gridGap,
       priceBadgeStyle: priceBadgeStyle ?? this.priceBadgeStyle,
       priceBadgePosition: priceBadgePosition ?? this.priceBadgePosition,
+      seasonalDecor: seasonalDecor ?? this.seasonalDecor,
       layout: layout ?? this.layout,
       bleedFit: bleedFit ?? this.bleedFit,
     );
@@ -451,6 +489,7 @@ class PromoStudioStyleSettings {
         'gridGap': gridGap.name,
         'priceBadgeStyle': priceBadgeStyle.name,
         'priceBadgePosition': priceBadgePosition.name,
+        'seasonalDecor': seasonalDecor.name,
         'layout': layout.name,
         'bleedFit': bleedFit.name,
       };
@@ -483,6 +522,9 @@ class PromoStudioStyleSettings {
       gridGap: gap,
       priceBadgeStyle: badge,
       priceBadgePosition: badgePosition,
+      seasonalDecor: PromoSeasonalBadgeDecor.parse(
+        json['seasonalDecor']?.toString(),
+      ),
       layout: layout,
       bleedFit: bleed,
     );
@@ -495,6 +537,7 @@ abstract final class PromoMagazineStudioStore {
   static const _styleKey = 'promo_magazine.studio_style_v1';
   static const _activeThemeKey = 'promo_magazine.active_theme';
   static const _savedPagesKey = 'promo_magazine.saved_pages_v1';
+  static const _overridesKey = 'promo_magazine.item_overrides_v1';
 
   static String themeKey(String themeId) => '$_themePrefix$themeId';
 
@@ -547,6 +590,43 @@ abstract final class PromoMagazineStudioStore {
   static Future<void> saveStyle(PromoStudioStyleSettings style) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_styleKey, jsonEncode(style.toJson()));
+  }
+
+  /// Per-card studio choices (scale, badge, seasonal decor). Image bytes stay
+  /// in the session so localStorage is not filled with product photos.
+  static Future<Map<String, PromoItemOverride>> loadOverrides() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_overridesKey);
+    if (raw == null || raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const {};
+      final out = <String, PromoItemOverride>{};
+      decoded.forEach((key, value) {
+        if (value is Map) {
+          out[key.toString()] = PromoItemOverride.fromJson(
+            Map<String, dynamic>.from(value),
+          );
+        }
+      });
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static Future<void> saveOverrides(
+    Map<String, PromoItemOverride> overrides,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = <String, dynamic>{};
+    overrides.forEach((id, override) {
+      final json = override.toJson()
+        ..remove('customImageB64')
+        ..remove('cutoutB64');
+      if (json.isNotEmpty) encoded[id] = json;
+    });
+    await prefs.setString(_overridesKey, jsonEncode(encoded));
   }
 
   static Future<String?> loadActiveThemeId() async {

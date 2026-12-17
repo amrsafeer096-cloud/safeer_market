@@ -17,6 +17,7 @@ class ProductImage extends StatelessWidget {
     this.imageUrl,
     this.iconSize = 40,
     this.fit = BoxFit.cover,
+    this.alignment = Alignment.center,
     this.padding = EdgeInsets.zero,
     this.placeholderBackground = true,
     this.onLoadFailed,
@@ -37,6 +38,7 @@ class ProductImage extends StatelessWidget {
   final ValueChanged<String>? onLoadFailed;
   final double iconSize;
   final BoxFit fit;
+  final Alignment alignment;
 
   /// Inset around the loaded photo only; placeholders still fill the box.
   final EdgeInsetsGeometry padding;
@@ -100,7 +102,7 @@ class ProductImage extends StatelessWidget {
           height: height,
           memCacheWidth: memCacheWidth,
           maxWidthDiskCache: maxDiskWidth,
-          alignment: Alignment.center,
+          alignment: alignment,
           fadeInDuration: fadeIn,
           fadeOutDuration: Duration.zero,
           placeholderFadeInDuration: Duration.zero,
@@ -111,7 +113,7 @@ class ProductImage extends StatelessWidget {
                 child: Image(
                   image: imageProvider,
                   fit: fit,
-                  alignment: Alignment.center,
+                  alignment: alignment,
                   gaplessPlayback: true,
                 ),
               ),

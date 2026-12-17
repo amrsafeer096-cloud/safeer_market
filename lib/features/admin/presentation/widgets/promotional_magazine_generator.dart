@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -31,6 +32,7 @@ import '../../data/promo_white_bg_cutout.dart';
 import '../../domain/product_search_filter.dart';
 
 part 'promo_brand_zone_widgets.dart';
+part 'promo_flyer_badges.dart';
 part 'promo_magazine_history.dart';
 part 'promo_magazine_pickers.dart';
 
@@ -39,7 +41,6 @@ const _branchAddress =
     '77 شارع المهدي بن بركة متفرع من امتداد عباس العقاد - الحي السابع - مدينة نصر';
 
 const _offerPriceRed = Color(0xFFD32F2F);
-const _oldPriceAmber = Color(0xFFF59E0B);
 const _cardBorder = Color(0xFFE5E7EB);
 const _titleNavy = Color(0xFF0F172A);
 
@@ -490,6 +491,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   var _style = const PromoStudioStyleSettings();
   var _themeCustom = const PromoThemeCustomization();
   Timer? _styleSaveTimer;
+  Timer? _overrideSaveTimer;
   final _brandPages = <int, PromoBrandPageConfig>{};
   PromoBrandZoneId? _selectedZoneId;
   var _brandBusy = false;
@@ -680,6 +682,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   @override
   void dispose() {
     _styleSaveTimer?.cancel();
+    _overrideSaveTimer?.cancel();
     _brandSaveTimer?.cancel();
     _historyDebounce?.cancel();
     _studioFocusNode.dispose();
@@ -877,9 +880,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     }
     final custom = await PromoMagazineStudioStore.loadTheme(theme.name);
     final savedPages = await PromoMagazineStudioStore.loadSavedPages();
+    final overrides = await PromoMagazineStudioStore.loadOverrides();
     if (!mounted) return;
     setState(() {
       _style = style;
+      _itemOverrides.addAll(overrides);
       _itemsPerPage = style.layout.capacity;
       _theme = theme;
       _themeCustom = custom;
@@ -1197,6 +1202,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       }
     });
     _pushHistory();
+    _rememberOverrides();
+  }
+
+  void _rememberOverrides() {
+    _overrideSaveTimer?.cancel();
+    _overrideSaveTimer = Timer(const Duration(milliseconds: 350), () {
+      unawaited(PromoMagazineStudioStore.saveOverrides(_itemOverrides));
+    });
   }
 
   String _pageSignature(int index) {
@@ -1571,6 +1584,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         _itemOverrides[id] = patch(prev);
       }
     });
+    _rememberOverrides();
   }
 
   bool get _textFieldFocused {
@@ -3314,10 +3328,28 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           children: [
             for (final badge in PromoPriceBadgeStyle.values)
               ChoiceChip(
-                label: Text(badge.label),
+                label: Text(badge.label, style: const TextStyle(fontSize: 11)),
                 selected: _style.priceBadgeStyle == badge,
                 onSelected: (_) => apply(
                   _style.copyWith(priceBadgeStyle: badge),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        const Text('زينة موسمية على شارة السعر',
+            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final decor in PromoSeasonalBadgeDecor.values)
+              ChoiceChip(
+                label: Text(decor.label, style: const TextStyle(fontSize: 11)),
+                selected: _style.seasonalDecor == decor,
+                onSelected: (_) => apply(
+                  _style.copyWith(seasonalDecor: decor),
                 ),
               ),
           ],
@@ -3435,6 +3467,40 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                   visualDensity: VisualDensity.compact,
                   onSelected: (_) => _patchSelection(
                     (prev) => prev.copyWith(priceBadgeStyle: badge),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'زينة موسمية على شارة السعر',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                ),
+              ),
+              if (override?.seasonalDecor != null)
+                TextButton(
+                  onPressed: () => _patchSelection(
+                    (prev) => prev.copyWith(clearSeasonalDecor: true),
+                  ),
+                  child: const Text('افتراضي'),
+                ),
+            ],
+          ),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              for (final decor in PromoSeasonalBadgeDecor.values)
+                ChoiceChip(
+                  label: Text(decor.label, style: const TextStyle(fontSize: 11)),
+                  selected: (override?.seasonalDecor ?? _style.seasonalDecor) ==
+                      decor,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => _patchSelection(
+                    (prev) => prev.copyWith(seasonalDecor: decor),
                   ),
                 ),
             ],
@@ -6173,10 +6239,11 @@ class _FlyerPage extends StatelessWidget {
 
     return Directionality(
       textDirection: TextDirection.rtl,
-      child: SizedBox(
+        child: SizedBox(
         width: _PromoMagazineDialogState._pageW,
         height: _PromoMagazineDialogState._pageH,
         child: Stack(
+          clipBehavior: Clip.none,
           children: [
             Positioned.fill(child: _backgroundLayer()),
             Column(
@@ -6485,6 +6552,7 @@ class _FlyerPage extends StatelessWidget {
       priceBadgePosition:
           item?.priceBadgePosition ?? style.priceBadgePosition,
       cardScale: item?.cardScale ?? style.cardScale,
+      seasonalDecor: style.seasonalDecor,
       multiSelected: selectedIds.length > 1 && selected,
       selected: selected,
       swapMode: swapMode && selected,
@@ -6920,463 +6988,6 @@ class _PageSticker extends StatelessWidget {
   }
 }
 
-class _FlyerProductCard extends StatelessWidget {
-  const _FlyerProductCard({
-    required this.product,
-    required this.compact,
-    required this.imageScale,
-    required this.nameFontSize,
-    required this.priceBadgeScale,
-    required this.priceBadgeStyle,
-    this.priceBadgePosition = PromoPriceBadgePosition.topLeft,
-    this.cardScale = 1,
-    this.multiSelected = false,
-    required this.selected,
-    required this.swapMode,
-    required this.pillColor,
-    required this.ribbonColor,
-    this.itemOverride,
-    this.mergedProducts = const [],
-    this.variantOverrides = const {},
-    this.onTap,
-    this.onPanStart,
-    this.onPanUpdate,
-    this.onPanEnd,
-    this.onPanCancel,
-    this.resizeHandle,
-  });
-
-  final Product product;
-  final bool compact;
-  final double imageScale;
-  final double nameFontSize;
-  final double priceBadgeScale;
-  final PromoPriceBadgeStyle priceBadgeStyle;
-  final PromoPriceBadgePosition priceBadgePosition;
-  final double cardScale;
-  final bool multiSelected;
-  final bool selected;
-  final bool swapMode;
-  final Color pillColor;
-  final Color ribbonColor;
-  final PromoItemOverride? itemOverride;
-  final List<Product> mergedProducts;
-  final Map<String, PromoItemOverride> variantOverrides;
-  final VoidCallback? onTap;
-  final GestureDragStartCallback? onPanStart;
-  final GestureDragUpdateCallback? onPanUpdate;
-  final GestureDragEndCallback? onPanEnd;
-  final GestureDragCancelCallback? onPanCancel;
-  final Widget? resizeHandle;
-
-  String? get _packBadge {
-    if (product.isWeightBased) return '1 KG';
-    if (product.effectivePieces > 1) return '${product.effectivePieces} قطعة';
-    final unit = product.unit.trim();
-    final grams = RegExp(r'(\d+)\s*(g|gm|جم|جرام)', caseSensitive: false)
-        .firstMatch(product.name);
-    if (grams != null) return '${grams.group(1)} GM';
-    final kilos =
-        RegExp(r'(\d+(?:[.,]\d+)?)\s*(kg|كجم|كيلو)', caseSensitive: false)
-            .firstMatch(product.name);
-    if (kilos != null) return '${kilos.group(1)} KG';
-    if (unit.contains('علبة') || unit.contains('كرتون')) return unit;
-    if (unit == Product.defaultUnit || unit == 'قطعة') return 'قطعة';
-    if (unit.isNotEmpty) return unit;
-    return null;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final listPrice = product.discountPrice != null &&
-            product.discountPrice! > 0 &&
-            product.discountPrice! < product.price
-        ? product.price
-        : product.oldPrice;
-    final offerPrice = _magazineOfferPrice(product);
-    final discountPercent = listPrice != null && listPrice > 0
-        ? ((listPrice - offerPrice) / listPrice) * 100
-        : 0.0;
-    final pct = discountPercent.round();
-    final nameSize =
-        (compact ? nameFontSize * 0.9 : nameFontSize).clamp(11.0, 22.0);
-    final variants = [
-      for (final item in mergedProducts)
-        if (item.id.isNotEmpty) item,
-    ];
-    final merged = variants.length > 1;
-    final displayName = itemOverride?.displayName?.trim();
-    final title = (displayName != null && displayName.isNotEmpty)
-        ? displayName
-        : merged
-            ? mergedMagazineTitle([for (final item in variants) item.name])
-            : product.name;
-    final badge = itemOverride?.hideWeightPill == true ? null : _packBadge;
-    final ribbon = itemOverride?.ribbon?.trim();
-    final showRibbon = ribbon != null && ribbon.isNotEmpty;
-    final pounds = offerPrice.floor();
-    final piasters =
-        ((offerPrice - pounds) * 100).round().toString().padLeft(2, '0');
-    final zoom = ((itemOverride?.imageZoom ?? 1) * imageScale).clamp(0.5, 2.0);
-    final visibleListPrice =
-        itemOverride?.hideOldPrice == true ? null : listPrice;
-    final showDiscount = pct > 0 && itemOverride?.hideDiscountBadge != true;
-    final showHotPrice = itemOverride?.hotPrice ??
-        (listPrice != null &&
-            listPrice > offerPrice &&
-            discountPercent > 30);
-    final frameScale = cardScale.clamp(0.65, 1.50);
-    final badgeStyle = itemOverride?.priceBadgeStyle ?? priceBadgeStyle;
-    final badgePosition =
-        itemOverride?.priceBadgePosition ?? priceBadgePosition;
-
-    final cardBg = itemOverride?.cardBgColor ?? Colors.white;
-    final darkCard = _isDarkCardBg(cardBg);
-    final fg = darkCard ? Colors.white : _titleNavy;
-    final pop = itemOverride?.isPoppedOut;
-    final popScale = pop == true ? 1.10 : (pop == false ? 0.95 : 1.0);
-    final popShadow = pop == true
-        ? <BoxShadow>[
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.28),
-              blurRadius: 22,
-              offset: const Offset(0, 10),
-            ),
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.12),
-              blurRadius: 6,
-              offset: const Offset(0, 2),
-            ),
-          ]
-        : (pop == false
-            ? <BoxShadow>[
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.06),
-                  blurRadius: 2,
-                  offset: const Offset(0, 1),
-                ),
-              ]
-            : const <BoxShadow>[]);
-
-    return Stack(
-      fit: StackFit.expand,
-      clipBehavior: Clip.none,
-      children: [
-        GestureDetector(
-      onTap: onTap,
-      onPanStart: onPanStart,
-      onPanUpdate: onPanUpdate,
-      onPanEnd: onPanEnd,
-      onPanCancel: onPanCancel,
-      behavior: HitTestBehavior.opaque,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final maxW = constraints.maxWidth;
-          final maxH = constraints.maxHeight;
-          final frameW = maxW.isFinite ? maxW * frameScale : null;
-          final frameH = maxH.isFinite ? maxH * frameScale : null;
-          final priceTag = _OfferPriceBadge(
-            pounds: pounds,
-            piasters: piasters,
-            oldPrice: visibleListPrice,
-            compact: compact,
-            scale: priceBadgeScale,
-            style: badgeStyle,
-            expand: badgePosition == PromoPriceBadgePosition.bottomBar,
-          );
-          return Stack(
-            clipBehavior: Clip.none,
-            alignment: Alignment.center,
-            children: [
-              Transform.scale(
-                scale: popScale,
-                child: Container(
-                  width: frameW,
-                  height: frameH,
-                  decoration: BoxDecoration(
-                    color: cardBg,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: selected
-                          ? (multiSelected
-                              ? const Color(0xFFD4A017)
-                              : swapMode
-                                  ? const Color(0xFFF59E0B)
-                                  : const Color(0xFF2563EB))
-                          : (pop == true
-                              ? Colors.white.withValues(alpha: 0.85)
-                              : _cardBorder),
-                      width: selected ? 3 : (pop == true ? 1.6 : 1.2),
-                    ),
-                    boxShadow: popShadow,
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                flex: 56,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ColoredBox(color: cardBg),
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        8,
-                        showRibbon ? 26 : (badge == null ? 8 : 22),
-                        8,
-                        4,
-                      ),
-                      child: Transform.scale(
-                        scale: zoom.toDouble(),
-                        child: merged
-                            ? _MergedVariantArt(
-                                products: variants,
-                                overrides: variantOverrides,
-                              )
-                            : itemOverride?.cutoutBytes != null
-                                ? Image.memory(
-                                    itemOverride!.cutoutBytes!,
-                                    fit: BoxFit.contain,
-                                    gaplessPlayback: true,
-                                  )
-                                : itemOverride?.customImageBytes != null
-                                    ? Image.memory(
-                                        itemOverride!.customImageBytes!,
-                                        fit: BoxFit.contain,
-                                      )
-                                    : ProductImage(
-                                        imageUrl: product.hasValidImageUrl
-                                            ? product.imageUrl
-                                            : null,
-                                        fit: BoxFit.contain,
-                                        placeholderBackground: false,
-                                      ),
-                      ),
-                    ),
-                  if (showRibbon)
-                    Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      child: ColoredBox(
-                        color: ribbonColor,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 3),
-                          child: Text(
-                            ribbon,
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (badge != null)
-                    PositionedDirectional(
-                      top: showRibbon ? 22 : 6,
-                      start: 6,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 7, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: pillColor,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          badge,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w900,
-                            fontSize: 10,
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (merged)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 4,
-                      child: Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: pillColor,
-                            borderRadius: BorderRadius.circular(999),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.14),
-                                blurRadius: 4,
-                                offset: const Offset(0, 1),
-                              ),
-                            ],
-                          ),
-                          child: Text(
-                            '${variants.length} أنواع',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 10,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            Expanded(
-              flex: 44,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(6, 2, 6, 6),
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: Center(
-                        child: Text(
-                          title,
-                          maxLines: merged ? 3 : 2,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            fontSize: nameSize.toDouble(),
-                            height: 1.15,
-                            color: fg,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (visibleListPrice != null) ...[
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Flexible(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: _oldPriceAmber.withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                'بدلاً من ${visibleListPrice.toStringAsFixed(2)}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: compact ? 9.5 : 10.5,
-                                  color: const Color(0xFF92400E),
-                                  decoration: TextDecoration.lineThrough,
-                                  decorationColor: const Color(0xFF92400E),
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (showDiscount) ...[
-                            const SizedBox(width: 4),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 5, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: AppColors.primary,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                'وفر $pct%',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w900,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                    ] else if (showDiscount) ...[
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 5, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: AppColors.primary,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          'وفر $pct%',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 9,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-                  ),
-                ),
-              _positionedPriceBadge(
-                priceTag,
-                badgePosition,
-                maxW: maxW,
-                maxH: maxH,
-                frameW: frameW,
-                frameH: frameH,
-              ),
-              if (showHotPrice)
-                _positionedHotPrice(
-                  badgePosition,
-                  maxW: maxW,
-                  maxH: maxH,
-                  frameW: frameW,
-                  frameH: frameH,
-                ),
-              if (selected)
-                Positioned(
-                  top: maxH.isFinite ? (maxH - (frameH ?? maxH)) / 2 + 4 : 4,
-                  right: maxW.isFinite ? (maxW - (frameW ?? maxW)) / 2 + 4 : 4,
-                  child: Container(
-                    width: 18,
-                    height: 18,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFF2563EB),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.check_rounded,
-                      size: 14,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-            ],
-          );
-        },
-      ),
-        ),
-        if (resizeHandle != null)
-          Positioned(left: 2, bottom: 2, child: resizeHandle!),
-      ],
-    );
-  }
-}
-
 Widget _positionedPriceBadge(
   Widget badge,
   PromoPriceBadgePosition position, {
@@ -7410,10 +7021,10 @@ Widget _positionedPriceBadge(
       );
     case PromoPriceBadgePosition.bottomBar:
       return Positioned(
-        left: left + 8,
-        right: left + 8,
-        bottom: top + 6,
-        child: badge,
+        left: left + 4,
+        right: left + 4,
+        bottom: top + 4,
+        child: Align(alignment: Alignment.bottomCenter, child: badge),
       );
   }
 }
@@ -7465,211 +7076,6 @@ class _HotPriceBadge extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-class _OfferPriceBadge extends StatelessWidget {
-  const _OfferPriceBadge({
-    required this.pounds,
-    required this.piasters,
-    required this.compact,
-    required this.scale,
-    required this.style,
-    this.oldPrice,
-    this.expand = false,
-  });
-
-  final int pounds;
-  final String piasters;
-  final double? oldPrice;
-  final bool compact;
-  final double scale;
-  final PromoPriceBadgeStyle style;
-  final bool expand;
-
-  @override
-  Widget build(BuildContext context) {
-    final poundsSize = (compact ? 20.0 : 24.0) * scale;
-    final fracSize = (compact ? 10.0 : 11.0) * scale;
-    final price = Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        Text(
-          '$pounds',
-          style: TextStyle(
-            color: switch (style) {
-              PromoPriceBadgeStyle.goldExecutive => const Color(0xFFF5D76E),
-              PromoPriceBadgeStyle.angledCorner => const Color(0xFF7F1D1D),
-              PromoPriceBadgeStyle.stamp => const Color(0xFFB91C1C),
-              _ => Colors.white,
-            },
-            fontWeight: FontWeight.w900,
-            fontSize: poundsSize,
-            height: 1,
-          ),
-        ),
-        const SizedBox(width: 2),
-        Padding(
-          padding: const EdgeInsets.only(bottom: 2),
-          child: Text(
-            '.$piasters ج.م',
-            style: TextStyle(
-              color: switch (style) {
-                PromoPriceBadgeStyle.goldExecutive => const Color(0xFFF5D76E),
-                PromoPriceBadgeStyle.angledCorner => const Color(0xFF7F1D1D),
-                PromoPriceBadgeStyle.stamp => const Color(0xFFB91C1C),
-                _ => Colors.white.withValues(alpha: 0.95),
-              },
-              fontWeight: FontWeight.w800,
-              fontSize: fracSize,
-              height: 1,
-            ),
-          ),
-        ),
-      ],
-    );
-
-    final width = expand ? double.infinity : null;
-    final pad = EdgeInsets.symmetric(
-      vertical: compact ? 5 : 6,
-      horizontal: expand ? 6 : 10,
-    );
-    switch (style) {
-      case PromoPriceBadgeStyle.sidePill:
-        return Container(
-          width: width,
-          padding: pad,
-          decoration: BoxDecoration(
-            color: _offerPriceRed,
-            borderRadius: BorderRadius.circular(999),
-            boxShadow: [
-              BoxShadow(
-                color: _offerPriceRed.withValues(alpha: 0.28),
-                blurRadius: 4,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (oldPrice != null)
-                Text(
-                  oldPrice!.toStringAsFixed(2),
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.85),
-                    fontSize: fracSize,
-                    decoration: TextDecoration.lineThrough,
-                    decorationColor: Colors.white,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              price,
-            ],
-          ),
-        );
-      case PromoPriceBadgeStyle.angledCorner:
-        return Transform.rotate(
-          angle: -0.42,
-          child: Container(
-            width: width,
-            padding: pad,
-            decoration: BoxDecoration(
-              color: const Color(0xFFFACC15),
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: _offerPriceRed, width: 2),
-            ),
-            child: DefaultTextStyle.merge(
-              style: const TextStyle(color: Color(0xFF7F1D1D)),
-              child: price,
-            ),
-          ),
-        );
-      case PromoPriceBadgeStyle.burstStar:
-        return Container(
-          width: width,
-          padding: EdgeInsets.symmetric(
-            vertical: compact ? 8 : 10,
-            horizontal: expand ? 8 : 12,
-          ),
-          decoration: const ShapeDecoration(
-            color: Color(0xFFDC2626),
-            shape: StarBorder(
-              side: BorderSide(color: Color(0xFFFACC15), width: 2.5),
-              points: 14,
-              innerRadiusRatio: 0.82,
-              pointRounding: 0.35,
-              valleyRounding: 0.2,
-            ),
-          ),
-          child: price,
-        );
-      case PromoPriceBadgeStyle.stamp:
-        return Container(
-          width: width,
-          padding: pad,
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: _offerPriceRed, width: 2),
-          ),
-          foregroundDecoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(
-              color: _offerPriceRed.withValues(alpha: 0.45),
-              width: 1,
-            ),
-          ),
-          child: DefaultTextStyle.merge(
-            style: const TextStyle(color: Color(0xFFB91C1C)),
-            child: price,
-          ),
-        );
-      case PromoPriceBadgeStyle.splitPill:
-        return Container(
-          width: width,
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Row(
-            mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
-            children: [
-              if (oldPrice != null)
-                Container(
-                  color: const Color(0xFF111827),
-                  padding: pad,
-                  child: Text(
-                    oldPrice!.toStringAsFixed(2),
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: fracSize,
-                      decoration: TextDecoration.lineThrough,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-              Container(
-                color: _offerPriceRed,
-                padding: pad,
-                child: price,
-              ),
-            ],
-          ),
-        );
-      case PromoPriceBadgeStyle.goldExecutive:
-        return Container(
-          width: width,
-          padding: pad,
-          decoration: BoxDecoration(
-            color: const Color(0xFF0B1F3A),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: const Color(0xFFD4A017), width: 2),
-          ),
-          child: price,
-        );
-    }
   }
 }
 
