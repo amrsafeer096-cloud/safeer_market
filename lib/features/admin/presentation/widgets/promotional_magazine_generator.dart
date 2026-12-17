@@ -502,6 +502,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   Timer? _historyDebounce;
   final _studioFocusNode = FocusNode();
   final _canvasPanLock = ValueNotifier<bool>(false);
+  final _activeDragPixelDelta = ValueNotifier<Offset>(Offset.zero);
+  final _activeResizeScaleMultiplier = ValueNotifier<double>(1);
+  final _gestureLeaderId = ValueNotifier<String?>(null);
+  var _proportionsOpen = false;
 
   static String _categorySortKey(Product p) {
     final main = MainCategories.byProductCategory(p.category);
@@ -680,6 +684,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _historyDebounce?.cancel();
     _studioFocusNode.dispose();
     _canvasPanLock.dispose();
+    _activeDragPixelDelta.dispose();
+    _activeResizeScaleMultiplier.dispose();
+    _gestureLeaderId.dispose();
     if (_brandDirty) _enqueueBrandSave();
     _coverTitleCtrl.dispose();
     super.dispose();
@@ -1091,72 +1098,105 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     }
   }
 
+  PromoZoneItemPlacement _placementOrGridDefault(
+    PromoBrandZoneConfig zone,
+    String productId,
+  ) {
+    for (final placement in zone.placements) {
+      if (placement.productId == productId) return placement;
+    }
+    final index = zone.productIds.indexOf(productId);
+    final slot = index < 0 ? 0 : index;
+    final cols = zone.columns.clamp(1, 5);
+    final rows = (zone.productIds.length / cols).ceil().clamp(1, 99);
+    return PromoZoneItemPlacement(
+      productId: productId,
+      x: ((slot % cols) + 0.5) / cols,
+      y: ((slot ~/ cols) + 0.5) / rows,
+      cutout: zone.productMode == PromoZoneProductMode.cutout,
+    );
+  }
+
+  /// Applies one normalized delta to the dragged card and, when it is part of
+  /// a multi-selection, to every other selected card. One history snapshot.
   void _moveFreeSelection(
     int page,
     PromoBrandZoneId zoneId,
     String productId,
-    double x,
-    double y,
+    double dx,
+    double dy,
   ) {
-    final zone = _brandConfig(page).zone(zoneId);
+    _activeDragPixelDelta.value = Offset.zero;
+    _gestureLeaderId.value = null;
+    if (dx.abs() < 0.0008 && dy.abs() < 0.0008) return;
+    _historyDebounce?.cancel();
+    final current = _brandConfig(page);
+    final zone = current.zone(zoneId);
     final group = _selectedIds.contains(productId) && _selectedIds.length > 1
         ? _selectedIds.where(zone.productIds.contains).toSet()
-        : <String>{productId};
+        : <String>{};
     group.add(productId);
-    if (group.length == 1) {
-      _updatePlacement(
-        page,
-        zoneId,
-        productId,
-        (placement) => placement.copyWith(x: x, y: y),
+    final zones =
+        Map<PromoBrandZoneId, PromoBrandZoneConfig>.from(current.zones);
+    final existing = zones[zoneId] ?? PromoBrandZoneConfig(zoneId: zoneId);
+    final next = <PromoZoneItemPlacement>[];
+    final seen = <String>{};
+    for (final placement in existing.placements) {
+      seen.add(placement.productId);
+      if (!group.contains(placement.productId)) {
+        next.add(placement);
+        continue;
+      }
+      next.add(
+        placement.copyWith(
+          x: (placement.x + dx).clamp(0.0, 1.0),
+          y: (placement.y + dy).clamp(0.0, 1.0),
+        ),
       );
-      return;
     }
-    var originX = 0.5;
-    var originY = 0.5;
-    for (final placement in zone.placements) {
-      if (placement.productId == productId) {
-        originX = placement.x;
-        originY = placement.y;
-        break;
-      }
-    }
-    final dx = x - originX;
-    final dy = y - originY;
-    _updateZone(page, zoneId, (current) {
-      final next = <PromoZoneItemPlacement>[];
-      final seen = <String>{};
-      for (final placement in current.placements) {
-        seen.add(placement.productId);
-        if (!group.contains(placement.productId)) {
-          next.add(placement);
-          continue;
-        }
-        next.add(
-          placement.copyWith(
-            x: (placement.x + dx).clamp(0.0, 1.0),
-            y: (placement.y + dy).clamp(0.0, 1.0),
-          ),
-        );
-      }
-      for (final id in group) {
-        if (seen.contains(id)) continue;
-        next.add(
-          PromoZoneItemPlacement(productId: id).copyWith(
-            x: (0.5 + dx).clamp(0.0, 1.0),
-            y: (0.5 + dy).clamp(0.0, 1.0),
-          ),
-        );
-      }
-      return current.copyWith(
-        productIds: [
-          ...current.productIds,
-          for (final id in group)
-            if (!current.productIds.contains(id)) id,
-        ],
-        placements: next,
+    for (final id in group) {
+      if (seen.contains(id)) continue;
+      final origin = _placementOrGridDefault(existing, id);
+      next.add(
+        origin.copyWith(
+          x: (origin.x + dx).clamp(0.0, 1.0),
+          y: (origin.y + dy).clamp(0.0, 1.0),
+        ),
       );
+    }
+    zones[zoneId] = existing.copyWith(
+      productIds: [
+        ...existing.productIds,
+        for (final id in group)
+          if (!existing.productIds.contains(id)) id,
+      ],
+      placements: next,
+    );
+    setState(() {
+      _brandPages[page] = current.copyWith(zones: zones);
     });
+    _pushHistory();
+    _scheduleBrandSave();
+  }
+
+  void _commitGroupCardScale(String productId, double factor) {
+    _activeResizeScaleMultiplier.value = 1;
+    _gestureLeaderId.value = null;
+    _historyDebounce?.cancel();
+    if ((factor - 1).abs() < 0.008) return;
+    final ids = _selectedIds.contains(productId) && _selectedIds.length > 1
+        ? _selectedIds.toList()
+        : <String>[productId];
+    setState(() {
+      for (final id in ids) {
+        final prev = _itemOverrides[id] ?? const PromoItemOverride();
+        final base = (prev.cardScale ?? _style.cardScale).clamp(0.65, 1.50);
+        _itemOverrides[id] = prev.copyWith(
+          cardScale: (base * factor).clamp(0.65, 1.50),
+        );
+      }
+    });
+    _pushHistory();
   }
 
   String _pageSignature(int index) {
@@ -1533,7 +1573,17 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     });
   }
 
+  bool get _textFieldFocused {
+    final node = FocusManager.instance.primaryFocus;
+    final ctx = node?.context;
+    if (ctx == null) return false;
+    final widget = ctx.widget;
+    if (widget is EditableText || widget is TextField) return true;
+    return ctx.findAncestorStateOfType<EditableTextState>() != null;
+  }
+
   void _onProductTap(Product product) {
+    _studioFocusNode.requestFocus();
     final multi = HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
     if (!multi &&
@@ -1765,17 +1815,56 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     });
   }
 
+  void _deleteSelectedByKeyboard() {
+    if (_textFieldFocused) return;
+    _excludeSelected();
+  }
+
   void _excludeSelected() {
-    final id = _selectedProductId;
-    if (id == null) return;
+    final ids = <String>{..._selectedIds};
+    if (_selectedProductId != null) ids.add(_selectedProductId!);
+    if (ids.isEmpty) return;
+    _historyDebounce?.cancel();
     setState(() {
-      _mergeGroups.removeWhere((group) => group.contains(id));
-      _excludedIds.add(id);
+      for (final id in ids) {
+        _mergeGroups.removeWhere((group) => group.contains(id));
+        _excludedIds.add(id);
+      }
+      final pages = Map<int, PromoBrandPageConfig>.from(_brandPages);
+      pages.updateAll((_, config) {
+        final zones = <PromoBrandZoneId, PromoBrandZoneConfig>{};
+        for (final entry in config.zones.entries) {
+          final zone = entry.value;
+          zones[entry.key] = zone.copyWith(
+            productIds: [
+              for (final id in zone.productIds)
+                if (!ids.contains(id)) id,
+            ],
+            placements: [
+              for (final placement in zone.placements)
+                if (!ids.contains(placement.productId)) placement,
+            ],
+          );
+        }
+        return config.copyWith(zones: zones);
+      });
+      _brandPages
+        ..clear()
+        ..addAll(pages);
+      _selectedIds.clear();
       _selectedProductId = null;
       _swapMode = false;
       _clampPageIndex();
     });
+    _pushHistory();
     _ensureKeys();
+    _scheduleBrandSave();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('تم حذف ${ids.length} صنف من المجلة'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
   }
 
   void _clampPageIndex() {
@@ -3157,131 +3246,101 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     );
   }
 
-  Future<void> _openProportionsPanel() async {
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setLocal) {
-            void apply(PromoStudioStyleSettings next) {
-              _setStyle(next);
-              setLocal(() {});
-            }
+  Widget _proportionsControls() {
+    void apply(PromoStudioStyleSettings next) => _setStyle(next);
 
-            Widget slider(String label, Widget control) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(label,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w800, fontSize: 12)),
-                  control,
-                ],
-              );
-            }
+    Widget slider(String label, Widget control) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(label,
+              style:
+                  const TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+          control,
+        ],
+      );
+    }
 
-            return AlertDialog(
-              title: const Text('نسب وأحجام'),
-              content: SizedBox(
-                width: 420,
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      slider(
-                        'حجم الصورة ${_style.imageScale.toStringAsFixed(2)}',
-                        Slider(
-                          value: _style.imageScale.clamp(0.75, 1.30),
-                          min: 0.75,
-                          max: 1.30,
-                          divisions: 11,
-                          onChanged: (v) =>
-                              apply(_style.copyWith(imageScale: v)),
-                        ),
-                      ),
-                      slider(
-                        'حجم الاسم ${_style.nameFontSize.toStringAsFixed(0)}',
-                        Slider(
-                          value: _style.nameFontSize.clamp(11, 20),
-                          min: 11,
-                          max: 20,
-                          divisions: 9,
-                          onChanged: (v) =>
-                              apply(_style.copyWith(nameFontSize: v)),
-                        ),
-                      ),
-                      slider(
-                        'حجم شارة السعر ${_style.priceBadgeScale.toStringAsFixed(2)}',
-                        Slider(
-                          value: _style.priceBadgeScale.clamp(0.80, 1.30),
-                          min: 0.80,
-                          max: 1.30,
-                          divisions: 10,
-                          onChanged: (v) =>
-                              apply(_style.copyWith(priceBadgeScale: v)),
-                        ),
-                      ),
-                      slider(
-                        'حجم الكارت ${_style.cardScale.toStringAsFixed(2)}',
-                        Slider(
-                          value: _style.cardScale.clamp(0.70, 1.25),
-                          min: 0.70,
-                          max: 1.25,
-                          divisions: 11,
-                          onChanged: (v) =>
-                              apply(_style.copyWith(cardScale: v)),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      const Text('تصميم شارة السعر',
-                          style: TextStyle(fontWeight: FontWeight.w900)),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final badge in PromoPriceBadgeStyle.values)
-                            ChoiceChip(
-                              label: Text(badge.label),
-                              selected: _style.priceBadgeStyle == badge,
-                              onSelected: (_) => apply(
-                                _style.copyWith(priceBadgeStyle: badge),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      const Text('موضع شارة السعر',
-                          style: TextStyle(fontWeight: FontWeight.w900)),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final position in PromoPriceBadgePosition.values)
-                            ChoiceChip(
-                              label: Text(position.label),
-                              selected: _style.priceBadgePosition == position,
-                              onSelected: (_) => apply(
-                                _style.copyWith(priceBadgePosition: position),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        slider(
+          'حجم الكارت ${_style.cardScale.toStringAsFixed(2)}',
+          Slider(
+            value: _style.cardScale.clamp(0.65, 1.50),
+            min: 0.65,
+            max: 1.50,
+            divisions: 17,
+            onChanged: (v) => apply(_style.copyWith(cardScale: v)),
+          ),
+        ),
+        slider(
+          'حجم الصورة ${_style.imageScale.toStringAsFixed(2)}',
+          Slider(
+            value: _style.imageScale.clamp(0.75, 1.30),
+            min: 0.75,
+            max: 1.30,
+            divisions: 11,
+            onChanged: (v) => apply(_style.copyWith(imageScale: v)),
+          ),
+        ),
+        slider(
+          'حجم الاسم ${_style.nameFontSize.toStringAsFixed(0)}',
+          Slider(
+            value: _style.nameFontSize.clamp(11, 20),
+            min: 11,
+            max: 20,
+            divisions: 9,
+            onChanged: (v) => apply(_style.copyWith(nameFontSize: v)),
+          ),
+        ),
+        slider(
+          'حجم شارة السعر ${_style.priceBadgeScale.toStringAsFixed(2)}',
+          Slider(
+            value: _style.priceBadgeScale.clamp(0.80, 1.30),
+            min: 0.80,
+            max: 1.30,
+            divisions: 10,
+            onChanged: (v) => apply(_style.copyWith(priceBadgeScale: v)),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text('تصميم شارة السعر',
+            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final badge in PromoPriceBadgeStyle.values)
+              ChoiceChip(
+                label: Text(badge.label),
+                selected: _style.priceBadgeStyle == badge,
+                onSelected: (_) => apply(
+                  _style.copyWith(priceBadgeStyle: badge),
                 ),
               ),
-              actions: [
-                FilledButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('تم'),
+          ],
+        ),
+        const SizedBox(height: 10),
+        const Text('موضع شارة السعر',
+            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final position in PromoPriceBadgePosition.values)
+              ChoiceChip(
+                label: Text(position.label),
+                selected: _style.priceBadgePosition == position,
+                onSelected: (_) => apply(
+                  _style.copyWith(priceBadgePosition: position),
                 ),
-              ],
-            );
-          },
-        );
-      },
+              ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -3341,10 +3400,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
           ),
           Slider(
-            value: (override?.cardScale ?? _style.cardScale).clamp(0.70, 1.25),
-            min: 0.70,
-            max: 1.25,
-            divisions: 11,
+            value: (override?.cardScale ?? _style.cardScale).clamp(0.65, 1.50),
+            min: 0.65,
+            max: 1.50,
+            divisions: 17,
             onChanged: (v) => _patchSelection(
               (prev) => prev.copyWith(cardScale: v),
             ),
@@ -5024,6 +5083,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         const SingleActivator(LogicalKeyboardKey.keyY, control: true): _redo,
         const SingleActivator(LogicalKeyboardKey.keyZ,
             control: true, shift: true): _redo,
+        const SingleActivator(LogicalKeyboardKey.delete):
+            _deleteSelectedByKeyboard,
+        const SingleActivator(LogicalKeyboardKey.backspace):
+            _deleteSelectedByKeyboard,
       },
       child: Focus(
         focusNode: _studioFocusNode,
@@ -5124,6 +5187,45 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                 ),
                               ),
                               const SizedBox(height: 12),
+                              SizedBox(
+                                width: double.infinity,
+                                child: FilledButton.icon(
+                                  onPressed: _busy ? null : _saveCurrentPage,
+                                  icon: const Icon(
+                                      Icons.check_circle_outline, size: 18),
+                                  label: const Text('حفظ الصفحة'),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              SizedBox(
+                                width: double.infinity,
+                                child: FilledButton.tonalIcon(
+                                  onPressed: pageCount == 0
+                                      ? null
+                                      : () => setState(() {
+                                            _viewerSavedOnly =
+                                                savedIndices.isNotEmpty;
+                                            _viewerCursor = 0;
+                                            _viewerOpen = true;
+                                          }),
+                                  icon: const Icon(Icons.auto_stories_rounded,
+                                      size: 18),
+                                  label: Text(
+                                      'عرض المجلة (${savedIndices.length})'),
+                                ),
+                              ),
+                              if (_selectedIds.length >= 2) ...[
+                                const SizedBox(height: 8),
+                                Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: Chip(
+                                    visualDensity: VisualDensity.compact,
+                                    label: Text(
+                                        'تم تحديد ${_selectedIds.length} أصناف'),
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 14),
                               Text(
                                 'الثيم',
                                 style: TextStyle(
@@ -5202,10 +5304,41 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                   ),
                                 ),
                               const SizedBox(height: 8),
-                              OutlinedButton.icon(
-                                onPressed: _openProportionsPanel,
-                                icon: const Icon(Icons.tune_rounded, size: 18),
-                                label: const Text('نسب وأحجام'),
+                              SizedBox(
+                                width: double.infinity,
+                                child: OutlinedButton.icon(
+                                  onPressed: () => setState(
+                                      () => _proportionsOpen = !_proportionsOpen),
+                                  icon: Icon(
+                                    _proportionsOpen
+                                        ? Icons.expand_less_rounded
+                                        : Icons.tune_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('نسب وأحجام'),
+                                ),
+                              ),
+                              AnimatedSize(
+                                duration: const Duration(milliseconds: 200),
+                                curve: Curves.easeOutCubic,
+                                alignment: Alignment.topCenter,
+                                child: _proportionsOpen
+                                    ? Container(
+                                        width: double.infinity,
+                                        margin: const EdgeInsets.only(top: 8),
+                                        padding: const EdgeInsets.fromLTRB(
+                                            8, 8, 8, 4),
+                                        decoration: BoxDecoration(
+                                          color: palette.surface,
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          border: Border.all(
+                                              color: palette.border),
+                                        ),
+                                        child: _proportionsControls(),
+                                      )
+                                    : const SizedBox(
+                                        width: double.infinity, height: 0),
                               ),
                               const SizedBox(height: 8),
                               Wrap(
@@ -5460,63 +5593,26 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                     )
                               : Column(
                                   children: [
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                          8, 6, 8, 4),
-                                      child: Row(
-                                        children: [
-                                          if (_viewerOpen)
-                                            FilledButton.icon(
-                                              onPressed: viewIndices.isEmpty
-                                                  ? null
-                                                  : () => _returnPageToEditor(
-                                                      safeIndex),
-                                              icon: const Icon(
-                                                  Icons.edit_note_rounded,
-                                                  size: 18),
-                                              label: const Text(
-                                                  'إرجاع الصفحة للتعديل'),
-                                            )
-                                          else ...[
-                                            FilledButton.icon(
-                                              onPressed: _busy
-                                                  ? null
-                                                  : _saveCurrentPage,
-                                              icon: const Icon(
-                                                  Icons.check_circle_outline,
-                                                  size: 18),
-                                              label: const Text('حفظ الصفحة'),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            FilledButton.tonalIcon(
-                                              onPressed: pageCount == 0
-                                                  ? null
-                                                  : () => setState(() {
-                                                        _viewerSavedOnly =
-                                                            savedIndices
-                                                                .isNotEmpty;
-                                                        _viewerCursor = 0;
-                                                        _viewerOpen = true;
-                                                      }),
-                                              icon: const Icon(
-                                                  Icons.auto_stories_rounded,
-                                                  size: 18),
-                                              label: Text(
-                                                  'عرض المجلة (${savedIndices.length})'),
-                                            ),
-                                          ],
-                                          const Spacer(),
-                                          if (!_viewerOpen &&
-                                              _selectedIds.length >= 2)
-                                            Chip(
-                                              visualDensity:
-                                                  VisualDensity.compact,
-                                              label: Text(
-                                                  'تم تحديد ${_selectedIds.length} أصناف'),
-                                            ),
-                                        ],
+                                    if (_viewerOpen)
+                                      Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                            8, 6, 8, 4),
+                                        child: Align(
+                                          alignment: AlignmentDirectional
+                                              .centerStart,
+                                          child: FilledButton.icon(
+                                            onPressed: viewIndices.isEmpty
+                                                ? null
+                                                : () => _returnPageToEditor(
+                                                    safeIndex),
+                                            icon: const Icon(
+                                                Icons.edit_note_rounded,
+                                                size: 18),
+                                            label: const Text(
+                                                'إرجاع الصفحة للتعديل'),
+                                          ),
+                                        ),
                                       ),
-                                    ),
                                     Expanded(
                                       child: ClipRect(
                                         child: ColoredBox(
@@ -5566,6 +5662,15 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                                   _effectivePrimary,
                                                               effectiveAccent:
                                                                   _effectiveAccent,
+                                                              dragPixels:
+                                                                  _activeDragPixelDelta,
+                                                              resizeFactor:
+                                                                  _activeResizeScaleMultiplier,
+                                                              gestureLeader:
+                                                                  _gestureLeaderId,
+                                                              canvasZoom:
+                                                                  _canvasZoom
+                                                                      .scale,
                                                               onZoneTap:
                                                                   (zoneId) {
                                                                 if (_selectedZoneId ==
@@ -5636,20 +5741,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                                 );
                                                               },
                                                               onPlacementScaled:
-                                                                  (zoneId,
+                                                                  (_,
                                                                       productId,
-                                                                      scale) {
-                                                                _updatePlacement(
-                                                                  i,
-                                                                  zoneId,
-                                                                  productId,
-                                                                  (placement) =>
-                                                                      placement
-                                                                          .copyWith(
-                                                                    scale:
-                                                                        scale,
-                                                                  ),
-                                                                );
+                                                                      factor) {
+                                                                _commitGroupCardScale(
+                                                                    productId,
+                                                                    factor);
                                                               },
                                                               onOverlayMoved:
                                                                   (zoneId,
@@ -6842,6 +6939,11 @@ class _FlyerProductCard extends StatelessWidget {
     this.mergedProducts = const [],
     this.variantOverrides = const {},
     this.onTap,
+    this.onPanStart,
+    this.onPanUpdate,
+    this.onPanEnd,
+    this.onPanCancel,
+    this.resizeHandle,
   });
 
   final Product product;
@@ -6861,6 +6963,11 @@ class _FlyerProductCard extends StatelessWidget {
   final List<Product> mergedProducts;
   final Map<String, PromoItemOverride> variantOverrides;
   final VoidCallback? onTap;
+  final GestureDragStartCallback? onPanStart;
+  final GestureDragUpdateCallback? onPanUpdate;
+  final GestureDragEndCallback? onPanEnd;
+  final GestureDragCancelCallback? onPanCancel;
+  final Widget? resizeHandle;
 
   String? get _packBadge {
     if (product.isWeightBased) return '1 KG';
@@ -6918,8 +7025,7 @@ class _FlyerProductCard extends StatelessWidget {
         (listPrice != null &&
             listPrice > offerPrice &&
             discountPercent > 30);
-    final frameScale =
-        (itemOverride?.cardScale ?? cardScale).clamp(0.70, 1.25);
+    final frameScale = cardScale.clamp(0.65, 1.50);
     final badgeStyle = itemOverride?.priceBadgeStyle ?? priceBadgeStyle;
     final badgePosition =
         itemOverride?.priceBadgePosition ?? priceBadgePosition;
@@ -6952,8 +7058,16 @@ class _FlyerProductCard extends StatelessWidget {
               ]
             : const <BoxShadow>[]);
 
-    return GestureDetector(
+    return Stack(
+      fit: StackFit.expand,
+      clipBehavior: Clip.none,
+      children: [
+        GestureDetector(
       onTap: onTap,
+      onPanStart: onPanStart,
+      onPanUpdate: onPanUpdate,
+      onPanEnd: onPanEnd,
+      onPanCancel: onPanCancel,
       behavior: HitTestBehavior.opaque,
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -6997,13 +7111,7 @@ class _FlyerProductCard extends StatelessWidget {
                     boxShadow: popShadow,
                   ),
                   clipBehavior: Clip.antiAlias,
-                  child: OverflowBox(
-                    maxWidth: maxW.isFinite ? maxW : double.infinity,
-                    maxHeight: maxH.isFinite ? maxH : double.infinity,
-                    child: SizedBox(
-                      width: maxW.isFinite ? maxW : null,
-                      height: maxH.isFinite ? maxH : null,
-                      child: Column(
+                  child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
@@ -7221,8 +7329,6 @@ class _FlyerProductCard extends StatelessWidget {
             ),
           ],
         ),
-                      ),
-                    ),
                   ),
                 ),
               _positionedPriceBadge(
@@ -7263,6 +7369,10 @@ class _FlyerProductCard extends StatelessWidget {
           );
         },
       ),
+        ),
+        if (resizeHandle != null)
+          Positioned(left: 2, bottom: 2, child: resizeHandle!),
+      ],
     );
   }
 }

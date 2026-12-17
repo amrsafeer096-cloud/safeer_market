@@ -30,6 +30,46 @@ Future<void> showItemPromoProgramDialog(
 
 enum PromoOfferRound { none, ending95, ending50, wholePound }
 
+enum _PopoverKind { filter, category }
+
+const _tierPastels = <Color>[
+  Color(0xFFF0F9FF),
+  Color(0xFFF0FDF4),
+  Color(0xFFFAF5FF),
+  Color(0xFFFFFBEB),
+];
+
+const _programCols = <_Col>[
+  _Col('الصنف', flex: 3),
+  _Col('البيع'),
+  _Col('التكلفة'),
+  _Col('العرض', width: 96),
+  _Col('%'),
+  _Col('الربح'),
+  _Col('', width: 40),
+];
+
+String _priceCostKey(double price, double? cost) =>
+    '${price.toStringAsFixed(2)}|${cost?.toStringAsFixed(2) ?? ''}';
+
+Map<String, Color> _tierColors(List<Product> products) {
+  final counts = <String, int>{};
+  final order = <String>[];
+  for (final product in products) {
+    final key = _priceCostKey(product.price, product.lastCost);
+    if (!counts.containsKey(key)) order.add(key);
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  final colors = <String, Color>{};
+  var slot = 0;
+  for (final key in order) {
+    if ((counts[key] ?? 0) < 2) continue;
+    colors[key] = _tierPastels[slot % _tierPastels.length];
+    slot++;
+  }
+  return colors;
+}
+
 /// Offer after a percent discount, then optional psychological rounding.
 double promoRoundedOffer(
   double retail,
@@ -102,6 +142,12 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
   String _unitFilter = 'الكل';
   String? _categoryId;
   PromoOfferRound _round = PromoOfferRound.none;
+  var _headerCollapsed = false;
+  OverlayEntry? _popover;
+  _PopoverKind? _popoverKind;
+  final _filterLink = LayerLink();
+  final _categoryLink = LayerLink();
+  final Object _popoverGroup = Object();
   bool _busy = false;
   bool _searching = false;
   bool _allowEmptyQuery = false;
@@ -125,6 +171,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
 
   @override
   void dispose() {
+    _closePopover();
     _searchDebounce?.cancel();
     _tabs.dispose();
     _descCtrl.dispose();
@@ -810,6 +857,64 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
+  void _copyBarcode(String barcode) {
+    if (barcode.isEmpty) return;
+    Clipboard.setData(ClipboardData(text: barcode));
+    _toast('تم نسخ الباركود: $barcode');
+  }
+
+  String get _categoryLabel {
+    for (final category in MainCategories.all) {
+      if (category.id == _categoryId) return category.name;
+    }
+    return 'الأقسام';
+  }
+
+  bool get _filtersActive =>
+      _stock != ProductSearchFilterMode.inStock ||
+      _offersOnly ||
+      _unitFilter != 'الكل';
+
+  void _closePopover() {
+    _popover?.remove();
+    _popover = null;
+    _popoverKind = null;
+  }
+
+  void _openPopover(_PopoverKind kind, LayerLink link, Widget child) {
+    if (_popoverKind == kind) {
+      _closePopover();
+      return;
+    }
+    _closePopover();
+    final entry = OverlayEntry(
+      builder: (context) => Positioned(
+        width: 300,
+          child: CompositedTransformFollower(
+          link: link,
+          showWhenUnlinked: false,
+          targetAnchor: Alignment.bottomLeft,
+          followerAnchor: Alignment.topLeft,
+          offset: const Offset(0, 4),
+          child: TapRegion(
+            groupId: _popoverGroup,
+            onTapOutside: (_) => _closePopover(),
+            child: Material(
+              elevation: 8,
+              color: Theme.of(context).colorScheme.surface,
+              borderRadius: BorderRadius.circular(12),
+              clipBehavior: Clip.antiAlias,
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
+    _popover = entry;
+    _popoverKind = kind;
+    Overlay.of(context).insert(entry);
+  }
+
   Future<void> _save() async {
     if (!await _guardSavePrices()) return;
     setState(() {
@@ -1051,7 +1156,44 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     );
   }
 
+  String get _programNumber =>
+      _confirmedPromId?.toString() ??
+      (_nextPromId != null ? '$_nextPromId' : 'عند الحفظ');
+
   Widget _headerCard(DateFormat df, AppPalette palette) {
+    if (_headerCollapsed) {
+      final desc = _descCtrl.text.trim();
+      return Material(
+        color: palette.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: palette.border),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '#$_programNumber • ${desc.isEmpty ? '—' : desc} • من ${df.format(_startDate)} إلى ${df.format(_endDate)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () => setState(() => _headerCollapsed = false),
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                label: const Text('تعديل بيانات البرنامج'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -1060,14 +1202,15 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
           children: [
             Row(
               children: [
-                _metaChip(
-                  'رقم البرنامج المتوقع',
-                  _confirmedPromId?.toString() ??
-                      (_nextPromId != null ? '$_nextPromId' : 'عند الحفظ'),
-                ),
+                _metaChip('رقم البرنامج المتوقع', _programNumber),
                 _metaChip('ت. الحركة', df.format(DateTime.now())),
                 _metaChip('نوع البرنامج', 'ترويج صنف'),
                 _metaChip('موقف التنفيذ', _statusLabel, accent: true),
+                TextButton.icon(
+                  onPressed: () => setState(() => _headerCollapsed = true),
+                  icon: const Icon(Icons.unfold_less_rounded, size: 18),
+                  label: const Text('طي البيانات'),
+                ),
               ],
             ),
             const SizedBox(height: 8),
@@ -1148,100 +1291,24 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
         ),
         TextField(
           controller: _searchCtrl,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             hintText: 'بحث فوري بالاسم أو الباركود أو كود الصنف',
-            prefixIcon: Icon(Icons.search),
-            border: OutlineInputBorder(),
+            prefixIcon: const Icon(Icons.search),
+            suffixIcon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _filterAnchor(),
+                _categoryAnchor(),
+                const SizedBox(width: 4),
+              ],
+            ),
+            suffixIconConstraints:
+                const BoxConstraints(minWidth: 0, minHeight: 40),
+            border: const OutlineInputBorder(),
             isDense: true,
           ),
         ),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 4,
-          runSpacing: 4,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            _filterChip('المخزون الفعلي', _stock == ProductSearchFilterMode.inStock,
-                () => _setStock(ProductSearchFilterMode.inStock)),
-            _filterChip('كل الأصناف', _stock == ProductSearchFilterMode.allItems,
-                () => _setStock(ProductSearchFilterMode.allItems)),
-            _filterChip(
-              'الغير متوفر',
-              _stock == ProductSearchFilterMode.outOfStock,
-              () => _setStock(ProductSearchFilterMode.outOfStock),
-              color: Colors.red.shade700,
-            ),
-            _filterChip(
-              'العروض الحالية',
-              _offersOnly,
-              () => setState(() {
-                _offersOnly = !_offersOnly;
-                _allowEmptyQuery = true;
-                unawaited(_runSearch());
-              }),
-              color: Colors.red.shade700,
-            ),
-            _filterChip('الكل', _unitFilter == 'الكل', () => _setUnit('الكل')),
-            _filterChip('قطعة', _unitFilter == 'قطعة', () => _setUnit('قطعة')),
-            _filterChip('علبة', _unitFilter == 'علبة', () => _setUnit('علبة')),
-            _filterChip('وزن', _unitFilter == 'وزن', () => _setUnit('وزن')),
-            SizedBox(
-              width: 180,
-              child: DropdownButtonFormField<String?>(
-                value: _categoryId,
-                isDense: true,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'كل الأقسام',
-                  isDense: true,
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  const DropdownMenuItem<String?>(
-                    value: null,
-                    child: Text('كل الأقسام'),
-                  ),
-                  for (final category in MainCategories.all)
-                    DropdownMenuItem<String?>(
-                      value: category.id,
-                      child: Text(category.name, overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-                onChanged: (value) {
-                  setState(() {
-                    _categoryId = value;
-                    _allowEmptyQuery = value != null;
-                  });
-                  unawaited(_runSearch());
-                },
-              ),
-            ),
-          ],
-        ),
-        if (uniform)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFDCFCE7),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  'تم تحديد ${checked.length} أصناف '
-                  '(سعر البيع موحد: ${checked.first.price.toStringAsFixed(2)} ج.م)',
-                  style: const TextStyle(
-                    color: Color(0xFF166534),
-                    fontWeight: FontWeight.w800,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        if (checked.isNotEmpty) _bulkBar(),
+        if (checked.isNotEmpty) _bulkBar(uniform, checked),
         const SizedBox(height: 6),
         Row(
           children: [
@@ -1284,10 +1351,23 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
                       style: TextStyle(color: palette.muted),
                     ),
                   )
-                : ListView.builder(
-                    itemCount: _searchHits.length,
-                    itemBuilder: (context, index) =>
-                        _searchRow(_searchHits[index], palette),
+                : Builder(
+                    builder: (context) {
+                      final tints = _tierColors(_searchHits);
+                      return ListView.builder(
+                        itemCount: _searchHits.length,
+                        itemBuilder: (context, index) {
+                          final product = _searchHits[index];
+                          return _searchRow(
+                            product,
+                            tints[_priceCostKey(
+                              product.price,
+                              product.lastCost,
+                            )],
+                          );
+                        },
+                      );
+                    },
                   ),
           ),
         ),
@@ -1308,83 +1388,159 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     unawaited(_runSearch());
   }
 
-  Widget _bulkBar() {
+  Widget _bulkBar(bool uniform, List<Product> checked) {
+    final priceLabel = uniform
+        ? 'محدد: ${checked.length} · بيع ${checked.first.price.toStringAsFixed(2)}'
+        : 'محدد: ${checked.length}';
     return Padding(
-      padding: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.only(top: 4),
       child: Material(
         color: const Color(0xFFFFF7ED),
         borderRadius: BorderRadius.circular(8),
+        child: SizedBox(
+          height: 48,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Align(
+              alignment: Alignment.center,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: uniform
+                        ? const Color(0xFFDCFCE7)
+                        : const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    priceLabel,
+                    style: TextStyle(
+                      color: uniform
+                          ? const Color(0xFF166534)
+                          : const Color(0xFF92400E),
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                SizedBox(
+                  width: 112,
+                  child: TextField(
+                    controller: _bulkPriceCtrl,
+                    focusNode: _bulkPriceFocus,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                    ],
+                    onSubmitted: (_) => unawaited(_addChecked()),
+                    style: const TextStyle(fontSize: 13),
+                    decoration: const InputDecoration(
+                      hintText: 'سعر العرض',
+                      isDense: true,
+                      contentPadding:
+                          EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                SizedBox(
+                  width: 72,
+                  child: TextField(
+                    controller: _bulkPctCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                    ],
+                    onSubmitted: (_) => unawaited(_addChecked()),
+                    style: const TextStyle(fontSize: 13),
+                    decoration: const InputDecoration(
+                      hintText: 'خصم %',
+                      isDense: true,
+                      contentPadding:
+                          EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _roundPick('بدون', PromoOfferRound.none),
+                _roundPick('.95', PromoOfferRound.ending95),
+                _roundPick('.50', PromoOfferRound.ending50),
+                _roundPick('صحيح', PromoOfferRound.wholePound),
+                const SizedBox(width: 6),
+                FilledButton(
+                  onPressed: _busy ? null : () => unawaited(_addChecked()),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  child: const Text('إضافة للبرنامج'),
+                ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _roundPick(String label, PromoOfferRound round) {
+    final selected = _round == round;
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(end: 4),
+      child: ChoiceChip(
+        label: Text(label, style: const TextStyle(fontSize: 12)),
+        selected: selected,
+        visualDensity: VisualDensity.compact,
+        showCheckmark: false,
+        onSelected: (_) => setState(() => _round = round),
+      ),
+    );
+  }
+
+  Widget _searchRow(Product product, Color? tint) {
+    final barcode = product.barcode ?? '';
+    final checked = _checked.contains(barcode);
+    final offer = product.hasActiveOffer ? product.discountPrice : null;
+    return Material(
+      color: tint ?? Colors.transparent,
+      child: InkWell(
+        onTap: () => _toggleChecked(product, !checked),
         child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: Row(
             children: [
-              const Text(
-                'تسعير جماعي للمحددين',
-                style: TextStyle(fontWeight: FontWeight.w900),
+              Expanded(
+                child: Checkbox(
+                  value: checked,
+                  onChanged: (value) => _toggleChecked(product, value == true),
+                ),
               ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  SizedBox(
-                    width: 160,
-                    child: TextField(
-                      controller: _bulkPriceCtrl,
-                      focusNode: _bulkPriceFocus,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      inputFormatters: [
-                        FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-                      ],
-                      onSubmitted: (_) => unawaited(_addChecked()),
-                      decoration: const InputDecoration(
-                        labelText: 'سعر العرض الموحد',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: _busy ? null : () => unawaited(_addChecked()),
-                    child: const Text('إضافة المحددين للبرنامج'),
-                  ),
-                  const SizedBox(width: 12),
-                  SizedBox(
-                    width: 110,
-                    child: TextField(
-                      controller: _bulkPctCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      inputFormatters: [
-                        FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-                      ],
-                      onSubmitted: (_) => unawaited(_addChecked()),
-                      decoration: const InputDecoration(
-                        labelText: 'خصم %',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                ],
+              Expanded(
+                flex: 3,
+                child: _nameWithBarcode(product.name, barcode),
               ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 4,
-                children: [
-                  _filterChip('بدون تقريب', _round == PromoOfferRound.none,
-                      () => setState(() => _round = PromoOfferRound.none)),
-                  _filterChip('تقريب لـ .95', _round == PromoOfferRound.ending95,
-                      () => setState(() => _round = PromoOfferRound.ending95)),
-                  _filterChip('تقريب لـ .50', _round == PromoOfferRound.ending50,
-                      () => setState(() => _round = PromoOfferRound.ending50)),
-                  _filterChip(
-                    'أقرب جنيه صحيح',
-                    _round == PromoOfferRound.wholePound,
-                    () => setState(() => _round = PromoOfferRound.wholePound),
-                  ),
-                ],
+              Expanded(child: Text(product.price.toStringAsFixed(2))),
+              Expanded(
+                child: Text(
+                  product.lastCost == null
+                      ? '—'
+                      : product.lastCost!.toStringAsFixed(2),
+                ),
+              ),
+              Expanded(child: _stockPill(product.stockQuantity)),
+              Expanded(
+                child: Text(offer == null ? '—' : offer.toStringAsFixed(2)),
               ),
             ],
           ),
@@ -1393,44 +1549,68 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     );
   }
 
-  Widget _searchRow(Product product, AppPalette palette) {
-    final barcode = product.barcode ?? '';
-    final checked = _checked.contains(barcode);
-    final offer = product.hasActiveOffer ? product.discountPrice : null;
-    return InkWell(
-      onTap: () => _toggleChecked(product, !checked),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: Row(
-          children: [
-            Expanded(
-              child: Checkbox(
-                value: checked,
-                onChanged: (value) => _toggleChecked(product, value == true),
+  Widget _nameWithBarcode(String name, String barcode) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+        if (barcode.isNotEmpty)
+          Row(
+            children: [
+              Flexible(
+                child: Text(
+                  barcode,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontFamily: 'monospace',
+                    color: Color(0xFF64748B),
+                    height: 1.2,
+                  ),
+                ),
               ),
-            ),
-            Expanded(
-              flex: 3,
-              child: Text(
-                product.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w700),
+              InkWell(
+                onTap: () => _copyBarcode(barcode),
+                borderRadius: BorderRadius.circular(8),
+                child: const Padding(
+                  padding: EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.copy_rounded,
+                    size: 14,
+                    color: Color(0xFF64748B),
+                  ),
+                ),
               ),
-            ),
-            Expanded(child: Text(product.price.toStringAsFixed(2))),
-            Expanded(
-              child: Text(
-                product.lastCost == null
-                    ? '—'
-                    : product.lastCost!.toStringAsFixed(2),
-              ),
-            ),
-            Expanded(child: Text('${product.stockQuantity}')),
-            Expanded(
-              child: Text(offer == null ? '—' : offer.toStringAsFixed(2)),
-            ),
-          ],
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _stockPill(int stock) {
+    final low = stock < 5;
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: low ? const Color(0xFFFEF2F2) : const Color(0xFFF0FDF4),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          '$stock',
+          style: TextStyle(
+            color: low ? const Color(0xFFDC2626) : const Color(0xFF15803D),
+            fontWeight: FontWeight.w800,
+            fontSize: 12,
+          ),
         ),
       ),
     );
@@ -1445,15 +1625,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
           style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
         ),
         const SizedBox(height: 6),
-        _tableHead(const [
-          _Col('الصنف', flex: 3),
-          _Col('البيع'),
-          _Col('التكلفة'),
-          _Col('العرض'),
-          _Col('%'),
-          _Col('الربح'),
-          _Col(''),
-        ]),
+        _tableHead(_programCols),
         Expanded(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -1498,68 +1670,54 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
               : Colors.transparent,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: Row(
-          children: [
-            Expanded(
-              flex: 3,
-              child: Row(
-                children: [
-                  if (below)
-                    const Tooltip(
-                      message: 'أقل من التكلفة',
-                      child: Icon(
-                        Icons.warning_amber_rounded,
-                        color: Color(0xFFD97706),
-                        size: 18,
-                      ),
-                    ),
-                  Expanded(
-                    child: Text(
-                      line.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
+        child: _alignedRow(_programCols, [
+            Row(
+              children: [
+                if (below)
+                  const Tooltip(
+                    message: 'أقل من التكلفة',
+                    child: Icon(
+                      Icons.warning_amber_rounded,
+                      color: Color(0xFFD97706),
+                      size: 18,
                     ),
                   ),
-                ],
+                Expanded(child: _nameWithBarcode(line.name, line.barcode)),
+              ],
+            ),
+            Text(line.retailPrice.toStringAsFixed(2)),
+            Text(line.lastCost == null ? '—' : line.lastCost!.toStringAsFixed(2)),
+            TextField(
+              controller: ctrl,
+              focusNode: _lineFocus[line.barcode],
+              textAlign: TextAlign.center,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+              ],
+              maxLines: 1,
+              style: const TextStyle(
+                fontSize: 14,
+                fontFeatures: [FontFeature.tabularFigures()],
               ),
-            ),
-            Expanded(child: Text(line.retailPrice.toStringAsFixed(2))),
-            Expanded(
-              child: Text(
-                line.lastCost == null ? '—' : line.lastCost!.toStringAsFixed(2),
+              decoration: const InputDecoration(
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                border: OutlineInputBorder(),
               ),
+              onChanged: (_) => setState(() {}),
+              onEditingComplete: () => unawaited(_commitLinePrice(line)),
             ),
-            Expanded(
-              child: TextField(
-                controller: ctrl,
-                focusNode: _lineFocus[line.barcode],
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                inputFormatters: [
-                  FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-                ],
-                decoration: const InputDecoration(
-                  isDense: true,
-                  border: OutlineInputBorder(),
-                ),
-                onChanged: (_) => setState(() {}),
-                onEditingComplete: () => unawaited(_commitLinePrice(line)),
-              ),
+            Text(invalid ? '—' : '${pct.toStringAsFixed(1)}%'),
+            Text(profit == null ? '—' : profit.toStringAsFixed(2)),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              icon: const Icon(Icons.delete_outline, color: Colors.red),
+              onPressed: () => _removeLine(line.barcode),
             ),
-            Expanded(child: Text(invalid ? '—' : '${pct.toStringAsFixed(1)}%')),
-            Expanded(
-              child: Text(profit == null ? '—' : profit.toStringAsFixed(2)),
-            ),
-            Expanded(
-              child: IconButton(
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.delete_outline, color: Colors.red),
-                onPressed: () => _removeLine(line.barcode),
-              ),
-            ),
-          ],
-        ),
+          ]),
       ),
     );
   }
@@ -1690,6 +1848,17 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     );
   }
 
+  Widget _alignedRow(List<_Col> cols, List<Widget> cells) {
+    return Row(
+      children: [
+        for (var i = 0; i < cols.length; i++)
+          cols[i].width == null
+              ? Expanded(flex: cols[i].flex, child: cells[i])
+              : SizedBox(width: cols[i].width, child: cells[i]),
+      ],
+    );
+  }
+
   Widget _tableHead(List<_Col> cols) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
@@ -1697,16 +1866,161 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
         color: Color(0xFFF3F4F6),
         borderRadius: BorderRadius.vertical(top: Radius.circular(8)),
       ),
-      child: Row(
-        children: [
+      child: _alignedRow(
+        cols,
+        [
           for (final col in cols)
-            Expanded(
-              flex: col.flex,
-              child: Text(
-                col.label,
-                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
-              ),
+            Text(
+              col.label,
+              textAlign: col.width == 96 ? TextAlign.center : TextAlign.start,
+              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _filterAnchor() {
+    return CompositedTransformTarget(
+      link: _filterLink,
+      child: TapRegion(
+        groupId: _popoverGroup,
+        child: IconButton(
+          tooltip: 'تصفية',
+          visualDensity: VisualDensity.compact,
+          onPressed: () => _openPopover(
+            _PopoverKind.filter,
+            _filterLink,
+            _filterMenu(),
+          ),
+          icon: Badge(
+            isLabelVisible: _filtersActive,
+            smallSize: 8,
+            child: const Icon(Icons.filter_list_rounded, size: 20),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _categoryAnchor() {
+    return CompositedTransformTarget(
+      link: _categoryLink,
+      child: TapRegion(
+        groupId: _popoverGroup,
+        child: InkWell(
+          onTap: () => _openPopover(
+            _PopoverKind.category,
+            _categoryLink,
+            _CategoryMenu(
+              selectedId: _categoryId,
+              onPick: (id) {
+                _closePopover();
+                setState(() {
+                  _categoryId = id;
+                  _allowEmptyQuery = id != null;
+                });
+                unawaited(_runSearch());
+              },
+            ),
+          ),
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.category_outlined, size: 18),
+                const SizedBox(width: 4),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 108),
+                  child: Text(
+                    _categoryLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _filterMenu() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('المخزون',
+              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              _filterChip(
+                'المخزون الفعلي',
+                _stock == ProductSearchFilterMode.inStock,
+                () {
+                  _closePopover();
+                  _setStock(ProductSearchFilterMode.inStock);
+                },
+              ),
+              _filterChip(
+                'كل الأصناف',
+                _stock == ProductSearchFilterMode.allItems,
+                () {
+                  _closePopover();
+                  _setStock(ProductSearchFilterMode.allItems);
+                },
+              ),
+              _filterChip(
+                'الغير متوفر',
+                _stock == ProductSearchFilterMode.outOfStock,
+                () {
+                  _closePopover();
+                  _setStock(ProductSearchFilterMode.outOfStock);
+                },
+                color: Colors.red.shade700,
+              ),
+              _filterChip(
+                'العروض الحالية',
+                _offersOnly,
+                () {
+                  _closePopover();
+                  setState(() {
+                    _offersOnly = !_offersOnly;
+                    _allowEmptyQuery = true;
+                  });
+                  unawaited(_runSearch());
+                },
+                color: Colors.red.shade700,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          const Text('الوحدة',
+              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              for (final unit in const ['الكل', 'قطعة', 'علبة', 'وزن'])
+                _filterChip(unit, _unitFilter == unit, () {
+                  _closePopover();
+                  _setUnit(unit);
+                }),
+            ],
+          ),
         ],
       ),
     );
@@ -1763,9 +2077,80 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
 }
 
 class _Col {
-  const _Col(this.label, {this.flex = 1});
+  const _Col(this.label, {this.flex = 1, this.width});
   final String label;
   final int flex;
+  final double? width;
+}
+
+class _CategoryMenu extends StatefulWidget {
+  const _CategoryMenu({required this.selectedId, required this.onPick});
+
+  final String? selectedId;
+  final ValueChanged<String?> onPick;
+
+  @override
+  State<_CategoryMenu> createState() => _CategoryMenuState();
+}
+
+class _CategoryMenuState extends State<_CategoryMenu> {
+  final _query = TextEditingController();
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.text.trim();
+    final categories = [
+      for (final category in MainCategories.all)
+        if (q.isEmpty || category.name.contains(q)) category,
+    ];
+    return SizedBox(
+      width: 300,
+      height: 340,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+            child: TextField(
+              controller: _query,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'بحث في الأقسام',
+                isDense: true,
+                prefixIcon: Icon(Icons.search, size: 18),
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              children: [
+                ListTile(
+                  dense: true,
+                  title: const Text('كل الأقسام'),
+                  selected: widget.selectedId == null,
+                  onTap: () => widget.onPick(null),
+                ),
+                for (final category in categories)
+                  ListTile(
+                    dense: true,
+                    title: Text(category.name),
+                    selected: widget.selectedId == category.id,
+                    onTap: () => widget.onPick(category.id),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _MixedChoice {

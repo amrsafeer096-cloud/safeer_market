@@ -412,7 +412,7 @@ class PromoStudioStyleSettings {
   final double priceBadgeScale; // 0.80–1.30
 
   /// Outer card frame only. Does not scale the photo, title, or price tag.
-  final double cardScale; // 0.70–1.25
+  final double cardScale; // 0.65–1.50
   final PromoGridGap gridGap;
   final PromoPriceBadgeStyle priceBadgeStyle;
   final PromoPriceBadgePosition priceBadgePosition;
@@ -479,7 +479,7 @@ class PromoStudioStyleSettings {
       priceBadgeScale: ((json['priceBadgeScale'] as num?)?.toDouble() ?? 1.0)
           .clamp(0.80, 1.30),
       cardScale:
-          ((json['cardScale'] as num?)?.toDouble() ?? 1.0).clamp(0.70, 1.25),
+          ((json['cardScale'] as num?)?.toDouble() ?? 1.0).clamp(0.65, 1.50),
       gridGap: gap,
       priceBadgeStyle: badge,
       priceBadgePosition: badgePosition,

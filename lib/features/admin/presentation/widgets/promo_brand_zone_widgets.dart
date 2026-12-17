@@ -27,6 +27,10 @@ class _BrandAdPage extends StatelessWidget {
     required this.onPlacementScaled,
     required this.onOverlayMoved,
     required this.onDragActiveChanged,
+    required this.dragPixels,
+    required this.resizeFactor,
+    required this.gestureLeader,
+    required this.canvasZoom,
   });
 
   final PromoBrandPageConfig config;
@@ -66,6 +70,10 @@ class _BrandAdPage extends StatelessWidget {
     double y,
   ) onOverlayMoved;
   final ValueChanged<bool> onDragActiveChanged;
+  final ValueNotifier<Offset> dragPixels;
+  final ValueNotifier<double> resizeFactor;
+  final ValueNotifier<String?> gestureLeader;
+  final double canvasZoom;
 
   @override
   Widget build(BuildContext context) {
@@ -127,6 +135,10 @@ class _BrandAdPage extends StatelessWidget {
         onOverlayMoved: (overlayId, x, y) =>
             onOverlayMoved(zoneId, overlayId, x, y),
         onDragActiveChanged: onDragActiveChanged,
+        dragPixels: dragPixels,
+        resizeFactor: resizeFactor,
+        gestureLeader: gestureLeader,
+        canvasZoom: canvasZoom,
       ),
     );
   }
@@ -157,6 +169,10 @@ class _BrandZoneCanvas extends StatelessWidget {
     required this.onPlacementScaled,
     required this.onOverlayMoved,
     required this.onDragActiveChanged,
+    required this.dragPixels,
+    required this.resizeFactor,
+    required this.gestureLeader,
+    required this.canvasZoom,
   });
 
   final PromoBrandZoneConfig zone;
@@ -182,6 +198,10 @@ class _BrandZoneCanvas extends StatelessWidget {
   final void Function(String productId, double scale) onPlacementScaled;
   final void Function(String overlayId, double x, double y) onOverlayMoved;
   final ValueChanged<bool> onDragActiveChanged;
+  final ValueNotifier<Offset> dragPixels;
+  final ValueNotifier<double> resizeFactor;
+  final ValueNotifier<String?> gestureLeader;
+  final double canvasZoom;
 
   List<_ZoneProduct> get _items {
     final items = <_ZoneProduct>[];
@@ -463,12 +483,17 @@ class _BrandZoneCanvas extends StatelessWidget {
     final cutout = zone.productMode == PromoZoneProductMode.cutout;
     final beside =
         cutout && item.placement.badgeSide != PromoFloatingBadgeSide.belowImage;
-    final width = beside ? base * 1.45 : base;
-    final height = cutout
+    final cardScale = (itemOverrides[item.product.id]?.cardScale ??
+            style.cardScale)
+        .clamp(0.65, 1.50);
+    final rawWidth = beside ? base * 1.45 : base;
+    final rawHeight = cutout
         ? (item.placement.badgeSide == PromoFloatingBadgeSide.belowImage
             ? base * 1.38
             : base * 1.08)
         : base * 1.5;
+    final width = rawWidth * cardScale;
+    final height = rawHeight * cardScale;
     final product = item.product;
     final placement = item.placement;
     final merged = mergedByPrimary[product.id] ?? const <Product>[];
@@ -478,16 +503,33 @@ class _BrandZoneCanvas extends StatelessWidget {
             merged.any((entry) =>
                 selectedIds.contains(entry.id) ||
                 entry.id == selectedProductId));
-    final child = zone.productMode == PromoZoneProductMode.boxedCard
+    final boxed = zone.productMode == PromoZoneProductMode.boxedCard;
+    final resizeHandle = interactive
+        ? _CardCornerResizeHandle(
+            productId: product.id,
+            resizeFactor: resizeFactor,
+            gestureLeader: gestureLeader,
+            canvasZoom: canvasZoom,
+            cardScale: cardScale,
+            baseWidth: width,
+            onDragActiveChanged: onDragActiveChanged,
+            onCommit: (factor) => onPlacementScaled(product.id, factor),
+          )
+        : null;
+    final child = boxed
         ? _FlyerProductCard(
             product: product,
             compact: zone.columns >= 3,
             imageScale: style.imageScale,
             nameFontSize: style.nameFontSize,
             priceBadgeScale: style.priceBadgeScale,
-            priceBadgeStyle: style.priceBadgeStyle,
-            priceBadgePosition: style.priceBadgePosition,
-            cardScale: style.cardScale,
+            priceBadgeStyle:
+                itemOverrides[product.id]?.priceBadgeStyle ??
+                    style.priceBadgeStyle,
+            priceBadgePosition:
+                itemOverrides[product.id]?.priceBadgePosition ??
+                    style.priceBadgePosition,
+            cardScale: 1,
             multiSelected: selectedIds.length > 1 && selected,
             selected: selected,
             swapMode: swapMode && selected,
@@ -496,7 +538,44 @@ class _BrandZoneCanvas extends StatelessWidget {
             itemOverride: itemOverrides[product.id],
             mergedProducts: merged,
             variantOverrides: itemOverrides,
-            onTap: null,
+            onTap: interactive ? () => onProductTap(product) : null,
+            onPanStart: interactive
+                ? (_) {
+                    gestureLeader.value = product.id;
+                    dragPixels.value = Offset.zero;
+                    resizeFactor.value = 1;
+                    onDragActiveChanged(true);
+                  }
+                : null,
+            onPanUpdate: interactive
+                ? (details) {
+                    final zoom = canvasZoom <= 0 ? 1.0 : canvasZoom;
+                    dragPixels.value += details.delta / zoom;
+                  }
+                : null,
+            onPanEnd: interactive
+                ? (_) {
+                    onDragActiveChanged(false);
+                    final delta = dragPixels.value;
+                    onPlacementMoved(
+                      product.id,
+                      delta.dx / zoneW,
+                      delta.dy / zoneH,
+                    );
+                  }
+                : null,
+            onPanCancel: interactive
+                ? () {
+                    onDragActiveChanged(false);
+                    final delta = dragPixels.value;
+                    onPlacementMoved(
+                      product.id,
+                      delta.dx / zoneW,
+                      delta.dy / zoneH,
+                    );
+                  }
+                : null,
+            resizeHandle: resizeHandle,
           )
         : _BrandCutoutBody(
             product: product,
@@ -517,17 +596,23 @@ class _BrandZoneCanvas extends StatelessWidget {
     }
     return _FreeDragPlacement(
       key: ValueKey('free-${zone.zoneId.name}-${product.id}'),
+      productId: product.id,
       zoneW: zoneW,
       zoneH: zoneH,
       width: width,
       height: height,
       x: placement.x,
       y: placement.y,
-      scale: placement.scale,
+      selectedIds: selectedIds,
+      dragPixels: dragPixels,
+      resizeFactor: resizeFactor,
+      gestureLeader: gestureLeader,
+      canvasZoom: canvasZoom,
+      scaleHandle: boxed ? null : resizeHandle,
+      passive: boxed,
       onTap: () => onProductTap(product),
       onDragActiveChanged: onDragActiveChanged,
-      onCommit: (nx, ny) => onPlacementMoved(product.id, nx, ny),
-      onScaleCommit: (s) => onPlacementScaled(product.id, s),
+      onCommit: (dx, dy) => onPlacementMoved(product.id, dx, dy),
       child: child,
     );
   }
@@ -554,9 +639,13 @@ class _BrandZoneCanvas extends StatelessWidget {
             imageScale: style.imageScale,
             nameFontSize: style.nameFontSize,
             priceBadgeScale: style.priceBadgeScale,
-            priceBadgeStyle: style.priceBadgeStyle,
-            priceBadgePosition: style.priceBadgePosition,
-            cardScale: style.cardScale,
+            priceBadgeStyle: itemOverrides[product.id]?.priceBadgeStyle ??
+                style.priceBadgeStyle,
+            priceBadgePosition:
+                itemOverrides[product.id]?.priceBadgePosition ??
+                    style.priceBadgePosition,
+            cardScale: (itemOverrides[product.id]?.cardScale ?? style.cardScale)
+                .clamp(0.65, 1.50),
             multiSelected: selectedIds.length > 1 && selected,
             selected: selected,
             swapMode: swapMode && selected,
@@ -609,35 +698,48 @@ class _BrandZoneCanvas extends StatelessWidget {
   }
 }
 
-/// Smooth free-drag product shell — commits coords only on pan end.
+/// Free-drag shell. Pointer frames only update shared notifiers; the model
+/// and undo stack are written once in [onCommit].
 class _FreeDragPlacement extends StatefulWidget {
   const _FreeDragPlacement({
     super.key,
+    required this.productId,
     required this.zoneW,
     required this.zoneH,
     required this.width,
     required this.height,
     required this.x,
     required this.y,
-    required this.scale,
+    required this.selectedIds,
+    required this.dragPixels,
+    required this.resizeFactor,
+    required this.gestureLeader,
+    required this.canvasZoom,
     required this.child,
     required this.onTap,
     required this.onCommit,
-    required this.onScaleCommit,
     required this.onDragActiveChanged,
+    this.scaleHandle,
+    this.passive = false,
   });
 
+  final String productId;
   final double zoneW;
   final double zoneH;
   final double width;
   final double height;
   final double x;
   final double y;
-  final double scale;
+  final Set<String> selectedIds;
+  final ValueNotifier<Offset> dragPixels;
+  final ValueNotifier<double> resizeFactor;
+  final ValueNotifier<String?> gestureLeader;
+  final double canvasZoom;
   final Widget child;
+  final Widget? scaleHandle;
+  final bool passive;
   final VoidCallback onTap;
-  final void Function(double x, double y) onCommit;
-  final ValueChanged<double> onScaleCommit;
+  final void Function(double dx, double dy) onCommit;
   final ValueChanged<bool> onDragActiveChanged;
 
   @override
@@ -646,27 +748,21 @@ class _FreeDragPlacement extends StatefulWidget {
 
 class _FreeDragPlacementState extends State<_FreeDragPlacement> {
   late final ValueNotifier<Offset> _pos;
-  late double _scale;
+  var _dragging = false;
 
   @override
   void initState() {
     super.initState();
     _pos = ValueNotifier(Offset(widget.x, widget.y));
-    _scale = widget.scale;
   }
 
   @override
   void didUpdateWidget(covariant _FreeDragPlacement oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_dragging) {
-      if (oldWidget.x != widget.x || oldWidget.y != widget.y) {
-        _pos.value = Offset(widget.x, widget.y);
-      }
-      _scale = widget.scale;
+    if (!_dragging && (oldWidget.x != widget.x || oldWidget.y != widget.y)) {
+      _pos.value = Offset(widget.x, widget.y);
     }
   }
-
-  var _dragging = false;
 
   @override
   void dispose() {
@@ -674,72 +770,127 @@ class _FreeDragPlacementState extends State<_FreeDragPlacement> {
     super.dispose();
   }
 
+  bool _follows(String? leader) {
+    if (leader == null) return false;
+    if (leader == widget.productId) return true;
+    return widget.selectedIds.contains(leader) &&
+        widget.selectedIds.contains(widget.productId);
+  }
+
+  void _endDrag() {
+    _dragging = false;
+    widget.onDragActiveChanged(false);
+    final delta = widget.dragPixels.value;
+    widget.onCommit(delta.dx / widget.zoneW, delta.dy / widget.zoneH);
+  }
+
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<Offset>(
-      valueListenable: _pos,
-      builder: (context, pos, _) {
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        _pos,
+        widget.dragPixels,
+        widget.resizeFactor,
+        widget.gestureLeader,
+      ]),
+      builder: (context, child) {
+        final follow = _follows(widget.gestureLeader.value);
+        final factor = follow ? widget.resizeFactor.value : 1.0;
+        final delta = follow ? widget.dragPixels.value : Offset.zero;
+        final pos = _pos.value;
+        final w = widget.width * factor;
+        final h = widget.height * factor;
         return Positioned(
-          left: pos.dx * widget.zoneW - widget.width / 2,
-          top: pos.dy * widget.zoneH - widget.height / 2,
-          width: widget.width,
-          height: widget.height,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: widget.onTap,
-            onPanStart: (_) {
-              _dragging = true;
-              widget.onDragActiveChanged(true);
-            },
-            onPanUpdate: (details) {
-              final nx =
-                  (pos.dx + details.delta.dx / widget.zoneW).clamp(0.0, 1.0);
-              final ny =
-                  (pos.dy + details.delta.dy / widget.zoneH).clamp(0.0, 1.0);
-              _pos.value = Offset(nx, ny);
-              widget.onCommit(nx, ny);
-            },
-            onPanEnd: (_) {
-              _dragging = false;
-              widget.onDragActiveChanged(false);
-              widget.onCommit(_pos.value.dx, _pos.value.dy);
-            },
-            onPanCancel: () {
-              _dragging = false;
-              widget.onDragActiveChanged(false);
-              widget.onCommit(_pos.value.dx, _pos.value.dy);
-            },
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                widget.child,
-                PositionedDirectional(
-                  end: 0,
-                  bottom: 0,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onPanStart: (_) => widget.onDragActiveChanged(true),
-                    onPanUpdate: (details) {
-                      _scale = (_scale +
-                              (details.delta.dx + details.delta.dy) / 160)
-                          .clamp(0.5, 1.8);
-                    },
-                    onPanEnd: (_) {
-                      widget.onDragActiveChanged(false);
-                      widget.onScaleCommit(_scale);
-                    },
-                    onPanCancel: () {
-                      widget.onDragActiveChanged(false);
-                      widget.onScaleCommit(_scale);
-                    },
-                    child: const _BrandScaleHandle(),
-                  ),
-                ),
-              ],
-            ),
-          ),
+          left: pos.dx * widget.zoneW - w / 2,
+          top: pos.dy * widget.zoneH - h / 2,
+          width: w,
+          height: h,
+          child: Transform.translate(offset: delta, child: child),
         );
       },
+      child: widget.passive
+          ? widget.child
+          : Stack(
+              fit: StackFit.expand,
+              clipBehavior: Clip.none,
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onTap,
+                  onPanStart: (_) {
+                    _dragging = true;
+                    widget.gestureLeader.value = widget.productId;
+                    widget.dragPixels.value = Offset.zero;
+                    widget.resizeFactor.value = 1;
+                    widget.onDragActiveChanged(true);
+                  },
+                  onPanUpdate: (details) {
+                    final zoom =
+                        widget.canvasZoom <= 0 ? 1.0 : widget.canvasZoom;
+                    widget.dragPixels.value += details.delta / zoom;
+                  },
+                  onPanEnd: (_) => _endDrag(),
+                  onPanCancel: _endDrag,
+                  child: widget.child,
+                ),
+                if (widget.scaleHandle != null)
+                  Positioned(left: 2, bottom: 2, child: widget.scaleHandle!),
+              ],
+            ),
+    );
+  }
+}
+
+class _CardCornerResizeHandle extends StatelessWidget {
+  const _CardCornerResizeHandle({
+    required this.productId,
+    required this.resizeFactor,
+    required this.gestureLeader,
+    required this.canvasZoom,
+    required this.cardScale,
+    required this.baseWidth,
+    required this.onDragActiveChanged,
+    required this.onCommit,
+  });
+
+  final String productId;
+  final ValueNotifier<double> resizeFactor;
+  final ValueNotifier<String?> gestureLeader;
+  final double canvasZoom;
+  final double cardScale;
+  final double baseWidth;
+  final ValueChanged<bool> onDragActiveChanged;
+  final ValueChanged<double> onCommit;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanStart: (_) {
+        gestureLeader.value = productId;
+        resizeFactor.value = 1;
+        onDragActiveChanged(true);
+      },
+      onPanUpdate: (details) {
+        final zoom = canvasZoom <= 0 ? 1.0 : canvasZoom;
+        final outward = (-details.delta.dx + details.delta.dy) / zoom;
+        final base = baseWidth < 48 ? 48.0 : baseWidth;
+        final current = cardScale.clamp(0.65, 1.50);
+        final minFactor = 0.65 / current;
+        final maxFactor = 1.50 / current;
+        final next =
+            (resizeFactor.value + outward / base).clamp(minFactor, maxFactor);
+        if (next != resizeFactor.value) resizeFactor.value = next;
+      },
+      onPanEnd: (_) {
+        onDragActiveChanged(false);
+        onCommit(resizeFactor.value);
+      },
+      onPanCancel: () {
+        onDragActiveChanged(false);
+        onCommit(resizeFactor.value);
+      },
+      child: const _BrandScaleHandle(),
     );
   }
 }
