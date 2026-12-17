@@ -27,6 +27,8 @@ class _MagazineHistorySnapshot {
     required this.showDatesOnCover,
     required this.separateCategoriesByPage,
     required this.swapMode,
+    required this.savedPageKeys,
+    required this.branding,
   });
 
   final List<String> orderedProductIds;
@@ -53,4 +55,6 @@ class _MagazineHistorySnapshot {
   final bool showDatesOnCover;
   final bool separateCategoriesByPage;
   final bool swapMode;
+  final Set<String> savedPageKeys;
+  final PromoMagazineBranding branding;
 }

@@ -311,14 +311,16 @@ class _FlyerProductCard extends StatelessWidget {
               products: variants,
               overrides: variantOverrides,
             )
-          : itemOverride?.cutoutBytes != null
+          : (itemOverride?.cutoutBytes != null &&
+                  itemOverride!.cutoutBytes!.isNotEmpty)
               ? Image.memory(
                   itemOverride!.cutoutBytes!,
                   fit: BoxFit.contain,
                   alignment: Alignment.bottomCenter,
                   gaplessPlayback: true,
                 )
-              : itemOverride?.customImageBytes != null
+              : (itemOverride?.customImageBytes != null &&
+                      itemOverride!.customImageBytes!.isNotEmpty)
                   ? Image.memory(
                       itemOverride!.customImageBytes!,
                       fit: BoxFit.contain,
@@ -341,13 +343,24 @@ class _FlyerProductCard extends StatelessWidget {
         if (!maxW.isFinite || !maxH.isFinite || maxW <= 0 || maxH <= 0) {
           return const SizedBox.shrink();
         }
-        final scale = (cardScale * _resizeFactor()).clamp(0.65, 1.50);
+        final rawScale = cardScale * _resizeFactor();
+        final scale = rawScale.isFinite ? rawScale.clamp(0.65, 1.50) : 1.0;
         // The parent slot is the base cell, unless free-drag already sized it
         // to the frame. Either way the photo, title, and badge use `content`.
         final frameW = slotIsFrame ? maxW : maxW * scale;
         final frameH = slotIsFrame ? maxH : maxH * scale;
         final contentW = slotIsFrame ? maxW / scale : maxW;
         final contentH = slotIsFrame ? maxH / scale : maxH;
+        if (!frameW.isFinite ||
+            !frameH.isFinite ||
+            !contentW.isFinite ||
+            !contentH.isFinite ||
+            frameW <= 0 ||
+            frameH <= 0 ||
+            contentW <= 0 ||
+            contentH <= 0) {
+          return const SizedBox.shrink();
+        }
         final frameLeft = (maxW - frameW) / 2;
         final frameTop = (maxH - frameH) / 2;
         final priceTag = _OfferPriceBadge(
@@ -522,25 +535,21 @@ class _FlyerProductCard extends StatelessWidget {
                 top: frameTop - 2,
                 child: IgnorePointer(child: weightRibbon),
               ),
-            IgnorePointer(
-              child: _positionedPriceBadge(
-                priceTag,
+            _positionedPriceBadge(
+              IgnorePointer(child: priceTag),
+              badgePosition,
+              maxW: maxW,
+              maxH: maxH,
+              frameW: frameW,
+              frameH: frameH,
+            ),
+            if (showHotPrice)
+              _positionedHotPrice(
                 badgePosition,
                 maxW: maxW,
                 maxH: maxH,
                 frameW: frameW,
                 frameH: frameH,
-              ),
-            ),
-            if (showHotPrice)
-              IgnorePointer(
-                child: _positionedHotPrice(
-                  badgePosition,
-                  maxW: maxW,
-                  maxH: maxH,
-                  frameW: frameW,
-                  frameH: frameH,
-                ),
               ),
             if (selected)
               Positioned(
@@ -1109,4 +1118,33 @@ class _RamadanLanternPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+@visibleForTesting
+Widget debugFlyerProductCard({
+  required Product product,
+  PromoPriceBadgeStyle style = PromoPriceBadgeStyle.yellowBlueSplit,
+  PromoSeasonalBadgeDecor decor = PromoSeasonalBadgeDecor.none,
+  PromoPriceBadgePosition position = PromoPriceBadgePosition.topLeft,
+  double cardScale = 1,
+  bool slotIsFrame = false,
+  PromoItemOverride? itemOverride,
+}) {
+  return _FlyerProductCard(
+    product: product,
+    compact: false,
+    imageScale: 1,
+    nameFontSize: 14,
+    priceBadgeScale: 1,
+    priceBadgeStyle: style,
+    priceBadgePosition: position,
+    cardScale: cardScale,
+    slotIsFrame: slotIsFrame,
+    seasonalDecor: decor,
+    selected: false,
+    swapMode: false,
+    pillColor: const Color(0xFFE31E24),
+    ribbonColor: const Color(0xFF2962A8),
+    itemOverride: itemOverride,
+  );
 }

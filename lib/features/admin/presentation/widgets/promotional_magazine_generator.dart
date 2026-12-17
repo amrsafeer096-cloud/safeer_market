@@ -723,6 +723,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       showDatesOnCover: _showDatesOnCover,
       separateCategoriesByPage: _separateCategoriesByPage,
       swapMode: _swapMode,
+      savedPageKeys: Set<String>.from(_savedPageKeys),
+      branding: _branding,
     );
   }
 
@@ -780,6 +782,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _showDatesOnCover = snap.showDatesOnCover;
     _separateCategoriesByPage = snap.separateCategoriesByPage;
     _swapMode = snap.swapMode;
+    _savedPageKeys = Set<String>.from(snap.savedPageKeys);
+    _branding = snap.branding;
     _ensureKeys();
     _clampPageIndex();
   }
@@ -825,7 +829,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _applyHistory(_history[_historyIndex]);
       _historyLocked = false;
     });
-    _scheduleBrandSave();
+    _persistMagazineDraft();
   }
 
   void _redo() {
@@ -837,7 +841,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _applyHistory(_history[_historyIndex]);
       _historyLocked = false;
     });
-    _scheduleBrandSave();
+    _persistMagazineDraft();
   }
 
   Future<void> _loadBranding() async {
@@ -1210,6 +1214,193 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _overrideSaveTimer = Timer(const Duration(milliseconds: 350), () {
       unawaited(PromoMagazineStudioStore.saveOverrides(_itemOverrides));
     });
+  }
+
+  void _persistMagazineDraft() {
+    _rememberOverrides();
+    _persistSavedPages();
+    _scheduleBrandSave();
+    _styleSaveTimer?.cancel();
+    unawaited(PromoMagazineStudioStore.saveStyle(_style));
+    unawaited(PromoMagazineStudioStore.saveTheme(_theme.name, _themeCustom));
+    unawaited(_persistBranding());
+  }
+
+  Future<void> _persistBranding() async {
+    Future<void> write(String key, Uint8List? bytes) {
+      if (bytes == null || bytes.isEmpty) {
+        return PromoMagazineBrandingStore.clear(key);
+      }
+      return PromoMagazineBrandingStore.saveBytes(key, bytes);
+    }
+
+    await write(PromoMagazineBrandingStore.headerKey, _branding.headerBytes);
+    await write(PromoMagazineBrandingStore.footerKey, _branding.footerBytes);
+    await write(PromoMagazineBrandingStore.coverKey, _branding.coverBytes);
+  }
+
+  void _showStudioMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), duration: const Duration(seconds: 3)),
+    );
+  }
+
+  Future<bool> _confirmDestructive({
+    required String title,
+    required String message,
+  }) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('موافق'),
+          ),
+        ],
+      ),
+    );
+    return result == true;
+  }
+
+  void _reindexPageOverridesAfterRemove(int removed) {
+    final next = <int, PageCustomOverride>{};
+    for (final entry in _pageOverrides.entries) {
+      if (entry.key == removed) continue;
+      next[entry.key > removed ? entry.key - 1 : entry.key] = entry.value;
+    }
+    _pageOverrides
+      ..clear()
+      ..addAll(next);
+  }
+
+  void _stripProductsFromBrandZones(Set<String> ids) {
+    if (ids.isEmpty || _brandPages.isEmpty) return;
+    final pages = Map<int, PromoBrandPageConfig>.from(_brandPages);
+    pages.updateAll((_, config) {
+      final zones = <PromoBrandZoneId, PromoBrandZoneConfig>{};
+      for (final entry in config.zones.entries) {
+        final zone = entry.value;
+        zones[entry.key] = zone.copyWith(
+          productIds: [
+            for (final id in zone.productIds)
+              if (!ids.contains(id)) id,
+          ],
+          placements: [
+            for (final placement in zone.placements)
+              if (!ids.contains(placement.productId)) placement,
+          ],
+        );
+      }
+      return config.copyWith(zones: zones);
+    });
+    _brandPages
+      ..clear()
+      ..addAll(pages);
+  }
+
+  Future<void> _confirmDeleteCurrentPage() async {
+    if (_pages.isEmpty) return;
+    final confirmed = await _confirmDestructive(
+      title: 'حذف الصفحة',
+      message: 'هل أنت متأكد من حذف الصفحة الحالية بمنتجاتها؟',
+    );
+    if (!confirmed || !mounted) return;
+    final latest = _pages;
+    if (latest.isEmpty) return;
+    final index = _pageIndex.clamp(0, latest.length - 1);
+    final page = latest[index];
+    final beforeCount = latest.length;
+    final autoCount = beforeCount - _extraPages.length;
+    final signature = _pageSignature(index);
+    final productIds = <String>{for (final product in page.products) product.id};
+    for (final id in productIds.toList()) {
+      final group = _mergeGroupFor(id);
+      if (group != null) productIds.addAll(group);
+    }
+    _historyDebounce?.cancel();
+    _pushHistory();
+    setState(() {
+      if (index >= autoCount) {
+        final extraIndex = index - autoCount;
+        if (extraIndex >= 0 && extraIndex < _extraPages.length) {
+          _extraPages.removeAt(extraIndex);
+        }
+      } else if (page.isCover) {
+        _page1Layout = PromoMagazinePage1Layout.standard;
+      } else {
+        _excludedIds.addAll(productIds);
+        _stripProductsFromBrandZones(productIds);
+      }
+      final removedSlots = (beforeCount - _pages.length).clamp(0, beforeCount);
+      for (var slot = 0; slot < removedSlots; slot++) {
+        _reindexBrandAfterRemove(index);
+        _reindexPageOverridesAfterRemove(index);
+      }
+      _savedPageKeys.remove(signature);
+      _selectedIds.removeWhere((id) => productIds.contains(id));
+      if (_selectedProductId != null &&
+          productIds.contains(_selectedProductId)) {
+        _selectedProductId = null;
+      }
+      _swapMode = false;
+      _clampPageIndex();
+    });
+    _pushHistory();
+    _ensureKeys();
+    _persistMagazineDraft();
+    _showStudioMessage('تم حذف الصفحة — يمكنك التراجع عبر زر تراجع');
+  }
+
+  Future<void> _confirmDeleteMagazine() async {
+    final confirmed = await _confirmDestructive(
+      title: 'حذف المجلة',
+      message: 'هل أنت متأكد من حذف المجلة بالكامل بجميع صفحاتها ومنتجاتها؟',
+    );
+    if (!confirmed || !mounted) return;
+    _historyDebounce?.cancel();
+    _pushHistory();
+    setState(() {
+      _excludedIds
+        ..clear()
+        ..addAll([for (final product in _orderedProducts) product.id]);
+      _extraPages.clear();
+      _pageOverrides.clear();
+      _brandPages.clear();
+      _savedPageKeys.clear();
+      _mergeGroups.clear();
+      _selectedIds.clear();
+      _selectedProductId = null;
+      _selectedZoneId = null;
+      _itemOverrides.clear();
+      _pageIndex = 0;
+      _viewerOpen = false;
+      _viewerCursor = 0;
+      _swapMode = false;
+      _page1Layout = PromoMagazinePage1Layout.standard;
+      _style = const PromoStudioStyleSettings();
+      _itemsPerPage = _style.layout.capacity;
+      _themeCustom = const PromoThemeCustomization();
+      _branding = const PromoMagazineBranding();
+      _globalHeaderAspect = null;
+      _globalFooterAspect = null;
+      _clampPageIndex();
+    });
+    _pushHistory();
+    _ensureKeys();
+    _persistMagazineDraft();
+    _showStudioMessage('تم حذف المجلة بالكامل');
   }
 
   String _pageSignature(int index) {
@@ -5217,13 +5408,35 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                   setState(() => _viewerOpen = false),
                               icon: const Icon(Icons.close_fullscreen_rounded),
                             ),
-                          ] else
-                            Text(
-                              '${_visibleProducts.length} صنف · قيد التعديل: ${editingIndices.length} صفحة • محفوظ: ${savedIndices.length} صفحة',
-                              style: TextStyle(
-                                  color: palette.muted,
-                                  fontWeight: FontWeight.w700),
+                          ] else ...[
+                            Flexible(
+                              child: Text(
+                                '${_visibleProducts.length} صنف · قيد التعديل: ${editingIndices.length} صفحة • محفوظ: ${savedIndices.length} صفحة',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    color: palette.muted,
+                                    fontWeight: FontWeight.w700),
+                              ),
                             ),
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              onPressed: _busy || pageCount == 0
+                                  ? null
+                                  : () => unawaited(_confirmDeleteCurrentPage()),
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 18,
+                              ),
+                              label: const Text('حذف الصفحة'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFFDC2626),
+                                side: const BorderSide(
+                                  color: Color(0xFFDC2626),
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ),
+                          ],
                           IconButton(
                             onPressed: _busy
                                 ? null
@@ -5618,6 +5831,20 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                 icon: const Icon(Icons.print_rounded),
                                 label: const Text('طباعة المجلة'),
                               ),
+                              const SizedBox(height: 8),
+                              OutlinedButton.icon(
+                                onPressed: _busy
+                                    ? null
+                                    : () => unawaited(_confirmDeleteMagazine()),
+                                icon: const Icon(Icons.delete_forever_rounded),
+                                label: const Text('حذف المجلة'),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFFDC2626),
+                                  side: const BorderSide(
+                                    color: Color(0xFFDC2626),
+                                  ),
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -5626,9 +5853,32 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                         Expanded(
                           child: pageCount == 0
                               ? Center(
-                                  child: Text(
-                                    'لا توجد أصناف لإنشاء المجلة',
-                                    style: TextStyle(color: palette.muted),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(24),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          'لا توجد صفحات في المجلة',
+                                          style: TextStyle(
+                                            color: palette.muted,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 12),
+                                        FilledButton.icon(
+                                          onPressed: _busy
+                                              ? null
+                                              : _insertBlankPromoPage,
+                                          icon: const Icon(
+                                            Icons.note_add_outlined,
+                                          ),
+                                          label: const Text(
+                                            'إضافة صفحة فارغة',
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 )
                               : (deckEmpty && !_busy)
@@ -7020,9 +7270,10 @@ Widget _positionedPriceBadge(
         child: badge,
       );
     case PromoPriceBadgePosition.bottomBar:
+      final inset = frameW < 16 ? 0.0 : 4.0;
       return Positioned(
-        left: left + 4,
-        right: left + 4,
+        left: left + inset,
+        width: frameW - inset * 2,
         bottom: top + 4,
         child: Align(alignment: Alignment.bottomCenter, child: badge),
       );
@@ -7036,7 +7287,7 @@ Widget _positionedHotPrice(
   required double? frameW,
   required double? frameH,
 }) {
-  final badge = const _HotPriceBadge();
+  final badge = const IgnorePointer(child: _HotPriceBadge());
   if (!maxW.isFinite || !maxH.isFinite || frameW == null || frameH == null) {
     return Positioned(right: 8, top: 8, child: badge);
   }

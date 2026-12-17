@@ -4,6 +4,18 @@ import 'dart:ui' show Color;
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+double _finiteRange(Object? raw, double fallback, double min, double max) {
+  final value = raw is num ? raw.toDouble() : null;
+  if (value == null || !value.isFinite) return fallback;
+  return value.clamp(min, max);
+}
+
+double? _finiteCardScale(Object? raw) {
+  final value = raw is num ? raw.toDouble() : null;
+  if (value == null || !value.isFinite) return null;
+  return value.clamp(0.65, 1.50);
+}
+
 /// Flyer grid / density presets (global or per-page).
 enum PromoFlyerLayout {
   large6('6 أصناف كبيرة (2×3)', 6, 3, 2),
@@ -314,7 +326,7 @@ class PromoItemOverride {
       hero: json['hero'] == true,
       cardBgColor: cardBg,
       isPoppedOut: popOut,
-      cardScale: (json['cardScale'] as num?)?.toDouble(),
+      cardScale: _finiteCardScale(json['cardScale']),
       priceBadgeStyle: json['priceBadgeStyle'] == null
           ? null
           : PromoPriceBadgeStyle.parse(json['priceBadgeStyle']?.toString()),
@@ -511,14 +523,10 @@ class PromoStudioStyleSettings {
       if (f.name == json['bleedFit']) bleed = f;
     }
     return PromoStudioStyleSettings(
-      imageScale: ((json['imageScale'] as num?)?.toDouble() ?? 1.0)
-          .clamp(0.75, 1.30),
-      nameFontSize: ((json['nameFontSize'] as num?)?.toDouble() ?? 15.0)
-          .clamp(11.0, 20.0),
-      priceBadgeScale: ((json['priceBadgeScale'] as num?)?.toDouble() ?? 1.0)
-          .clamp(0.80, 1.30),
-      cardScale:
-          ((json['cardScale'] as num?)?.toDouble() ?? 1.0).clamp(0.65, 1.50),
+      imageScale: _finiteRange(json['imageScale'], 1.0, 0.75, 1.30),
+      nameFontSize: _finiteRange(json['nameFontSize'], 15.0, 11.0, 20.0),
+      priceBadgeScale: _finiteRange(json['priceBadgeScale'], 1.0, 0.80, 1.30),
+      cardScale: _finiteRange(json['cardScale'], 1.0, 0.65, 1.50),
       gridGap: gap,
       priceBadgeStyle: badge,
       priceBadgePosition: badgePosition,
