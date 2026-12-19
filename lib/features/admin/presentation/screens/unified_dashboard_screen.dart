@@ -2199,10 +2199,32 @@ class _OrderCard extends ConsumerWidget {
     final preparerName = order['preparer_name']?.toString().trim();
     final driverName = order['driver_name']?.toString().trim();
 
-    final total = Text(
-      AppCurrency.of(double.tryParse(order['total_amount'].toString()) ?? 0),
-      style: TextStyle(color: palette.accent, fontWeight: FontWeight.bold),
-    );
+    final Widget total = itemsLocked
+        ? Row(
+            key: const Key('card-total-hidden'),
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.lock_outline_rounded, size: 14, color: palette.muted),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  'الإجمالي مخفي',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: palette.muted,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ),
+            ],
+          )
+        : Text(
+            AppCurrency.of(
+                double.tryParse(order['total_amount'].toString()) ?? 0),
+            style:
+                TextStyle(color: palette.accent, fontWeight: FontWeight.bold),
+          );
     final paymentBadge = order['payment_method'] != null &&
             '${order['payment_method']}'.isNotEmpty
         ? PaymentMethodBadge(method: '${order['payment_method']}')
@@ -2678,6 +2700,7 @@ class _OrderDetailsView extends ConsumerWidget {
           customerPhone: customer.phone,
           // Dense card lives only in the middle column on desktop.
           compact: sideBySide,
+          hideTotal: itemsLocked,
         );
         final middleColumn = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

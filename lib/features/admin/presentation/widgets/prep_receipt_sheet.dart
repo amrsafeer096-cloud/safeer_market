@@ -41,6 +41,7 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
   var _loading = true;
   var _busy = false;
   var _pollingFujitsu = false;
+  var _posItemsPending = false;
   Timer? _pollTimer;
   var _pollAttempts = 0;
 
@@ -59,6 +60,51 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
     super.dispose();
   }
 
+  /// Live receipt straight from `order_items` (never the cached copy).
+  Future<PrepReceipt> _fetchReceipt() async {
+    final client = Supabase.instance.client;
+    final raw = await client.rpc(
+      'get_order_prep_receipt',
+      params: {'p_order_id': widget.orderId},
+    );
+    if (raw is! Map) {
+      throw Exception('استجابة غير متوقعة من السيرفر');
+    }
+    final receipt = PrepReceipt.fromJson(Map<String, dynamic>.from(raw));
+    return enrichPrepReceiptProductMeta(client, receipt);
+  }
+
+  /// True while an edit is open or the bridge has not yet rebuilt the POS
+  /// order lines after the last edit — a QR scanned now would load stale items.
+  Future<bool> _fetchPosItemsPending() async {
+    final Map<String, dynamic>? row;
+    try {
+      row = await Supabase.instance.client
+          .from('orders')
+          .select(
+            'fujitsu_order_id, items_updated_at, fujitsu_items_synced_at, '
+            'is_being_edited',
+          )
+          .eq('id', widget.orderId)
+          .maybeSingle();
+    } catch (_) {
+      return false;
+    }
+    if (row == null) return false;
+    if (row['is_being_edited'] == true) return true;
+    final fujitsuId = row['fujitsu_order_id']?.toString().trim() ?? '';
+    if (fujitsuId.isEmpty) return false;
+    final updated =
+        DateTime.tryParse(row['items_updated_at']?.toString() ?? '');
+    if (updated == null) return false;
+    final synced =
+        DateTime.tryParse(row['fujitsu_items_synced_at']?.toString() ?? '');
+    return synced == null || synced.isBefore(updated);
+  }
+
+  bool _needsWait(PrepReceipt receipt) =>
+      (receipt.waitingFujitsu && !receipt.hasFujitsuIds) || _posItemsPending;
+
   Future<void> _load({bool fromPoll = false}) async {
     if (!fromPoll) {
       setState(() {
@@ -67,23 +113,15 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
       });
     }
     try {
-      final raw = await Supabase.instance.client.rpc(
-        'get_order_prep_receipt',
-        params: {'p_order_id': widget.orderId},
-      );
+      final results = await Future.wait<Object>([
+        _fetchReceipt(),
+        _fetchPosItemsPending(),
+      ]);
       if (!mounted) return;
-      if (raw is! Map) {
-        throw Exception('استجابة غير متوقعة من السيرفر');
-      }
-      var receipt =
-          PrepReceipt.fromJson(Map<String, dynamic>.from(raw));
-      receipt = await enrichPrepReceiptProductMeta(
-        Supabase.instance.client,
-        receipt,
-      );
-      if (!mounted) return;
+      final receipt = results[0] as PrepReceipt;
       setState(() {
         _receipt = receipt;
+        _posItemsPending = results[1] as bool;
         _loading = false;
         _error = null;
       });
@@ -98,8 +136,9 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
   }
 
   void _maybeStartFujitsuPoll(PrepReceipt receipt) {
-    if (!receipt.waitingFujitsu || receipt.hasFujitsuIds) {
+    if (!_needsWait(receipt)) {
       _pollTimer?.cancel();
+      _pollTimer = null;
       _pollingFujitsu = false;
       return;
     }
@@ -120,8 +159,7 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
       }
       await _load(fromPoll: true);
       final current = _receipt;
-      if (current != null &&
-          (!current.waitingFujitsu || current.hasFujitsuIds)) {
+      if (current != null && !_needsWait(current)) {
         _pollTimer?.cancel();
         _pollTimer = null;
         if (mounted) setState(() => _pollingFujitsu = false);
@@ -129,11 +167,32 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
     });
   }
 
+  /// Re-fetches the receipt right before acting so edits made after the sheet
+  /// opened are always printed / encoded in the QR.
   Future<void> _run(Future<void> Function(PrepReceipt) action) async {
-    final receipt = _receipt;
-    if (receipt == null || receipt.waitingFujitsu) return;
+    if (_receipt == null) return;
     setState(() => _busy = true);
     try {
+      final results = await Future.wait<Object>([
+        _fetchReceipt(),
+        _fetchPosItemsPending(),
+      ]);
+      if (!mounted) return;
+      final receipt = results[0] as PrepReceipt;
+      setState(() {
+        _receipt = receipt;
+        _posItemsPending = results[1] as bool;
+      });
+      if (_needsWait(receipt)) {
+        _pollAttempts = 0;
+        _maybeStartFujitsuPoll(receipt);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('جاري تحديث الأصناف على الكاشير... انتظر لحظات'),
+          ),
+        );
+        return;
+      }
       await action(receipt);
     } catch (error) {
       if (!mounted) return;
@@ -154,6 +213,7 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
     final height = MediaQuery.sizeOf(context).height * 0.92;
     final canPrint = _receipt != null &&
         !_receipt!.waitingFujitsu &&
+        !_posItemsPending &&
         _receipt!.qrPayload.isNotEmpty;
 
     return SizedBox(
@@ -222,16 +282,16 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
                         key: const Key('prep-receipt-copy-qr'),
                         onPressed: (_busy || !canPrint)
                             ? null
-                            : () async {
-                                final qr = _receipt!.cashierQrPayload;
-                                await Clipboard.setData(
-                                    ClipboardData(text: qr));
-                                if (!context.mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                      content: Text('تم نسخ بيانات الـ QR')),
-                                );
-                              },
+                            : () => _run((receipt) async {
+                                  await Clipboard.setData(ClipboardData(
+                                      text: receipt.cashierQrPayload));
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                        content:
+                                            Text('تم نسخ بيانات الـ QR')),
+                                  );
+                                }),
                         icon: const Icon(Icons.qr_code_2_rounded),
                         label: const Text('نسخ QR'),
                       ),
@@ -276,7 +336,8 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
       );
     }
     final r = _receipt!;
-    if (r.waitingFujitsu) {
+    final itemsSyncing = !r.waitingFujitsu && _posItemsPending;
+    if (r.waitingFujitsu || itemsSyncing) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(28),
@@ -289,16 +350,21 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
                 child: CircularProgressIndicator(strokeWidth: 3),
               ),
               const SizedBox(height: 20),
-              const Text(
-                'جاري تسجيل الطلب على الكاشير...',
+              Text(
+                itemsSyncing
+                    ? 'جاري تحديث الأصناف على الكاشير...'
+                    : 'جاري تسجيل الطلب على الكاشير...',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 8),
               Text(
-                _pollingFujitsu
-                    ? 'انتظار رقم الطلب من فوجيتسو'
-                    : 'أعد المحاولة بعد تشغيل جسر المزامنة',
+                !_pollingFujitsu
+                    ? 'أعد المحاولة بعد تشغيل جسر المزامنة'
+                    : itemsSyncing
+                        ? 'تم تعديل الطلب — الطباعة متاحة بعد مزامنة الأصناف'
+                        : 'انتظار رقم الطلب من فوجيتسو',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: palette.muted),
               ),

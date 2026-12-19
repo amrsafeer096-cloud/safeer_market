@@ -3946,7 +3946,17 @@ _FUJITSU_INVOICE_ITEMS_DISABLED = False
 def _fetch_sal_invoice_items(
     cursor, inv: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """Exact line items from retail.dbo.sal_invoices_items (+ Arabic name)."""
+    """Finalized line items from retail.dbo.sal_invoices_items (+ Arabic name).
+
+    Voided / re-scanned lines stay in sal_invoices_items but the POS leaves
+    `is_gift` and `discount_no` NULL on them; finalized lines always carry
+    both (verified read-only: header totalvalue == SUM(finalized lines) on
+    98.7% of delivery invoices vs 81.7% when summing every line). Invoices
+    where no line carries the flags (old / offline receipts) keep all lines.
+
+    `unit_price` is the NET charged unit price (totalvalue / qty, after any
+    POS promotion); `base_unit_price` is the pre-discount shelf price.
+    """
     branch = int(inv.get("branch") or 0)
     pos_id = int(inv.get("pos_id") or 0)
     invoiceno = int(inv.get("invoiceno") or 0)
@@ -3965,7 +3975,10 @@ def _fetch_sal_invoice_items(
             i.totalvalue,
             ISNULL(i.itemtype, 0) AS itemtype,
             LTRIM(RTRIM(ISNULL(v.AName, N''))) AS a_name,
-            LTRIM(RTRIM(ISNULL(u.a_name, N''))) AS unit_name
+            LTRIM(RTRIM(ISNULL(u.a_name, N''))) AS unit_name,
+            CASE WHEN i.is_gift IS NOT NULL OR i.discount_no IS NOT NULL
+                 THEN 1 ELSE 0 END AS finalized,
+            ISNULL(i.discountvalue, 0) AS discountvalue
         FROM sal_invoices_items i WITH (NOLOCK)
         LEFT JOIN v_hd_items v WITH (NOLOCK)
           ON LTRIM(RTRIM(CAST(v.Barcode AS NVARCHAR(50))))
@@ -3980,8 +3993,12 @@ def _fetch_sal_invoice_items(
         """,
         (branch, pos_id, invoiceno, idate),
     )
+    rows = cursor.fetchall() or []
+    any_finalized = any(int(r[10] or 0) == 1 for r in rows)
     out: list[dict[str, Any]] = []
-    for row in cursor.fetchall() or []:
+    for row in rows:
+        if any_finalized and int(row[10] or 0) != 1:
+            continue  # voided / cancelled on the register before payment
         barcode = str(row[0] or "").strip()
         itemean = str(row[1] or "").strip()
         unit_code = int(row[2] or 0)
@@ -4006,6 +4023,17 @@ def _fetch_sal_invoice_items(
         itemtype = int(row[7] or 0)
         name = str(row[8] or "").strip() or f"صنف {barcode or itemean}"
         unit_name = str(row[9] or "").strip()
+        try:
+            line_discount = float(row[11] or 0)
+        except (TypeError, ValueError):
+            line_discount = 0.0
+        base_unit_price = unit_price
+        net_unit_price = (
+            line_total / qty if abs(qty) > 1e-9 else unit_price
+        )
+        is_promo = line_discount > 0.005 or (
+            abs(qty) > 1e-9 and base_unit_price * qty - line_total > 0.05
+        )
         unit_l = unit_name.lower()
         is_weight = (
             unit_code in _WEIGHT_UNIT_CODES
@@ -4030,7 +4058,10 @@ def _fetch_sal_invoice_items(
                 "unit": unit_name or ("وزن" if is_weight else "قطعة"),
                 "pieces": pieces,
                 "is_weight": bool(is_weight),
-                "unit_price": round(unit_price, 4),
+                "unit_price": round(net_unit_price, 4),
+                "base_unit_price": round(base_unit_price, 4),
+                "line_discount": round(line_discount, 4),
+                "is_promo": bool(is_promo),
                 "line_total": round(line_total, 4),
                 "is_service": bool(is_service),
             }
@@ -4207,8 +4238,29 @@ def _aggregate_compare_lines(
         bucket = buckets[key]
         bucket["qty"] = round(_as_float(bucket.get("qty")), 4)
         bucket["line_total"] = round(_as_float(bucket.get("line_total")), 4)
+        # A cancellation stored as a negative reversal line nets its item
+        # out; nothing left means it was never sold.
+        if bucket["qty"] <= 1e-6:
+            continue
         out.append(bucket)
     return out
+
+
+def _net_unit_price(line: dict[str, Any]) -> float:
+    """Charged price per piece / per kg after promotions (line_total / qty)."""
+    qty = _as_float(line.get("qty"))
+    if abs(qty) <= 1e-9:
+        return _as_float(line.get("unit_price"))
+    return _as_float(line.get("line_total")) / qty
+
+
+def _price_matches(ordered: dict[str, Any], billed: dict[str, Any]) -> bool:
+    """Net-to-net: app sold (offer) price vs POS net charged price."""
+    o = _net_unit_price(ordered)
+    b = _net_unit_price(billed)
+    weight = ordered.get("is_weight") is True or billed.get("is_weight") is True
+    tolerance = max(0.05, abs(b) * 0.005) if weight else 0.05
+    return abs(o - b) <= tolerance
 
 
 def _qty_matches(ordered: dict[str, Any], billed: dict[str, Any]) -> bool:
@@ -4268,7 +4320,9 @@ def _compare_order_to_invoice(
             mismatches += 1
             continue
         used_invoice.add(idx)
-        if not _qty_matches(ol, billable[idx]):
+        if not _qty_matches(ol, billable[idx]) or not _price_matches(
+            ol, billable[idx]
+        ):
             mismatches += 1
 
     for i, _il in enumerate(billable):
@@ -4299,6 +4353,9 @@ def _invoice_compare_patch(
             "pieces": ln.get("pieces"),
             "is_weight": ln.get("is_weight"),
             "unit_price": ln.get("unit_price"),
+            "base_unit_price": ln.get("base_unit_price"),
+            "line_discount": ln.get("line_discount"),
+            "is_promo": ln.get("is_promo"),
             "line_total": ln.get("line_total"),
         }
         for ln in items
@@ -4344,21 +4401,34 @@ def backfill_fujitsu_invoice_snapshots(
     cursor,
     *,
     limit: int = 40,
+    refresh_days: Optional[int] = None,
 ) -> int:
-    """Fill fujitsu_invoice_items for orders that already have an invoice code."""
+    """Fill fujitsu_invoice_items for orders that already have an invoice code.
+
+    With [refresh_days], recompute existing snapshots for orders created in
+    the last N days too (e.g. after the voided-line / net-price fix).
+    """
     global _FUJITSU_INVOICE_ITEMS_DISABLED
     if _FUJITSU_INVOICE_ITEMS_DISABLED:
         return 0
     try:
-        res = (
+        query = (
             supabase.table("orders")
             .select(
                 "id, fujitsu_invoice_code, total_amount, "
                 "fujitsu_invoice_items, invoice_has_mismatch"
             )
             .not_.is_("fujitsu_invoice_code", "null")
-            .is_("fujitsu_invoice_items", "null")
-            .order("prep_completed_at", desc=True)
+        )
+        if refresh_days is not None:
+            cutoff = datetime.now(timezone.utc) - timedelta(
+                days=max(1, refresh_days)
+            )
+            query = query.gte("created_at", cutoff.isoformat())
+        else:
+            query = query.is_("fujitsu_invoice_items", "null")
+        res = (
+            query.order("prep_completed_at", desc=True)
             .limit(limit)
             .execute()
         )
@@ -6590,6 +6660,14 @@ def main(argv: Optional[list[str]] = None) -> None:
         ),
     )
     parser.add_argument(
+        "--refresh-invoice-snapshots",
+        action="store_true",
+        help=(
+            "إعادة حساب لقطات فواتير الكاشير (استبعاد الأصناف الملغاة + "
+            "صافي سعر العرض) للطلبات خلال آخر --days يوم، ثم الخروج."
+        ),
+    )
+    parser.add_argument(
         "--invoice-limit",
         type=int,
         default=200,
@@ -6605,7 +6683,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         print("🏁 تعبئة الطلبات انتهت — خروج.")
         return
 
-    if args.backfill_invoice_snapshots:
+    if args.backfill_invoice_snapshots or args.refresh_invoice_snapshots:
         print("=" * 65)
         print("🧾 تعبئة لقطات فواتير الكاشير → orders.fujitsu_invoice_items")
         print("=" * 65)
@@ -6613,7 +6691,11 @@ def main(argv: Optional[list[str]] = None) -> None:
         try:
             cur = conn.cursor()
             n = backfill_fujitsu_invoice_snapshots(
-                cur, limit=max(1, args.invoice_limit)
+                cur,
+                limit=max(1, args.invoice_limit),
+                refresh_days=(
+                    args.days if args.refresh_invoice_snapshots else None
+                ),
             )
             print(f"🏁 تم تحديث {n} طلب — خروج.")
         finally:

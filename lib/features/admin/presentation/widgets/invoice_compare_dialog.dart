@@ -27,6 +27,10 @@ class InvoiceCompareRow {
     this.orderedPrice,
     this.billedPrice,
     this.priceDelta,
+    this.isPromo = false,
+    this.basePrice,
+    this.offerPrice,
+    this.cashierDiscount,
   });
 
   final InvoiceCompareKind kind;
@@ -35,9 +39,25 @@ class InvoiceCompareRow {
   final String? billedLabel;
   final String? deltaLabel;
   final String? barcode;
+
+  /// Net (effective) unit price — per piece, or per kg for weight lines.
   final double? orderedPrice;
   final double? billedPrice;
+
+  /// [billedPrice] − [orderedPrice] (net to net).
   final double? priceDelta;
+
+  /// Sold on an offer in the app and/or discounted on the POS line.
+  final bool isPromo;
+
+  /// Pre-discount shelf unit price (struck through when [isPromo]).
+  final double? basePrice;
+
+  /// Effective offer unit price.
+  final double? offerPrice;
+
+  /// Line discount the POS applied (EGP, whole line).
+  final double? cashierDiscount;
 }
 
 class InvoiceCompareResult {
@@ -53,6 +73,7 @@ class InvoiceCompareResult {
     required this.deliveryFee,
     required this.recordedOrderTotal,
     required this.billedTotal,
+    required this.billedItemsTotal,
   });
 
   final List<InvoiceCompareRow> rows;
@@ -69,7 +90,15 @@ class InvoiceCompareResult {
 
   /// Raw `orders.total_amount` (may include delivery / stale values).
   final double recordedOrderTotal;
+
+  /// POS receipt header total (includes the delivery service line).
   final double billedTotal;
+
+  /// Net SUM of the finalized POS goods lines (no delivery, no voids).
+  final double billedItemsTotal;
+
+  /// Goods-only money gap: finalized receipt lines − ordered items.
+  double get itemsMoneyDiff => billedItemsTotal - orderedItemsSubtotal;
 
   int get mismatchCount =>
       qtyDiffCount +
@@ -91,6 +120,14 @@ const _weightToleranceGrams = 50;
 
 /// Price mismatch threshold in EGP.
 const _priceTolerance = 0.05;
+
+/// Per-kg prices derived from rounded line totals drift slightly.
+double _priceToleranceFor({required bool isWeight, required double billed}) =>
+    isWeight
+        ? (billed.abs() * 0.005 > _priceTolerance
+            ? billed.abs() * 0.005
+            : _priceTolerance)
+        : _priceTolerance;
 
 String _normCode(String? value) {
   final raw = (value ?? '').trim();
@@ -159,11 +196,19 @@ double _asDouble(Object? value) => switch (value) {
       _ => 0.0,
     };
 
+/// Groups lines by product and keeps NET money: `unit_price` becomes
+/// line_total / qty (the price actually charged after offers / POS promos).
+///
+/// Lines flagged `is_void` are skipped, and negative reversal lines net out
+/// their item — anything with net qty ≤ 0 is dropped.
+///
+/// Older POS snapshots stored the pre-discount price in `unit_price`
+/// (no `base_unit_price`); the base is then recovered from it.
 Map<String, dynamic> _aggregateLines(List<Map<String, dynamic>> lines) {
   final buckets = <String, Map<String, dynamic>>{};
   final order = <String>[];
   for (final raw in lines) {
-    if (raw['is_service'] == true) continue;
+    if (raw['is_service'] == true || raw['is_void'] == true) continue;
     final key = _aggregateKey(
       itemCode: raw['item_code']?.toString(),
       barcode: raw['barcode']?.toString(),
@@ -173,7 +218,14 @@ Map<String, dynamic> _aggregateLines(List<Map<String, dynamic>> lines) {
     final qty = _asDouble(raw['qty']);
     final total = _asDouble(raw['line_total']);
     final isWeight = raw['is_weight'] == true;
-    final unitPrice = _asDouble(raw['unit_price']);
+    final baseUnit = raw.containsKey('base_unit_price')
+        ? _asDouble(raw['base_unit_price'])
+        : _asDouble(raw['unit_price']);
+    final baseTotal = baseUnit > 0 ? baseUnit * qty : total;
+    final discount = raw.containsKey('line_discount')
+        ? _asDouble(raw['line_discount'])
+        : (baseTotal - total > 0.005 ? baseTotal - total : 0.0);
+    final promo = raw['is_promo'] == true || discount > 0.005;
     final existing = buckets[key];
     if (existing == null) {
       order.add(key);
@@ -185,8 +237,10 @@ Map<String, dynamic> _aggregateLines(List<Map<String, dynamic>> lines) {
         'unit': raw['unit'],
         'pieces': raw['pieces'] ?? 1,
         'is_weight': isWeight,
-        'unit_price': unitPrice,
         'line_total': total,
+        'base_total': baseTotal,
+        'discount': discount,
+        'is_promo': promo,
         'pack_count': 1,
         '_key': key,
       };
@@ -194,14 +248,11 @@ Map<String, dynamic> _aggregateLines(List<Map<String, dynamic>> lines) {
     }
     existing['qty'] = _asDouble(existing['qty']) + qty;
     existing['line_total'] = _asDouble(existing['line_total']) + total;
+    existing['base_total'] = _asDouble(existing['base_total']) + baseTotal;
+    existing['discount'] = _asDouble(existing['discount']) + discount;
+    existing['is_promo'] = existing['is_promo'] == true || promo;
     existing['pack_count'] = (existing['pack_count'] as int? ?? 1) + 1;
     existing['is_weight'] = existing['is_weight'] == true || isWeight;
-    // Keep a representative unit price (weighted average of line totals).
-    final newQty = _asDouble(existing['qty']);
-    final newTotal = _asDouble(existing['line_total']);
-    if (newQty.abs() > 1e-9) {
-      existing['unit_price'] = newTotal / newQty;
-    }
     if ((existing['name']?.toString() ?? '').trim().isEmpty &&
         (raw['name']?.toString() ?? '').trim().isNotEmpty) {
       existing['name'] = raw['name'];
@@ -215,30 +266,44 @@ Map<String, dynamic> _aggregateLines(List<Map<String, dynamic>> lines) {
       existing['barcode'] = raw['barcode'];
     }
   }
-  return {
-    for (final key in order) key: buckets[key]!,
-  };
+  final out = <String, Map<String, dynamic>>{};
+  for (final key in order) {
+    final bucket = buckets[key]!;
+    final qty = _asDouble(bucket['qty']);
+    if (qty <= 1e-6) continue;
+    bucket['unit_price'] = _asDouble(bucket['line_total']) / qty;
+    bucket['base_unit_price'] = _asDouble(bucket['base_total']) / qty;
+    out[key] = bucket;
+  }
+  return out;
 }
 
+/// App lines as net money. For weight lines `price` is the line total, so
+/// the comparable unit is per kg (same as the POS).
 List<Map<String, dynamic>> _aggregateOrderItems(List<AdminOrderItem> items) {
-  final asMaps = <Map<String, dynamic>>[
-    for (final item in items)
-      {
-        'barcode': item.barcode,
-        'item_code': item.itemCode,
-        'name': item.productName,
-        'qty': item.isWeighted
-            ? (item.weightInGrams ?? 0) / 1000.0
-            : item.quantity.toDouble(),
-        'unit': item.unit,
-        'pieces': item.pieces,
-        'is_weight': item.isWeighted,
-        'unit_price': item.price,
-        'line_total': item.isWeighted
-            ? item.price
-            : item.price * item.quantity,
-      },
-  ];
+  final asMaps = <Map<String, dynamic>>[];
+  for (final item in items) {
+    final qty = item.isWeighted
+        ? (item.weightInGrams ?? 0) / 1000.0
+        : item.quantity.toDouble();
+    final lineTotal = item.isWeighted ? item.price : item.price * item.quantity;
+    final netUnit = qty > 1e-9 ? lineTotal / qty : item.price;
+    final list = item.listPrice;
+    final onOffer = list != null && list > netUnit + _priceTolerance;
+    asMaps.add({
+      'barcode': item.barcode,
+      'item_code': item.itemCode,
+      'name': item.productName,
+      'qty': qty,
+      'unit': item.unit,
+      'pieces': item.pieces,
+      'is_weight': item.isWeighted,
+      'base_unit_price': onOffer ? list : netUnit,
+      'line_discount': 0.0,
+      'is_promo': onOffer,
+      'line_total': lineTotal,
+    });
+  }
   final buckets = _aggregateLines(asMaps);
   return [for (final key in buckets.keys) buckets[key]!];
 }
@@ -280,6 +345,39 @@ int? _findInvoiceMatch(
     }
   }
   return null;
+}
+
+typedef _PromoInfo = ({
+  bool isPromo,
+  double? basePrice,
+  double? offerPrice,
+  double? cashierDiscount,
+});
+
+/// Offer details for one compared row; the POS line wins when it was
+/// discounted, else the app's shelf vs sold price.
+_PromoInfo _promoInfo(
+  Map<String, dynamic>? ordered,
+  Map<String, dynamic>? billed,
+) {
+  final appPromo = ordered?['is_promo'] == true;
+  final posPromo = billed?['is_promo'] == true;
+  if (!appPromo && !posPromo) {
+    return (
+      isPromo: false,
+      basePrice: null,
+      offerPrice: null,
+      cashierDiscount: null,
+    );
+  }
+  final source = posPromo ? billed! : ordered!;
+  final discount = billed == null ? 0.0 : _asDouble(billed['discount']);
+  return (
+    isPromo: true,
+    basePrice: _asDouble(source['base_unit_price']),
+    offerPrice: _asDouble((billed ?? ordered)!['unit_price']),
+    cashierDiscount: discount > 0.005 ? discount : null,
+  );
 }
 
 double _itemsSubtotalFromOrderItems(List<AdminOrderItem> items) {
@@ -333,6 +431,7 @@ InvoiceCompareResult buildInvoiceCompare({
     final idx = _findInvoiceMatch(item, billable, used);
     if (idx == null) {
       missing++;
+      final promo = _promoInfo(item, null);
       rows.add(InvoiceCompareRow(
         kind: InvoiceCompareKind.missing,
         title: item['name']?.toString() ?? 'صنف',
@@ -341,6 +440,9 @@ InvoiceCompareResult buildInvoiceCompare({
         deltaLabel: 'ناقص من الفاتورة',
         barcode: item['barcode']?.toString(),
         orderedPrice: orderedPrice,
+        isPromo: promo.isPromo,
+        basePrice: promo.basePrice,
+        offerPrice: promo.offerPrice,
       ));
       continue;
     }
@@ -369,24 +471,37 @@ InvoiceCompareResult buildInvoiceCompare({
     } else {
       qtyMatched = (qty - invQty).abs() < 1e-6;
     }
+    // Net to net: app sold / offer price vs POS charged price after promos.
     final priceDelta = billedPrice - orderedPrice;
-    final priceMismatched = priceDelta.abs() > _priceTolerance;
+    final priceMismatched = priceDelta.abs() >
+        _priceToleranceFor(isWeight: sameWeight, billed: billedPrice);
+    final promo = _promoInfo(item, inv);
+
+    InvoiceCompareRow row(InvoiceCompareKind kind, {String? deltaLabel}) =>
+        InvoiceCompareRow(
+          kind: kind,
+          title: title,
+          orderedLabel: orderedLabel,
+          billedLabel: billedLabel,
+          deltaLabel: deltaLabel,
+          barcode: item['barcode']?.toString(),
+          orderedPrice: orderedPrice,
+          billedPrice: billedPrice,
+          priceDelta: priceDelta,
+          isPromo: promo.isPromo,
+          basePrice: promo.basePrice,
+          offerPrice: promo.offerPrice,
+          cashierDiscount: promo.cashierDiscount,
+        );
 
     if (!qtyMatched && sameWeight) {
       weightDiff++;
       final oG = (qty * 1000).round();
       final bG = (invQty * 1000).round();
       final d = bG - oG;
-      rows.add(InvoiceCompareRow(
-        kind: InvoiceCompareKind.weightDiff,
-        title: title,
-        orderedLabel: orderedLabel,
-        billedLabel: billedLabel,
+      rows.add(row(
+        InvoiceCompareKind.weightDiff,
         deltaLabel: d >= 0 ? '+$d جم' : '$d جم',
-        barcode: item['barcode']?.toString(),
-        orderedPrice: orderedPrice,
-        billedPrice: billedPrice,
-        priceDelta: priceDelta,
       ));
     } else if (!qtyMatched) {
       qtyDiff++;
@@ -394,43 +509,17 @@ InvoiceCompareResult buildInvoiceCompare({
       final delta = d >= 0
           ? '+${d == d.roundToDouble() ? d.round() : d}'
           : '${d == d.roundToDouble() ? d.round() : d}';
-      rows.add(InvoiceCompareRow(
-        kind: InvoiceCompareKind.qtyDiff,
-        title: title,
-        orderedLabel: orderedLabel,
-        billedLabel: billedLabel,
-        deltaLabel: delta,
-        barcode: item['barcode']?.toString(),
-        orderedPrice: orderedPrice,
-        billedPrice: billedPrice,
-        priceDelta: priceDelta,
-      ));
+      rows.add(row(InvoiceCompareKind.qtyDiff, deltaLabel: delta));
     } else if (priceMismatched) {
       priceDiff++;
       final sign = priceDelta >= 0 ? '+' : '';
-      rows.add(InvoiceCompareRow(
-        kind: InvoiceCompareKind.priceDiff,
-        title: title,
-        orderedLabel: orderedLabel,
-        billedLabel: billedLabel,
+      rows.add(row(
+        InvoiceCompareKind.priceDiff,
         deltaLabel: 'فرق سعر ($sign${AppCurrency.of(priceDelta)})',
-        barcode: item['barcode']?.toString(),
-        orderedPrice: orderedPrice,
-        billedPrice: billedPrice,
-        priceDelta: priceDelta,
       ));
     } else {
       matchCount++;
-      rows.add(InvoiceCompareRow(
-        kind: InvoiceCompareKind.match,
-        title: title,
-        orderedLabel: orderedLabel,
-        billedLabel: billedLabel,
-        barcode: item['barcode']?.toString(),
-        orderedPrice: orderedPrice,
-        billedPrice: billedPrice,
-        priceDelta: priceDelta,
-      ));
+      rows.add(row(InvoiceCompareKind.match));
     }
   }
 
@@ -440,7 +529,12 @@ InvoiceCompareResult buildInvoiceCompare({
     final inv = billable[i];
     final invWeight = inv['is_weight'] == true;
     final invQty = _asDouble(inv['qty']);
+    final promo = _promoInfo(null, inv);
     rows.add(InvoiceCompareRow(
+      isPromo: promo.isPromo,
+      basePrice: promo.basePrice,
+      offerPrice: promo.offerPrice,
+      cashierDiscount: promo.cashierDiscount,
       kind: InvoiceCompareKind.extra,
       title: inv['name']?.toString() ?? 'صنف فاتورة',
       orderedLabel: '—',
@@ -467,7 +561,13 @@ InvoiceCompareResult buildInvoiceCompare({
       };
   rows.sort((a, b) => rank(a.kind).compareTo(rank(b.kind)));
 
+  var billedItemsTotal = 0.0;
+  for (final inv in billable) {
+    billedItemsTotal += _asDouble(inv['line_total']);
+  }
+
   return InvoiceCompareResult(
+    billedItemsTotal: double.parse(billedItemsTotal.toStringAsFixed(2)),
     rows: rows,
     matchCount: matchCount,
     qtyDiffCount: qtyDiff,
@@ -573,8 +673,8 @@ class InvoiceCompareDialog extends ConsumerWidget {
               recordedOrderTotal: recordedOrderTotal,
               billedTotal: billedTotal,
             );
-            final moneyDiff =
-                result.billedTotal - result.orderedItemsSubtotal;
+            final moneyDiff = result.itemsMoneyDiff;
+            final diffOff = moneyDiff.abs() > 0.009;
 
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -620,18 +720,24 @@ class InvoiceCompareDialog extends ConsumerWidget {
                       ),
                       _MetaChip(
                         label:
-                            'فاتورة ${AppCurrency.of(result.billedTotal)}',
-                        emphasize: moneyDiff.abs() > 0.009,
-                        color: moneyDiff.abs() > 0.009
-                            ? Colors.deepOrange
-                            : null,
+                            'فاتورة ${AppCurrency.of(result.billedItemsTotal)}',
+                        emphasize: diffOff,
+                        color: diffOff ? Colors.deepOrange : null,
                       ),
-                      if (moneyDiff.abs() > 0.009)
+                      _MetaChip(
+                        label: diffOff
+                            ? 'فرق ${moneyDiff > 0 ? '+' : ''}${AppCurrency.of(moneyDiff)}'
+                            : 'فرق ${AppCurrency.of(0)}',
+                        color: diffOff
+                            ? Colors.deepOrange
+                            : Colors.green.shade700,
+                        emphasize: true,
+                      ),
+                      if (result.billedTotal > 0)
                         _MetaChip(
                           label:
-                              'فرق ${moneyDiff > 0 ? '+' : ''}${AppCurrency.of(moneyDiff)}',
-                          color: Colors.deepOrange,
-                          emphasize: true,
+                              'إجمالي إيصال الكاشير (شامل التوصيل): ${AppCurrency.of(result.billedTotal)}',
+                          color: palette.muted,
                         ),
                     ],
                   ),
@@ -766,6 +872,55 @@ class _StatusChip extends StatelessWidget {
   }
 }
 
+class _PromoPrices extends StatelessWidget {
+  const _PromoPrices({required this.row});
+
+  final InvoiceCompareRow row;
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = context.palette.muted;
+    final base = row.basePrice;
+    final offer = row.offerPrice;
+    final discount = row.cashierDiscount;
+    return Wrap(
+      spacing: 12,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (base != null && base > 0)
+          Text(
+            'الأساسي: ${AppCurrency.of(base)}',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: muted,
+              decoration: TextDecoration.lineThrough,
+            ),
+          ),
+        if (offer != null && offer > 0)
+          Text(
+            'سعر العرض: ${AppCurrency.of(offer)}',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w900,
+              color: Colors.pink.shade700,
+            ),
+          ),
+        if (discount != null && discount > 0)
+          Text(
+            'خصم الكاشير: -${AppCurrency.of(discount)}',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              color: Colors.green.shade800,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class _CompareLineCard extends StatelessWidget {
   const _CompareLineCard({required this.row});
 
@@ -830,6 +985,25 @@ class _CompareLineCard extends StatelessWidget {
                   ),
                 ),
               ),
+              if (row.isPromo) ...[
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.pink.shade600,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Text(
+                    'عرض',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 11,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -860,6 +1034,10 @@ class _CompareLineCard extends StatelessWidget {
                 fontFamily: 'monospace',
               ),
             ),
+          ],
+          if (row.isPromo) ...[
+            const SizedBox(height: 6),
+            _PromoPrices(row: row),
           ],
           const SizedBox(height: 8),
           LayoutBuilder(builder: (context, c) {

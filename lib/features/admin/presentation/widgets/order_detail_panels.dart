@@ -603,12 +603,16 @@ class OrderInfoCard extends ConsumerWidget {
     this.customerName,
     this.customerPhone,
     this.compact = false,
+    this.hideTotal = false,
   });
 
   final Map<String, dynamic> order;
   final String? customerName;
   final String? customerPhone;
   final bool compact;
+
+  /// Preparer before «بدء التجهيز»: total and points (which leak it) hidden.
+  final bool hideTotal;
 
   Future<void> _call(BuildContext context, String phone) async {
     final uri =
@@ -636,17 +640,25 @@ class OrderInfoCard extends ConsumerWidget {
         l10n.adminAddressNotSet;
     final fee = _toDouble(order['delivery_fee']);
     final total = _toDouble(order['total_amount']);
-    final pointsRedeemed = switch (order['points_redeemed']) {
-      final num n => n.toInt(),
-      final String t => int.tryParse(t) ?? 0,
-      _ => 0,
-    };
-    final pointsDiscount = _toDouble(order['points_discount']);
-    final pointsEarned = switch (order['points_earned']) {
-      final num n => n.toInt(),
-      final String t => int.tryParse(t) ?? 0,
-      _ => 0,
-    };
+    final totalLabel =
+        hideTotal ? 'مخفي حتى بدء التجهيز' : AppCurrency.of(total);
+    final totalColor = hideTotal ? palette.muted : palette.accent;
+    final pointsRedeemed = hideTotal
+        ? 0
+        : switch (order['points_redeemed']) {
+            final num n => n.toInt(),
+            final String t => int.tryParse(t) ?? 0,
+            _ => 0,
+          };
+    final pointsDiscount =
+        hideTotal ? 0.0 : _toDouble(order['points_discount']);
+    final pointsEarned = hideTotal
+        ? 0
+        : switch (order['points_earned']) {
+            final num n => n.toInt(),
+            final String t => int.tryParse(t) ?? 0,
+            _ => 0,
+          };
     final created = DateTime.tryParse('${order['created_at'] ?? ''}')?.toLocal();
     final prepCompletedLabel = adminClockTime(order['prep_completed_at']);
     final pickedUpLabel = adminClockTime(order['picked_up_at']);
@@ -1051,9 +1063,9 @@ class OrderInfoCard extends ConsumerWidget {
                   gridCell(
                     title: 'الإجمالي',
                     child: valueText(
-                      AppCurrency.of(total),
+                      totalLabel,
                       key: const Key('order-total'),
-                      color: palette.accent,
+                      color: totalColor,
                     ),
                   ),
                   gridCell(
@@ -1279,12 +1291,12 @@ class OrderInfoCard extends ConsumerWidget {
                       icon: Icons.receipt_long,
                       label: 'إجمالي الطلب',
                       value: Text(
-                        AppCurrency.of(total),
+                        totalLabel,
                         key: const Key('order-total'),
                         style: TextStyle(
                           fontWeight: FontWeight.w900,
-                          fontSize: 15,
-                          color: palette.accent,
+                          fontSize: hideTotal ? 12.5 : 15,
+                          color: totalColor,
                         ),
                       ),
                     ),
@@ -1448,12 +1460,12 @@ class OrderInfoCard extends ConsumerWidget {
                   icon: Icons.receipt_long,
                   label: 'إجمالي الطلب',
                   value: Text(
-                    AppCurrency.of(total),
+                    totalLabel,
                     key: const Key('order-total'),
                     style: TextStyle(
                       fontWeight: FontWeight.w900,
-                      fontSize: 16,
-                      color: palette.accent,
+                      fontSize: hideTotal ? 13 : 16,
+                      color: totalColor,
                     ),
                   ),
                 )),
