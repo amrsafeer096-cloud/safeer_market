@@ -77,11 +77,9 @@ class StaffSession {
     if (isTaker) {
       return const [0, 1, 9, 4]; // receive, status, search, reports
     }
-    if (isPreparer) {
-      return const [1, 9]; // status, search
-    }
-    // driver
-    return const [1]; // status only
+    // Preparer / driver: «بحث» only when `can_search_orders` is granted
+    // (filtered in staffAllowedMenusProvider).
+    return const [1, 9]; // status, search
   }
 
   /// Secondary sidebar entries — must match `AdminMenu.secondary`

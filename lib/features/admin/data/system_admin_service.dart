@@ -56,6 +56,20 @@ class AdminCustomer {
   bool get hasPin => latitude != null && longitude != null;
 }
 
+/// Result of `admin_link_staff_profile`. [ok] is false when the email is
+/// not registered yet; the staff username row is left in place.
+class StaffLinkResult {
+  const StaffLinkResult({required this.ok, this.reason, this.email});
+
+  const StaffLinkResult.linked({this.email}) : ok = true, reason = null;
+
+  final bool ok;
+  final String? reason;
+  final String? email;
+
+  bool get emailNotFound => reason == 'email_not_found';
+}
+
 /// A preparer, driver, taker or admin (`staff` row with login credentials).
 class StaffMember {
   const StaffMember({
@@ -176,7 +190,10 @@ abstract class SystemAdminService {
   });
 
   /// Links [staffId] to the Auth user with [email], or clears the link.
-  Future<void> linkStaffProfile({
+  ///
+  /// A missing storefront account returns [StaffLinkResult.ok] false with
+  /// `email_not_found` and does not throw, so the username login can stay.
+  Future<StaffLinkResult> linkStaffProfile({
     required String staffId,
     String? email,
     bool clear = false,
@@ -348,7 +365,9 @@ class SupabaseSystemAdminService implements SystemAdminService {
             .toSet();
         final rows = await _client
             .from('staff')
-            .select('id, name, role, phone, username, profile_id, is_active')
+            .select(
+              'id, name, role, phone, username, profile_id, is_active, linked_email',
+            )
             .order('name');
         return [
           for (final row in rows)
@@ -360,6 +379,7 @@ class SupabaseSystemAdminService implements SystemAdminService {
               phone: _text(row['phone']),
               username: _text(row['username']),
               profileId: _text(row['profile_id']),
+              email: _text(row['linked_email']),
               isActive: row['is_active'] != false,
             ),
         ];
@@ -405,17 +425,33 @@ class SupabaseSystemAdminService implements SystemAdminService {
       });
 
   @override
-  Future<void> linkStaffProfile({
+  Future<StaffLinkResult> linkStaffProfile({
     required String staffId,
     String? email,
     bool clear = false,
   }) =>
       _guard(() async {
-        await _client.rpc('admin_link_staff_profile', params: {
+        final raw = await _client.rpc('admin_link_staff_profile', params: {
           'p_staff_id': staffId,
           'p_email': email?.trim(),
           'p_clear': clear,
         });
+        if (raw is Map) {
+          final ok = raw['ok'] == true;
+          final reason = _text(raw['reason']);
+          if (!ok && reason == 'forbidden') {
+            throw const AdminFailure('لا تملك صلاحية لتنفيذ هذا الإجراء');
+          }
+          if (!ok && reason == 'staff_not_found') {
+            throw const AdminFailure('تعذّر العثور على سجل الموظف');
+          }
+          return StaffLinkResult(
+            ok: ok,
+            reason: reason,
+            email: _text(raw['email']) ?? email?.trim(),
+          );
+        }
+        return StaffLinkResult.linked(email: email?.trim());
       });
 
   @override

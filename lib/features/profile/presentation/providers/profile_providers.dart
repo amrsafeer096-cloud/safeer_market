@@ -14,6 +14,26 @@ final profileRepositoryProvider = Provider<ProfileRepository>((ref) {
   return SupabaseProfileRepository(ref.watch(supabaseClientProvider));
 });
 
+/// True when the signed-in email is linked to an active staff row of any
+/// role (`admin`, `taker`, `preparer`, `driver`). This is what shows
+/// «لوحة التحكم» without a manual edit of `profiles.role`.
+final activeStaffLinkProvider = FutureProvider<bool>((ref) async {
+  final userId = ref.watch(currentUserProvider.select((user) => user?.id));
+  if (userId == null) return false;
+  try {
+    final rows = await ref
+        .watch(supabaseClientProvider)
+        .from('staff')
+        .select('id')
+        .eq('profile_id', userId)
+        .eq('is_active', true)
+        .limit(1);
+    return (rows as List).isNotEmpty;
+  } catch (_) {
+    return false;
+  }
+});
+
 /// The signed-in user's role, or null for guests. Falls back to customer when
 /// it can't be read, so a network error never locks anyone out of shopping.
 final userRoleProvider = FutureProvider<UserRole?>((ref) async {

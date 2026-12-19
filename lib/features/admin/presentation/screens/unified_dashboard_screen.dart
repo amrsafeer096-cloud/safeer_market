@@ -24,6 +24,7 @@ import '../../../../core/widgets/barcode_scan_icon.dart';
 import '../../../catalog/presentation/screens/product_image_viewer.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../../home/presentation/widgets/product_thumb.dart';
+import '../../data/order_action_log_service.dart';
 import '../../domain/admin_permissions.dart';
 import '../../domain/business_day.dart';
 import '../widgets/admin_status_chip.dart';
@@ -46,6 +47,7 @@ import '../../../support/domain/entities/support_chat.dart';
 import '../../../support/presentation/providers/support_providers.dart';
 import '../providers/phone_order_providers.dart';
 import '../widgets/order_alternatives_panel.dart';
+import '../widgets/order_audit_widgets.dart';
 import '../widgets/customer_order_rating_card.dart';
 import '../widgets/order_detail_panels.dart';
 import '../widgets/order_source_badge.dart';
@@ -113,6 +115,10 @@ final adminSidebarVisibleProvider = StateProvider<bool>((ref) => true);
 final orderStatusFilterProvider = StateProvider<String?>((ref) => null);
 final selectedOrderIdProvider = StateProvider<String?>((ref) => null);
 final orderPrepChecklistProvider = StateProvider<Set<String>>((ref) => {});
+
+/// «حالة الطلب» inline quick search (phone / street / customer).
+final orderQuickSearchOpenProvider = StateProvider<bool>((ref) => false);
+final orderQuickSearchQueryProvider = StateProvider<String>((ref) => '');
 
 final adminProductSearchProvider = StateProvider<String>((ref) => '');
 final adminProductFilterProvider = StateProvider<int>((ref) => 0);
@@ -866,6 +872,36 @@ class _UnifiedDashboardScreenState
     ];
   }
 
+  void _showOrderActionAlert(OrderActionLog log, StaffSession me) {
+    if (!mounted) return;
+    if (log.actionType != OrderActionType.changePreparer &&
+        log.actionType != OrderActionType.switchOrder) {
+      return;
+    }
+    if (log.actorRole != 'preparer' || log.actorStaffId == me.id) return;
+    final shortId =
+        log.orderId.length >= 6 ? log.orderId.substring(0, 6) : log.orderId;
+    final detail = log.actionType == OrderActionType.changePreparer
+        ? 'غيّر المحضر (${log.previousValue ?? '—'} ← ${log.newValue ?? '—'})'
+        : 'بدّل الأوردر${log.reason == null ? '' : ' — ${log.reason}'}';
+    AppSoundService.instance.playBeep();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      key: const Key('order-action-alert'),
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(seconds: 8),
+      backgroundColor: const Color(0xFF4A148C),
+      content: Text('🔔 ${log.actorName} $detail • #$shortId'),
+      action: SnackBarAction(
+        label: 'عرض',
+        textColor: Colors.amberAccent,
+        onPressed: () {
+          ref.read(adminMenuProvider.notifier).state = AdminMenu.orderStatus;
+          ref.read(selectedOrderIdProvider.notifier).state = log.orderId;
+        },
+      ),
+    ));
+  }
+
   void _syncHoldReminderTimer(List<Map<String, dynamic>> orders) {
     final held = _activeHeldOrders(orders);
     if (held.isEmpty) {
@@ -1169,6 +1205,13 @@ class _UnifiedDashboardScreenState
     } else {
       _holdReminderTimer?.cancel();
       _holdReminderTimer = null;
+    }
+
+    // Managers: alert when a preparer changes the preparer / switches.
+    if (staffSession.isAdmin) {
+      ref.listen(orderActionAlertsProvider, (previous, next) {
+        next.whenData((log) => _showOrderActionAlert(log, staffSession));
+      });
     }
 
     // Top-level route PopScope (exact `/admin/orders` page child). canPop is
@@ -1823,10 +1866,20 @@ class _OrdersList extends ConsumerWidget {
       return orderMatchesFilter(o, filter, now: now);
     }
 
+    final canQuickSearch = staffAllows(staff, AdminPermission.searchOrders);
+    final searchOpen =
+        canQuickSearch && ref.watch(orderQuickSearchOpenProvider);
+    final searchQuery =
+        searchOpen ? ref.watch(orderQuickSearchQueryProvider).trim() : '';
+    final searching = searchQuery.isNotEmpty;
+
     return LiveClock(
       active: roleOrders.any(
-        (o) => !preparerItemsLocked(staff: staff, order: o) &&
-            orderRunsPrepClock(o),
+        (o) =>
+            OrderStatus.normalize('${o['status'] ?? ''}') ==
+                OrderStatus.pending.value ||
+            (!preparerItemsLocked(staff: staff, order: o) &&
+                orderRunsPrepClock(o)),
       ),
       builder: (context, now) {
         final counts = {
@@ -1835,9 +1888,21 @@ class _OrdersList extends ConsumerWidget {
                 .where((o) => matchesFilter(o, def.filter, now))
                 .length,
         };
-        final visibleOrders = roleOrders
-            .where((o) => matchesFilter(o, statusFilter, now))
-            .toList();
+        // Quick search spans every visible order, ignoring the status chip.
+        final visibleOrders = searching
+            ? [
+                for (final o in roleOrders)
+                  if (orderMatchesQuickSearch(
+                    o,
+                    searchQuery,
+                    customerName: orderCustomerOf(ref, o).name,
+                    customerPhone: orderCustomerOf(ref, o).phone,
+                  ))
+                    o,
+              ]
+            : roleOrders
+                .where((o) => matchesFilter(o, statusFilter, now))
+                .toList();
 
         return Column(
           children: [
@@ -1845,15 +1910,51 @@ class _OrdersList extends ConsumerWidget {
               width: double.infinity,
               color: palette.card,
               padding: const EdgeInsets.all(10),
-              child: OrderFilterTabs(
-                defs: defs,
-                counts: counts,
-                selected: statusFilter,
-                onSelected: (filter) => ref
-                    .read(orderStatusFilterProvider.notifier)
-                    .state = filter,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: OrderFilterTabs(
+                      defs: defs,
+                      counts: counts,
+                      selected: searching ? '__search__' : statusFilter,
+                      onSelected: (filter) {
+                        ref.read(orderQuickSearchOpenProvider.notifier).state =
+                            false;
+                        ref.read(orderQuickSearchQueryProvider.notifier).state =
+                            '';
+                        ref.read(orderStatusFilterProvider.notifier).state =
+                            filter;
+                      },
+                    ),
+                  ),
+                  if (canQuickSearch)
+                    IconButton(
+                      key: const Key('orders-quick-search-toggle'),
+                      tooltip: 'بحث سريع',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        searchOpen ? Icons.search_off_rounded : Icons.search_rounded,
+                        color: searchOpen ? palette.accent : palette.muted,
+                      ),
+                      onPressed: () {
+                        final open = !searchOpen;
+                        ref.read(orderQuickSearchOpenProvider.notifier).state =
+                            open;
+                        if (!open) {
+                          ref
+                              .read(orderQuickSearchQueryProvider.notifier)
+                              .state = '';
+                        }
+                      },
+                    ),
+                ],
               ),
             ),
+            if (searchOpen)
+              _OrderQuickSearchBar(
+                resultCount: searching ? visibleOrders.length : null,
+              ),
             if (switchedMine.isNotEmpty)
               Material(
                 color: Colors.deepOrange.shade50,
@@ -1901,6 +2002,14 @@ class _OrdersList extends ConsumerWidget {
                                   .from('orders')
                                   .update(patch)
                                   .eq('id', orderId);
+                              unawaited(logOrderAction(
+                                Supabase.instance.client,
+                                orderId: orderId,
+                                actionType: OrderActionType.resumeOrder,
+                                staff: staff,
+                                previousValue: 'مبدّل',
+                                newValue: 'استكمال',
+                              ));
                               ref
                                   .read(selectedOrderIdProvider.notifier)
                                   .state = orderId;
@@ -1917,16 +2026,23 @@ class _OrdersList extends ConsumerWidget {
             Expanded(
               child: visibleOrders.isEmpty
                   ? Center(
-                      child: Text(l10n.adminNoOrders,
+                      child: Text(
+                          searching
+                              ? 'لا توجد طلبات مطابقة لبحثك'
+                              : l10n.adminNoOrders,
+                          key: searching
+                              ? const Key('orders-quick-search-empty')
+                              : null,
                           style: TextStyle(
                               fontWeight: FontWeight.bold,
                               color: palette.muted)))
                   : ListView.builder(
                       padding: const EdgeInsets.all(12),
                       itemCount: visibleOrders.length +
-                          (ref
-                                  .read(liveOrdersProvider.notifier)
-                                  .canLoadMore
+                          (!searching &&
+                                  ref
+                                      .read(liveOrdersProvider.notifier)
+                                      .canLoadMore
                               ? 1
                               : 0),
                       itemBuilder: (context, index) {
@@ -1956,6 +2072,94 @@ class _OrdersList extends ConsumerWidget {
           ],
         );
       },
+    );
+  }
+}
+
+class _OrderQuickSearchBar extends ConsumerStatefulWidget {
+  const _OrderQuickSearchBar({required this.resultCount});
+
+  /// Null while the query is empty.
+  final int? resultCount;
+
+  @override
+  ConsumerState<_OrderQuickSearchBar> createState() =>
+      _OrderQuickSearchBarState();
+}
+
+class _OrderQuickSearchBarState extends ConsumerState<_OrderQuickSearchBar> {
+  late final TextEditingController _controller = TextEditingController(
+    text: ref.read(orderQuickSearchQueryProvider),
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _close() {
+    _controller.clear();
+    ref.read(orderQuickSearchQueryProvider.notifier).state = '';
+    ref.read(orderQuickSearchOpenProvider.notifier).state = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final count = widget.resultCount;
+    return Container(
+      color: palette.card,
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              key: const Key('orders-quick-search-field'),
+              controller: _controller,
+              autofocus: true,
+              textInputAction: TextInputAction.search,
+              onChanged: (value) =>
+                  ref.read(orderQuickSearchQueryProvider.notifier).state = value,
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: 'بحث بالهاتف / الشارع / العميل...',
+                prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                suffixIcon: IconButton(
+                  key: const Key('orders-quick-search-clear'),
+                  tooltip: 'إغلاق البحث',
+                  icon: const Icon(Icons.close_rounded, size: 20),
+                  onPressed: _close,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              ),
+            ),
+          ),
+          if (count != null) ...[
+            const SizedBox(width: 8),
+            Container(
+              key: const Key('orders-quick-search-count'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: palette.accent.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text(
+                'نتائج: $count',
+                style: TextStyle(
+                  fontWeight: FontWeight.w900,
+                  fontSize: 12,
+                  color: palette.accent,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -2184,6 +2388,19 @@ class _OrderCard extends ConsumerWidget {
                         ),
                       );
                     }),
+                    if (staff?.isAdmin == true || staff?.isTaker == true)
+                      OrderAuditCardChip(order: order),
+                    if (status == OrderStatus.pending.value)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: OrderWaitingBadge(
+                            createdAt: order['created_at'],
+                            now: now,
+                          ),
+                        ),
+                      ),
                     const SizedBox(height: 8),
                     // Bottom row: total · countdown (centered) · payment.
                     // Locked preparer «جديد» cards: no item-count pill / timer.
@@ -2424,6 +2641,28 @@ class _OrderDetailsView extends ConsumerWidget {
       child: _buildActionButtons(context, ref, order),
     );
 
+    final isManager = staff?.isAdmin == true || staff?.isTaker == true;
+    // Only this badge ticks; the rest of the page does not rebuild.
+    final waitingHeader = status == OrderStatus.pending.value
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: LiveClock(
+                active: true,
+                builder: (context, now) => OrderWaitingBadge(
+                  createdAt: order['created_at'],
+                  now: now,
+                  large: true,
+                ),
+              ),
+            ),
+          )
+        : null;
+    final auditBadges = isManager ? OrderAuditBadges(order: order) : null;
+    final historyPanel =
+        isManager ? OrderActionHistoryPanel(order: order) : null;
+
     // [extraBottom] is the room a zoomed-in preparer page needs under its
     // last row (0 at 100 % and for every other role).
     Widget page(double extraBottom, [ScrollPhysics? physics]) =>
@@ -2443,10 +2682,13 @@ class _OrderDetailsView extends ConsumerWidget {
         final middleColumn = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (waitingHeader != null) waitingHeader,
+            if (auditBadges != null) auditBadges,
             infoCard,
             CustomerOrderRatingCard(orderId: orderId),
             const SizedBox(height: 12),
             productsPanel,
+            if (historyPanel != null) historyPanel,
           ],
         );
 
@@ -2463,12 +2705,15 @@ class _OrderDetailsView extends ConsumerWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (waitingHeader != null) waitingHeader,
+            if (auditBadges != null) auditBadges,
             infoCard,
             CustomerOrderRatingCard(orderId: orderId),
             const SizedBox(height: 16),
             productsPanel,
             const SizedBox(height: 16),
             actionsPanel,
+            if (historyPanel != null) historyPanel,
           ],
         );
       }),
@@ -2538,8 +2783,10 @@ class _OrderDetailsView extends ConsumerWidget {
             ref.watch(isRealAdminProvider) ||
             ref.watch(adminCanProvider(AdminPermission.cancelOrder)));
     // Default deny. The shared device Auth role is not a grant.
+    // «تغيير المحضر» and «تبديل الأوردر» are independent grants.
     final canChangePreparer =
-        staffAllows(staff, AdminPermission.switchOrder);
+        staffAllows(staff, AdminPermission.changePreparer);
+    final canSwitchOrder = staffAllows(staff, AdminPermission.switchOrder);
     final canHoldOrder = staffAllows(staff, AdminPermission.holdOrder);
     final canReassignPreparer = hasPreparer &&
         status == OrderStatus.preparing.value &&
@@ -2769,7 +3016,7 @@ class _OrderDetailsView extends ConsumerWidget {
           ],
           // Preparer: switch away / resume. Admin+Reception: official hold.
           if (!prepDone && !isDriver && !isStaffDriver) ...[
-            if (canChangePreparer &&
+            if (canSwitchOrder &&
                 isStaffPreparer &&
                 hasPreparer &&
                 preparerName == staff?.name) ...[
@@ -3045,11 +3292,23 @@ class _OrderDetailsView extends ConsumerWidget {
     );
     if (reason == null) return;
     final messenger = ScaffoldMessenger.of(context);
+    final staff = ref.read(staffSessionProvider);
+    final client = Supabase.instance.client;
     try {
-      await Supabase.instance.client.from('orders').update({
+      await client.from('orders').update({
         'is_switched': true,
         'switch_reason': reason.isEmpty ? null : reason,
+        'last_switched_by': staff?.name,
+        'last_switched_at': DateTime.now().toUtc().toIso8601String(),
       }).eq('id', order['id']);
+      unawaited(logOrderAction(
+        client,
+        orderId: '${order['id']}',
+        actionType: OrderActionType.switchOrder,
+        staff: staff,
+        previousValue: order['preparer_name']?.toString(),
+        reason: reason,
+      ));
       ref.read(selectedOrderIdProvider.notifier).state = null;
       messenger.showSnackBar(const SnackBar(
         content: Text(
@@ -3087,6 +3346,14 @@ class _OrderDetailsView extends ConsumerWidget {
           .from('orders')
           .update(patch)
           .eq('id', orderId);
+      unawaited(logOrderAction(
+        Supabase.instance.client,
+        orderId: orderId,
+        actionType: OrderActionType.resumeOrder,
+        staff: ref.read(staffSessionProvider),
+        previousValue: 'مبدّل',
+        newValue: 'استكمال',
+      ));
       ref.read(selectedOrderIdProvider.notifier).state = orderId;
       messenger.showSnackBar(const SnackBar(
         content: Text('تم استكمال الأوردر'),
@@ -3119,6 +3386,13 @@ class _OrderDetailsView extends ConsumerWidget {
         'hold_reason': reason.isEmpty ? null : reason,
         'hold_started_at': DateTime.now().toUtc().toIso8601String(),
       }).eq('id', order['id']);
+      unawaited(logOrderAction(
+        Supabase.instance.client,
+        orderId: '${order['id']}',
+        actionType: OrderActionType.holdOrder,
+        staff: ref.read(staffSessionProvider),
+        reason: reason,
+      ));
       messenger.showSnackBar(const SnackBar(
         content: Text('تم تعليق الأوردر — العداد موقوف ولن يُحتسب على نسبة الانتظام'),
         backgroundColor: AppColors.success,
@@ -3143,6 +3417,14 @@ class _OrderDetailsView extends ConsumerWidget {
         'is_on_hold': false,
         'hold_started_at': null,
       }).eq('id', order['id']);
+      unawaited(logOrderAction(
+        Supabase.instance.client,
+        orderId: '${order['id']}',
+        actionType: OrderActionType.resumeOrder,
+        staff: ref.read(staffSessionProvider),
+        previousValue: 'معلق',
+        newValue: 'فك التعليق',
+      ));
       messenger.showSnackBar(const SnackBar(
         content: Text('تم فك التعليق — استؤنف العداد'),
         backgroundColor: AppColors.success,
@@ -3401,11 +3683,14 @@ class _OrderDetailsView extends ConsumerWidget {
                       onTap: '${p['name']}' == currentPreparer
                           ? null
                           : () async {
+                              final staff = ref.read(staffSessionProvider);
                               Navigator.pop(ctx);
                               await _reassignPreparer(
                                 context,
                                 orderId: orderId,
+                                previousPreparerName: currentPreparer,
                                 newPreparerName: '${p['name']}',
+                                staff: staff,
                               );
                             },
                     ),
@@ -3427,13 +3712,29 @@ class _OrderDetailsView extends ConsumerWidget {
   Future<void> _reassignPreparer(
     BuildContext context, {
     required String orderId,
+    required String previousPreparerName,
     required String newPreparerName,
+    required StaffSession? staff,
   }) async {
     final messenger = ScaffoldMessenger.of(context);
+    final client = Supabase.instance.client;
+    final previous =
+        previousPreparerName.trim().isEmpty ? null : previousPreparerName.trim();
     try {
-      await Supabase.instance.client.from('orders').update({
+      await client.from('orders').update({
         'preparer_name': newPreparerName,
+        'last_preparer_changed_by': staff?.name,
+        'last_preparer_changed_at': DateTime.now().toUtc().toIso8601String(),
+        'last_preparer_from': previous,
       }).eq('id', orderId);
+      unawaited(logOrderAction(
+        client,
+        orderId: orderId,
+        actionType: OrderActionType.changePreparer,
+        staff: staff,
+        previousValue: previous,
+        newValue: newPreparerName,
+      ));
       // Status stays «preparing» — Fujitsu sync picks up the picker change.
       messenger.showSnackBar(SnackBar(
         backgroundColor: AppColors.success,
@@ -4193,19 +4494,71 @@ class _PrepItemCard extends StatelessWidget {
     );
   }
 
+  // Dark text on solid amber: readable in sunlight and in dark mode.
   Widget _qtyBadge() => Container(
+        key: Key('prep-item-qty-${item.id}'),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: Colors.orange.shade100,
+          color: const Color(0xFFFFD54F),
           borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: const Color(0xFFB45309), width: 1.2),
         ),
         child: Text(
           item.quantityLabel,
-          style: TextStyle(
+          style: const TextStyle(
             fontWeight: FontWeight.w900,
-            fontSize: 13,
-            color: Colors.orange.shade900,
+            fontSize: 14,
+            color: Color(0xFF1C1917),
           ),
+        ),
+      );
+
+  /// Compact copyable barcode for the mobile metadata strip.
+  Widget _barcodeChip(BuildContext context, String barcode) {
+    return Material(
+      color: palette.background.withValues(alpha: 0.55),
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        key: Key('prep-item-barcode-${item.id}'),
+        onTap: () => _copyBarcode(context, barcode),
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              BarcodeIcon(size: 15, color: palette.muted),
+              const SizedBox(width: 4),
+              Text(
+                barcode,
+                textDirection: TextDirection.ltr,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontFamily: 'monospace',
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  fontWeight: FontWeight.w900,
+                  color: palette.onSurface,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(Icons.copy_rounded, size: 14, color: palette.accent),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _productName({required double fontSize}) => Text(
+        item.productName,
+        key: Key('prep-item-name-${item.id}'),
+        softWrap: true,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontWeight: FontWeight.w900,
+          height: 1.3,
+          decoration: isChecked ? TextDecoration.lineThrough : null,
+          color: isChecked ? palette.muted : palette.onSurface,
         ),
       );
 
@@ -4337,11 +4690,12 @@ class _PrepItemCard extends StatelessWidget {
     );
   }
 
+  /// Narrow phones: row 1 = checkbox · thumb · full name (never truncated);
+  /// row 2 = qty · barcode · stock · price.
   Widget _mobileBody(BuildContext context, String? barcode) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Top: checkbox + thumb + name + qty
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -4372,19 +4726,7 @@ class _PrepItemCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    item.productName,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w900,
-                      height: 1.25,
-                      decoration:
-                          isChecked ? TextDecoration.lineThrough : null,
-                      color: isChecked ? palette.muted : palette.onSurface,
-                    ),
-                  ),
+                  _productName(fontSize: 14.5),
                   if (item.hasOffer)
                     Padding(
                       padding: const EdgeInsets.only(top: 3),
@@ -4393,20 +4735,19 @@ class _PrepItemCard extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 6),
-            _qtyBadge(),
           ],
         ),
-        if (barcode != null && barcode.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          _barcodeRow(context, barcode),
-        ],
         const SizedBox(height: 8),
-        // Bottom: stock (start in RTL) + price (end)
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        Wrap(
+          key: Key('prep-item-meta-${item.id}'),
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            _stockBadge(),
+            _qtyBadge(),
+            if (barcode != null && barcode.isNotEmpty)
+              _barcodeChip(context, barcode),
+            if (item.stockLabel != null) _stockBadge(),
             _priceRow(fontSize: 14),
           ],
         ),
@@ -4498,18 +4839,7 @@ class _PrepItemCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    item.productName,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      decoration:
-                          isChecked ? TextDecoration.lineThrough : null,
-                      color: isChecked ? palette.muted : palette.onSurface,
-                    ),
-                  ),
+                  _productName(fontSize: 15),
                   if (item.hasOffer)
                     Padding(
                       padding: const EdgeInsets.only(top: 3),
@@ -4572,7 +4902,7 @@ class _PrepItemCard extends StatelessWidget {
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final mobile = constraints.maxWidth < 600;
+          final mobile = constraints.maxWidth < 520;
           return mobile
               ? _mobileBody(context, hasBarcode ? barcode : null)
               : _wideBody(context, hasBarcode ? barcode : null);

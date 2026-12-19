@@ -74,11 +74,12 @@ class _FakeService implements SystemAdminService {
       ];
 
   @override
-  Future<void> linkStaffProfile({
+  Future<StaffLinkResult> linkStaffProfile({
     required String staffId,
     String? email,
     bool clear = false,
-  }) async {}
+  }) async =>
+      const StaffLinkResult.linked();
 
   @override
   Future<void> deleteCustomer(int id) async {

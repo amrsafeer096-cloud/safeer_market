@@ -64,9 +64,13 @@ enum AdminPermission {
       'edit_orders',
       'تعديل الطلبات',
       AdminPermissionGroup.orderActions),
+  changePreparer(
+      'can_change_preparer',
+      'تغيير المحضر',
+      AdminPermissionGroup.orderActions),
   switchOrder(
       'can_switch_order',
-      'تغيير المحضر / تبديل الأوردر',
+      'تبديل الأوردر',
       AdminPermissionGroup.orderActions),
   holdOrder(
       'can_hold_order',
@@ -154,11 +158,16 @@ abstract final class StaffPermissionCatalog {
       column: orders,
       legacy: AdminPermission.searchOrders,
     ),
+    // Two independent grants: neither key implies the other.
     StaffPermissionItem(
       key: 'can_change_preparer',
-      label: 'تغيير المحضر / تبديل الأوردر',
+      label: 'تغيير المحضر',
       column: orders,
-      legacy: AdminPermission.switchOrder,
+    ),
+    StaffPermissionItem(
+      key: 'can_switch_order',
+      label: 'تبديل الأوردر',
+      column: orders,
     ),
     StaffPermissionItem(
       key: 'can_hold_order',
@@ -224,7 +233,8 @@ abstract final class StaffPermissionCatalog {
   static List<StaffPermissionItem> ofColumn(String column) =>
       [for (final item in items) if (item.column == column) item];
 
-  /// Role preset. Switch and hold stay off for every non-admin role.
+  /// Role preset. Change-preparer, switch, hold and search stay off for
+  /// preparers and drivers until an admin turns them on.
   static Set<String> defaultsForRole(String role) => switch (role) {
         'admin' => {for (final item in items) item.key},
         'taker' => const {
@@ -237,10 +247,7 @@ abstract final class StaffPermissionCatalog {
             'can_view_reports',
           },
         'driver' => const {'can_view_order_status'},
-        'preparer' => const {
-            'can_view_order_status',
-            'can_search_orders',
-          },
+        'preparer' => const {'can_view_order_status'},
         _ => const {},
       };
 }

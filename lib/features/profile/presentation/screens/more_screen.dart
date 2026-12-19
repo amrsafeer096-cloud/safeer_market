@@ -42,7 +42,10 @@ class MoreScreen extends ConsumerWidget {
 
     // سحب صلاحيات المستخدم لمعرفة هل هو موظف أم عميل
     final userRole = ref.watch(userRoleProvider).value;
-    final isStaff = userRole == UserRole.admin ||
+    final linkedStaff =
+        ref.watch(activeStaffLinkProvider).valueOrNull ?? false;
+    final isStaff = linkedStaff ||
+        userRole == UserRole.admin ||
         userRole == UserRole.warehouse ||
         userRole == UserRole.driver ||
         userRole == UserRole.cashier;

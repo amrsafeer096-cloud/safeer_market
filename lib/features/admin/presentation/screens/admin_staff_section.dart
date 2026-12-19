@@ -107,20 +107,36 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
           password: result.password,
         );
       }
+      String? linkWarning;
       if (staffId.isNotEmpty) {
         final email = result.email?.trim() ?? '';
         final hadEmail = (existing?.email ?? '').trim().isNotEmpty;
-        if (email.isNotEmpty) {
-          await service.linkStaffProfile(staffId: staffId, email: email);
-        } else if (hadEmail) {
-          await service.linkStaffProfile(staffId: staffId, clear: true);
+        final hadProfile = (existing?.profileId ?? '').trim().isNotEmpty;
+        try {
+          if (email.isNotEmpty) {
+            final link = await service.linkStaffProfile(
+              staffId: staffId,
+              email: email,
+            );
+            if (!link.ok) {
+              linkWarning = link.emailNotFound
+                  ? 'تم حفظ اسم المستخدم وكلمة المرور. لا يوجد حساب تطبيق بهذا البريد بعد، والدخول باسم المستخدم يعمل الآن.'
+                  : 'تم حفظ $_single. تعذّر ربط البريد.';
+            }
+          } else if (hadEmail || hadProfile) {
+            await service.linkStaffProfile(staffId: staffId, clear: true);
+          }
+        } catch (error) {
+          linkWarning =
+              'تم حفظ $_single. تعذّر ربط البريد: ${describeAdminError(error)}';
         }
       }
       ref.invalidate(adminStaffMembersProvider);
       if (mounted) {
         showAdminSnack(
           context,
-          existing == null ? 'تمت إضافة $_single' : 'تم حفظ التعديل',
+          linkWarning ??
+              (existing == null ? 'تمت إضافة $_single' : 'تم حفظ التعديل'),
         );
       }
     } catch (error) {
@@ -243,7 +259,7 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
                   key: const Key('staff-list'),
                   gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                     maxCrossAxisExtent: 460,
-                    mainAxisExtent: 176,
+                    mainAxisExtent: 214,
                     crossAxisSpacing: 12,
                     mainAxisSpacing: 12,
                   ),
@@ -299,6 +315,22 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
                                           style: TextStyle(
                                               fontSize: 12,
                                               color: palette.muted)),
+                                    Text(
+                                      (member.email ?? '').trim().isEmpty
+                                          ? 'دخول باسم المستخدم فقط — غير مربوط بإيميل'
+                                          : 'مربوط بإيميل: ${member.email}',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: (member.email ?? '')
+                                                .trim()
+                                                .isEmpty
+                                            ? palette.muted
+                                            : const Color(0xFF15803D),
+                                      ),
+                                    ),
                                   ],
                                 ),
                               ),
@@ -551,12 +583,13 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
                 controller: _email,
                 keyboardType: TextInputType.emailAddress,
                 textDirection: TextDirection.ltr,
-                decoration: InputDecoration(
-                  labelText: 'البريد الإلكتروني المرتبط',
+                decoration: const InputDecoration(
+                  labelText:
+                      'البريد الإلكتروني لربط حساب المتجر — اختياري',
                   hintText: 'user@example.com',
-                  helperText: widget.existing?.profileId != null
-                      ? 'مرتبط حالياً بحساب تطبيق'
-                      : 'اربط اسم المستخدم بحساب البريد لتوحيد الجلسة',
+                  helperMaxLines: 3,
+                  helperText:
+                      'إذا كان للمدير حساب في التطبيق بنفس الإيميل سيتم إظهار لوحة التحكم له تلقائياً.',
                 ),
                 validator: (v) {
                   final email = (v ?? '').trim();

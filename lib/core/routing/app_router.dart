@@ -54,6 +54,7 @@ import 'app_routes.dart';
 final appRouterProvider = Provider<GoRouter>((ref) {
   final role = ValueNotifier<UserRole?>(null);
   final staffLoggedIn = ValueNotifier<bool>(false);
+  final linkedStaff = ValueNotifier<bool>(false);
   // Onboarding is only for a first launch with no session: a signed-in user
   // (e.g. back from the web Google OAuth redirect) goes straight in.
   bool needsOnboarding() =>
@@ -71,6 +72,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       fireImmediately: true,
     )
     ..listen(
+      activeStaffLinkProvider,
+      (_, next) => linkedStaff.value = next.valueOrNull ?? false,
+      fireImmediately: true,
+    )
+    ..listen(
       isFirstLaunchProvider,
       (_, __) => firstLaunch.value = needsOnboarding(),
     )
@@ -80,11 +86,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     )
     ..onDispose(role.dispose)
     ..onDispose(firstLaunch.dispose)
-    ..onDispose(staffLoggedIn.dispose);
+    ..onDispose(staffLoggedIn.dispose)
+    ..onDispose(linkedStaff.dispose);
 
   return GoRouter(
     initialLocation: AppRoutes.splash,
-    refreshListenable: Listenable.merge([role, firstLaunch, staffLoggedIn]),
+    refreshListenable:
+        Listenable.merge([role, firstLaunch, staffLoggedIn, linkedStaff]),
     redirect: (context, state) =>
         onboardingRedirect(
           state.matchedLocation,
@@ -95,6 +103,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           state.matchedLocation,
           role.value,
           hasStaffSession: staffLoggedIn.value,
+          hasLinkedStaff: linkedStaff.value,
         ),
     routes: [
       GoRoute(
@@ -551,6 +560,7 @@ String? roleRedirect(
   String location,
   UserRole? role, {
   bool hasStaffSession = false,
+  bool hasLinkedStaff = false,
 }) {
   if (location == AppRoutes.splash ||
       location == AppRoutes.auth ||
@@ -571,6 +581,8 @@ String? roleRedirect(
   // Customers cannot open the admin area. Profile staff roles OR an active
   // dashboard staff session may stay on `/admin/...` (staff login gate).
   // Never auto-send staff/admins to the dashboard — they open it themselves.
-  if (!isStaffRole && !hasStaffSession && isStaffArea) return AppRoutes.home;
+  if (!isStaffRole && !hasStaffSession && !hasLinkedStaff && isStaffArea) {
+    return AppRoutes.home;
+  }
   return null;
 }

@@ -85,14 +85,21 @@ AdminPermission? topTabPermission(int menu) => switch (menu) {
 
 /// Role tabs intersected with granted menu permissions.
 ///
-/// Preparers / drivers keep their role tabs (they are not managed through
-/// cashier «الصلاحيات» rows). Takers must have each menu key enabled.
+/// Preparers / drivers keep their role tabs except «بحث», which needs
+/// `can_search_orders` on their staff row. Takers must have each menu key
+/// enabled.
 final staffAllowedMenusProvider = Provider<List<int>>((ref) {
   final staff = ref.watch(staffSessionProvider);
   if (staff == null) return const [];
   final roleTabs = staff.allowedTabs;
   if (staff.isAdmin) return roleTabs;
-  if (staff.isPreparer || staff.isDriver) return roleTabs;
+  if (staff.isPreparer || staff.isDriver) {
+    return [
+      for (final menu in roleTabs)
+        if (menu != 9 || staffAllows(staff, AdminPermission.searchOrders))
+          menu,
+    ];
+  }
 
   final allowed = <int>[];
   for (final menu in roleTabs) {
