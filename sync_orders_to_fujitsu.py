@@ -6527,6 +6527,117 @@ def process_fujitsu_sync_queue() -> int:
     return len(jobs)
 
 
+POS_WRITER_LOCK_PORTS = {"orders": 47811, "promos": 47812, "products": 47813}
+_pos_writer_lock_sockets: dict[str, Any] = {}
+
+
+def acquire_pos_writer_lock(name: str) -> bool:
+    """Single POS writer per machine: hold a localhost port for [name].
+
+    The Local Hub takes the same ports, so the hub and a standalone copy of
+    this script can never push to Fujitsu at the same time.
+    """
+    import socket
+
+    if name in _pos_writer_lock_sockets:
+        return True
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", POS_WRITER_LOCK_PORTS[name]))
+        sock.listen(1)
+    except OSError:
+        sock.close()
+        return False
+    _pos_writer_lock_sockets[name] = sock
+    return True
+
+
+def run_live_tick(state: dict[str, Any]) -> None:
+    """One round of the live bridge (shared by run_live_loop and the Local Hub)."""
+    try:
+        now_ts = time.time()
+        if now_ts - float(state.get("last_staff_sync") or 0.0) >= (
+            STAFF_SYNC_INTERVAL_SECONDS
+        ):
+            try:
+                conn = connect_sql()
+                try:
+                    cur = conn.cursor()
+                    pulled_p, pulled_d, pushed_p, pushed_d = sync_fujitsu_staff(
+                        cur
+                    )
+                    conn.commit()
+                    if pulled_p:
+                        log(f"👷 synced/updated {pulled_p} Fujitsu preparer(s)")
+                    if pulled_d:
+                        log(f"🛵 synced/updated {pulled_d} Fujitsu pilot(s)")
+                    if pushed_p:
+                        log(f"👷 pushed {pushed_p} new preparer(s) → hd_pickers")
+                    if pushed_d:
+                        log(f"🛵 pushed {pushed_d} new pilot(s) → sal_cashier")
+                except Exception:
+                    conn.rollback()
+                    raise
+                finally:
+                    conn.close()
+            except Exception as exc:
+                log(f"⚠️ staff/picker/pilot sync failed: {exc}")
+            state["last_staff_sync"] = now_ts
+
+        # Primary path: unified queue (ordered, idempotent).
+        try:
+            process_fujitsu_sync_queue()
+        except Exception:
+            traceback.print_exc()
+
+        # Legacy safety nets while queue migrates / for orphaned rows.
+        if _QUEUE_DISABLED:
+            pending = fetch_pending_orders()
+            if pending:
+                log(f"Found {len(pending)} order(s) awaiting Fujitsu sync")
+            for order in pending:
+                try:
+                    sync_one_order(order)
+                except Exception:
+                    traceback.print_exc()
+            try:
+                sync_edited_fujitsu_items()
+            except Exception:
+                traceback.print_exc()
+            try:
+                sync_substitutions()
+            except Exception:
+                traceback.print_exc()
+            try:
+                sync_status_and_cancellations()
+            except Exception:
+                traceback.print_exc()
+            try:
+                sync_preparer_reassignments()
+            except Exception:
+                traceback.print_exc()
+        else:
+            # Light catch-up for rows that never got a queue job.
+            try:
+                sync_edited_fujitsu_items()
+            except Exception:
+                traceback.print_exc()
+            try:
+                sync_substitutions()
+            except Exception:
+                traceback.print_exc()
+
+        try:
+            sync_fujitsu_status_to_supabase()
+        except Exception:
+            traceback.print_exc()
+        # Cashier auto-complete runs in start_cashier_fast_thread()
+        # every CASHIER_POLL_SECONDS — do not block it here.
+    except Exception as exc:
+        log(f"loop error: {exc}")
+        traceback.print_exc()
+
+
 def run_live_loop() -> None:
     log(
         "🚀 sync_orders_to_fujitsu started (Trusty parity + unified queue every "
@@ -6537,88 +6648,9 @@ def run_live_loop() -> None:
     except Exception as exc:
         log(f"⚠️ claimed invoice bootstrap failed: {exc}")
     start_cashier_fast_thread()
-    last_staff_sync = 0.0
+    state: dict[str, Any] = {"last_staff_sync": 0.0}
     while True:
-        try:
-            now_ts = time.time()
-            if now_ts - last_staff_sync >= STAFF_SYNC_INTERVAL_SECONDS:
-                try:
-                    conn = connect_sql()
-                    try:
-                        cur = conn.cursor()
-                        pulled_p, pulled_d, pushed_p, pushed_d = sync_fujitsu_staff(
-                            cur
-                        )
-                        conn.commit()
-                        if pulled_p:
-                            log(f"👷 synced/updated {pulled_p} Fujitsu preparer(s)")
-                        if pulled_d:
-                            log(f"🛵 synced/updated {pulled_d} Fujitsu pilot(s)")
-                        if pushed_p:
-                            log(f"👷 pushed {pushed_p} new preparer(s) → hd_pickers")
-                        if pushed_d:
-                            log(f"🛵 pushed {pushed_d} new pilot(s) → sal_cashier")
-                    except Exception:
-                        conn.rollback()
-                        raise
-                    finally:
-                        conn.close()
-                except Exception as exc:
-                    log(f"⚠️ staff/picker/pilot sync failed: {exc}")
-                last_staff_sync = now_ts
-
-            # Primary path: unified queue (ordered, idempotent).
-            try:
-                process_fujitsu_sync_queue()
-            except Exception:
-                traceback.print_exc()
-
-            # Legacy safety nets while queue migrates / for orphaned rows.
-            if _QUEUE_DISABLED:
-                pending = fetch_pending_orders()
-                if pending:
-                    log(f"Found {len(pending)} order(s) awaiting Fujitsu sync")
-                for order in pending:
-                    try:
-                        sync_one_order(order)
-                    except Exception:
-                        traceback.print_exc()
-                try:
-                    sync_edited_fujitsu_items()
-                except Exception:
-                    traceback.print_exc()
-                try:
-                    sync_substitutions()
-                except Exception:
-                    traceback.print_exc()
-                try:
-                    sync_status_and_cancellations()
-                except Exception:
-                    traceback.print_exc()
-                try:
-                    sync_preparer_reassignments()
-                except Exception:
-                    traceback.print_exc()
-            else:
-                # Light catch-up for rows that never got a queue job.
-                try:
-                    sync_edited_fujitsu_items()
-                except Exception:
-                    traceback.print_exc()
-                try:
-                    sync_substitutions()
-                except Exception:
-                    traceback.print_exc()
-
-            try:
-                sync_fujitsu_status_to_supabase()
-            except Exception:
-                traceback.print_exc()
-            # Cashier auto-complete runs in start_cashier_fast_thread()
-            # every CASHIER_POLL_SECONDS — do not block it here.
-        except Exception as exc:
-            log(f"loop error: {exc}")
-            traceback.print_exc()
+        run_live_tick(state)
         time.sleep(POLL_SECONDS)
 
 
@@ -6706,6 +6738,12 @@ def main(argv: Optional[list[str]] = None) -> None:
             conn.close()
         return
 
+    if not acquire_pos_writer_lock("orders"):
+        print(
+            "⛔ يوجد بالفعل ناقل طلبات فوجيتسو يعمل على هذا الجهاز "
+            "(local_hub أو نسخة أخرى من هذا السكريبت) — خروج لمنع التكرار."
+        )
+        return
     run_live_loop()
 
 

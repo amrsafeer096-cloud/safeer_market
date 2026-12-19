@@ -487,6 +487,28 @@ def process_pending(limit: int = 10) -> int:
     return len(jobs)
 
 
+_POS_WRITER_LOCK_PORT = 47812  # same port the Local Hub holds for promos
+_pos_writer_lock_socket = None
+
+
+def _acquire_pos_writer_lock() -> bool:
+    """Single promo writer per machine (shared with local_hub)."""
+    global _pos_writer_lock_socket
+    import socket
+
+    if _pos_writer_lock_socket is not None:
+        return True
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", _POS_WRITER_LOCK_PORT))
+        sock.listen(1)
+    except OSError:
+        sock.close()
+        return False
+    _pos_writer_lock_socket = sock
+    return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Safeer: bridge promo_programs → Fujitsu ترويج صنف"
@@ -498,6 +520,13 @@ def main() -> None:
         help="Only refresh next_prom_id into app_settings then exit",
     )
     args = parser.parse_args()
+
+    if not args.refresh_meta_only and not _acquire_pos_writer_lock():
+        print(
+            "⛔ مزامنة العروض تعمل بالفعل على هذا الجهاز "
+            "(local_hub أو نسخة أخرى) — خروج لمنع التكرار."
+        )
+        return
 
     # Refresh preview id on start.
     try:

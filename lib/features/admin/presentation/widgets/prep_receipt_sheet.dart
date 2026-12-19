@@ -7,6 +7,7 @@ import 'package:intl/intl.dart' hide TextDirection;
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../../core/backend/hub_backend.dart';
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../data/invoice_lookup_service.dart';
@@ -63,14 +64,29 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
   /// Live receipt straight from `order_items` (never the cached copy).
   Future<PrepReceipt> _fetchReceipt() async {
     final client = Supabase.instance.client;
-    final raw = await client.rpc(
-      'get_order_prep_receipt',
-      params: {'p_order_id': widget.orderId},
-    );
+    final hub = HubApi.instance;
+    Object? raw;
+    var fromHub = false;
+    if (hub.usable && hub.cloudKnownOffline) {
+      raw = await hub.get('/api/orders/${widget.orderId}/receipt');
+      fromHub = true;
+    } else {
+      try {
+        raw = await client.rpc(
+          'get_order_prep_receipt',
+          params: {'p_order_id': widget.orderId},
+        );
+      } catch (error) {
+        if (!hub.usable || !looksLikeNetworkError(error)) rethrow;
+        raw = await hub.get('/api/orders/${widget.orderId}/receipt');
+        fromHub = true;
+      }
+    }
     if (raw is! Map) {
       throw Exception('استجابة غير متوقعة من السيرفر');
     }
     final receipt = PrepReceipt.fromJson(Map<String, dynamic>.from(raw));
+    if (fromHub) return receipt;
     return enrichPrepReceiptProductMeta(client, receipt);
   }
 

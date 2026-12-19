@@ -53,7 +53,7 @@ class PhoneOrderColumn extends ConsumerWidget {
   });
 
   /// How long typing pauses before a search runs.
-  static const searchDebounce = Duration(milliseconds: 300);
+  static const searchDebounce = Duration(milliseconds: 200);
 
   final ValueChanged<String>? onPlaced;
   final bool splitLayout;

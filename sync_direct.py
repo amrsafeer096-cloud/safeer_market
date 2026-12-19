@@ -788,6 +788,20 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
+    # Single product/stock writer per machine (local_hub holds the same port).
+    import socket
+
+    _lock_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        _lock_socket.bind(("127.0.0.1", 47813))
+        _lock_socket.listen(1)
+    except OSError:
+        print(
+            "⛔ مزامنة الأصناف تعمل بالفعل على هذا الجهاز "
+            "(local_hub أو نسخة أخرى) — خروج لمنع التكرار."
+        )
+        raise SystemExit(1)
+
     _self_check_unit_stock()
     print(
         "🚀 تم تشغيل سكريبت سفير ماركت "

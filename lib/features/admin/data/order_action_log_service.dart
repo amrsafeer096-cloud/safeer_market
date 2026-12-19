@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/backend/hub_backend.dart';
 import '../domain/staff_session.dart';
 
 /// `order_action_logs.action_type` values.
@@ -78,20 +79,36 @@ Future<void> logOrderAction(
   String? newValue,
   String? reason,
 }) async {
+  final row = {
+    'order_id': orderId,
+    'action_type': actionType,
+    'actor_name': (staff?.name.trim().isNotEmpty ?? false)
+        ? staff!.name.trim()
+        : 'غير معروف',
+    'actor_role': staff?.role,
+    'actor_staff_id': staff?.id,
+    'previous_value': previousValue,
+    'new_value': newValue,
+    'reason': (reason == null || reason.trim().isEmpty) ? null : reason,
+  };
+  final hub = HubApi.instance;
+  if (hub.usable && hub.cloudKnownOffline) {
+    try {
+      await hub.post('/api/order-action-logs', row);
+    } catch (error) {
+      debugPrint('hub order_action_logs insert failed: $error');
+    }
+    return;
+  }
   try {
-    await client.from('order_action_logs').insert({
-      'order_id': orderId,
-      'action_type': actionType,
-      'actor_name': (staff?.name.trim().isNotEmpty ?? false)
-          ? staff!.name.trim()
-          : 'غير معروف',
-      'actor_role': staff?.role,
-      'actor_staff_id': staff?.id,
-      'previous_value': previousValue,
-      'new_value': newValue,
-      'reason': (reason == null || reason.trim().isEmpty) ? null : reason,
-    });
+    await client.from('order_action_logs').insert(row);
   } catch (error) {
+    if (hub.usable && looksLikeNetworkError(error)) {
+      try {
+        await hub.post('/api/order-action-logs', row);
+        return;
+      } catch (_) {}
+    }
     debugPrint('order_action_logs insert failed: $error');
   }
 }
@@ -101,12 +118,23 @@ Future<void> logOrderAction(
 final orderActionLogsProvider = FutureProvider.autoDispose
     .family<List<OrderActionLog>, ({String orderId, String stamp})>(
         (ref, key) async {
-  final rows = await Supabase.instance.client
-      .from('order_action_logs')
-      .select()
-      .eq('order_id', key.orderId)
-      .order('created_at', ascending: false)
-      .limit(100);
+  final hub = HubApi.instance;
+  List<dynamic> rows;
+  if (hub.usable && hub.cloudKnownOffline) {
+    rows = await hub.list('/api/orders/${key.orderId}/logs');
+  } else {
+    try {
+      rows = await Supabase.instance.client
+          .from('order_action_logs')
+          .select()
+          .eq('order_id', key.orderId)
+          .order('created_at', ascending: false)
+          .limit(100);
+    } catch (error) {
+      if (!hub.usable || !looksLikeNetworkError(error)) rethrow;
+      rows = await hub.list('/api/orders/${key.orderId}/logs');
+    }
+  }
   return [
     for (final row in rows) OrderActionLog.fromRow(Map<String, dynamic>.from(row)),
   ];

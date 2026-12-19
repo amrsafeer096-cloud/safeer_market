@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/backend/hub_backend.dart';
 import '../../catalog/domain/main_categories.dart';
 import '../../home/data/models/product_model.dart';
 import '../../home/domain/entities/product.dart';
@@ -66,8 +67,21 @@ class ProductsLocalCache {
     _loading = true;
     try {
       final rows = <Map<String, dynamic>>[];
+      final hub = HubApi.instance;
+      if (hub.usable) {
+        try {
+          rows.addAll(await hub.list(
+            '/api/products/snapshot',
+            timeout: const Duration(seconds: 30),
+          ));
+        } catch (error) {
+          debugPrint('ProductsLocalCache hub snapshot failed: $error');
+          rows.clear();
+        }
+      }
       var from = 0;
-      while (true) {
+      final fromCloud = rows.isEmpty;
+      while (fromCloud) {
         final page = await _client
             .from('products')
             .select(_select)

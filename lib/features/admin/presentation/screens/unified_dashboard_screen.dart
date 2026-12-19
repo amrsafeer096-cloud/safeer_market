@@ -8,6 +8,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../../core/audio/app_sound_service.dart';
+import '../../../../core/backend/hub_backend.dart';
+import '../../../../core/backend/hub_status_pill.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/constants/app_currency.dart';
@@ -160,6 +162,19 @@ class LiveOrdersNotifier
     final dayStart = BusinessDay.start();
     _scopedDayStart = dayStart;
     final cutoff = dayStart.toUtc().toIso8601String();
+    final hub = HubApi.instance;
+    if (hub.usable) {
+      try {
+        final list = await hub.list('/api/orders', query: {
+          'since': cutoff,
+          'limit': '$_limit',
+        });
+        _hitLimit = list.length >= _limit;
+        return list;
+      } catch (error) {
+        debugPrint('hub orders fetch failed, using cloud: $error');
+      }
+    }
     final rows = await client
         .from('orders')
         // `order_items(count)`: the item lines set each order's allowed prep
@@ -200,6 +215,22 @@ class LiveOrdersNotifier
       onReconnect: () => ensureRealtimeAuth(client),
       disconnectedPollInterval: const Duration(seconds: 20),
       subscribe: (onData, onError) {
+        if (HubApi.instance.usable) {
+          // LAN hub: cheap local poll instead of a cloud WebSocket.
+          var busy = false;
+          final timer = Timer.periodic(const Duration(seconds: 2), (_) async {
+            if (busy) return;
+            busy = true;
+            try {
+              onData(await _fetchScoped(client));
+            } catch (error) {
+              debugPrint('hub live poll failed: $error');
+            } finally {
+              busy = false;
+            }
+          });
+          return timer.cancel;
+        }
         // Channel ticks only — never use `.stream()` (it dumps the whole table).
         late final RealtimeChannel channel;
         Future<void> push() async {
@@ -1380,25 +1411,37 @@ class _UnifiedDashboardScreenState
                     const TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
               ),
               const SizedBox(height: 3),
-              Container(
-                key: const Key('active-staff-badge'),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.35),
+              Wrap(
+                spacing: 6,
+                runSpacing: 3,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Container(
+                    key: const Key('active-staff-badge'),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Text(
+                      staffSession.activeBadgeLabel,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        height: 1.2,
+                      ),
+                    ),
                   ),
-                ),
-                child: Text(
-                  staffSession.activeBadgeLabel,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    height: 1.2,
+                  HubStatusPill(
+                    onSynced: () => unawaited(
+                      ref.read(liveOrdersProvider.notifier).refresh(),
+                    ),
                   ),
-                ),
+                ],
               ),
             ],
           ),
@@ -1998,10 +2041,7 @@ class _OrdersList extends ConsumerWidget {
                               patch['hold_started_at'] = null;
                             }
                             try {
-                              await Supabase.instance.client
-                                  .from('orders')
-                                  .update(patch)
-                                  .eq('id', orderId);
+                              await updateOrderRow(Supabase.instance.client, orderId, patch);
                               unawaited(logOrderAction(
                                 Supabase.instance.client,
                                 orderId: orderId,
@@ -2092,13 +2132,27 @@ class _OrderQuickSearchBarState extends ConsumerState<_OrderQuickSearchBar> {
     text: ref.read(orderQuickSearchQueryProvider),
   );
 
+  Timer? _debounce;
+
   @override
   void dispose() {
+    _debounce?.cancel();
     _controller.dispose();
     super.dispose();
   }
 
+  /// Filters the in-memory list once typing pauses (~200ms) so every
+  /// keystroke does not rebuild the whole orders column.
+  void _onChanged(String value) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 200), () {
+      if (!mounted) return;
+      ref.read(orderQuickSearchQueryProvider.notifier).state = value;
+    });
+  }
+
   void _close() {
+    _debounce?.cancel();
     _controller.clear();
     ref.read(orderQuickSearchQueryProvider.notifier).state = '';
     ref.read(orderQuickSearchOpenProvider.notifier).state = false;
@@ -2119,8 +2173,7 @@ class _OrderQuickSearchBarState extends ConsumerState<_OrderQuickSearchBar> {
               controller: _controller,
               autofocus: true,
               textInputAction: TextInputAction.search,
-              onChanged: (value) =>
-                  ref.read(orderQuickSearchQueryProvider.notifier).state = value,
+              onChanged: _onChanged,
               decoration: InputDecoration(
                 isDense: true,
                 hintText: 'بحث بالهاتف / الشارع / العميل...',
@@ -3178,9 +3231,9 @@ class _OrderDetailsView extends ConsumerWidget {
                 final id = order['id'].toString();
                 final previous =
                     (order['status'] ?? 'out_for_delivery').toString();
-                await Supabase.instance.client.from('orders').update({
+                await updateOrderRow(Supabase.instance.client, id, <String, dynamic>{
                   'status': OrderStatus.delivered.value,
-                }).eq('id', id);
+                });
                 dispatchOrderPush(
                   Supabase.instance.client,
                   orderId: id,
@@ -3283,10 +3336,7 @@ class _OrderDetailsView extends ConsumerWidget {
       if (existing?['prep_started_at'] != null) {
         patch.remove('prep_started_at');
       }
-      await Supabase.instance.client
-          .from('orders')
-          .update(patch)
-          .eq('id', orderId);
+      await updateOrderRow(Supabase.instance.client, orderId, patch);
       dispatchOrderPush(
         Supabase.instance.client,
         orderId: orderId,
@@ -3318,12 +3368,12 @@ class _OrderDetailsView extends ConsumerWidget {
     final staff = ref.read(staffSessionProvider);
     final client = Supabase.instance.client;
     try {
-      await client.from('orders').update({
+      await updateOrderRow(client, '${order['id']}', <String, dynamic>{
         'is_switched': true,
         'switch_reason': reason.isEmpty ? null : reason,
         'last_switched_by': staff?.name,
         'last_switched_at': DateTime.now().toUtc().toIso8601String(),
-      }).eq('id', order['id']);
+      });
       unawaited(logOrderAction(
         client,
         orderId: '${order['id']}',
@@ -3365,10 +3415,7 @@ class _OrderDetailsView extends ConsumerWidget {
         patch['is_on_hold'] = false;
         patch['hold_started_at'] = null;
       }
-      await Supabase.instance.client
-          .from('orders')
-          .update(patch)
-          .eq('id', orderId);
+      await updateOrderRow(Supabase.instance.client, orderId, patch);
       unawaited(logOrderAction(
         Supabase.instance.client,
         orderId: orderId,
@@ -3404,11 +3451,11 @@ class _OrderDetailsView extends ConsumerWidget {
     if (reason == null) return;
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await Supabase.instance.client.from('orders').update({
+      await updateOrderRow(Supabase.instance.client, '${order['id']}', <String, dynamic>{
         'is_on_hold': true,
         'hold_reason': reason.isEmpty ? null : reason,
         'hold_started_at': DateTime.now().toUtc().toIso8601String(),
-      }).eq('id', order['id']);
+      });
       unawaited(logOrderAction(
         Supabase.instance.client,
         orderId: '${order['id']}',
@@ -3435,11 +3482,11 @@ class _OrderDetailsView extends ConsumerWidget {
   ) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await Supabase.instance.client.from('orders').update({
+      await updateOrderRow(Supabase.instance.client, '${order['id']}', <String, dynamic>{
         'total_hold_seconds': orderHoldSeconds(order),
         'is_on_hold': false,
         'hold_started_at': null,
-      }).eq('id', order['id']);
+      });
       unawaited(logOrderAction(
         Supabase.instance.client,
         orderId: '${order['id']}',
@@ -3528,10 +3575,7 @@ class _OrderDetailsView extends ConsumerWidget {
           staff!.profileId!.isNotEmpty) {
         driverPatch['driver_id'] = staff.profileId;
       }
-      await Supabase.instance.client
-          .from('orders')
-          .update(driverPatch)
-          .eq('id', orderId);
+      await updateOrderRow(Supabase.instance.client, orderId, driverPatch);
       dispatchOrderPush(
         Supabase.instance.client,
         orderId: orderId,
@@ -3614,10 +3658,7 @@ class _OrderDetailsView extends ConsumerWidget {
       if (reason.isNotEmpty) {
         patch['cancellation_reason'] = reason;
       }
-      await Supabase.instance.client
-          .from('orders')
-          .update(patch)
-          .eq('id', orderId);
+      await updateOrderRow(Supabase.instance.client, orderId, patch);
       dispatchOrderPush(
         Supabase.instance.client,
         orderId: orderId,
@@ -3744,12 +3785,12 @@ class _OrderDetailsView extends ConsumerWidget {
     final previous =
         previousPreparerName.trim().isEmpty ? null : previousPreparerName.trim();
     try {
-      await client.from('orders').update({
+      await updateOrderRow(client, orderId, <String, dynamic>{
         'preparer_name': newPreparerName,
         'last_preparer_changed_by': staff?.name,
         'last_preparer_changed_at': DateTime.now().toUtc().toIso8601String(),
         'last_preparer_from': previous,
-      }).eq('id', orderId);
+      });
       unawaited(logOrderAction(
         client,
         orderId: orderId,
@@ -3838,10 +3879,7 @@ class _OrderDetailsView extends ConsumerWidget {
                             if (existing?['prep_started_at'] != null) {
                               patch.remove('prep_started_at');
                             }
-                            await Supabase.instance.client
-                                .from('orders')
-                                .update(patch)
-                                .eq('id', orderId);
+                            await updateOrderRow(Supabase.instance.client, orderId, patch);
                             dispatchOrderPush(
                               Supabase.instance.client,
                               orderId: orderId,
@@ -4123,7 +4161,7 @@ class _AdminForceFinishPrepButton extends ConsumerWidget {
         final done = DateTime.now().toUtc();
         final holdSecs = orderHoldSeconds(order, done);
         final net = orderNetPrepDuration(order, completedAt: done);
-        await Supabase.instance.client.from('orders').update({
+        await updateOrderRow(Supabase.instance.client, '${order['id']}', <String, dynamic>{
           'prep_completed_at': done.toIso8601String(),
           'status': OrderStatus.readyForDelivery.value,
           'is_switched': false,
@@ -4132,7 +4170,7 @@ class _AdminForceFinishPrepButton extends ConsumerWidget {
           'hold_started_at': null,
           'total_hold_seconds': holdSecs,
           if (net != null) 'prep_duration_seconds': net.inSeconds,
-        }).eq('id', order['id']);
+        });
         messenger.showSnackBar(SnackBar(
             content: Text(l10n.adminPreparationFinished),
             backgroundColor: AppColors.success));
@@ -4267,11 +4305,11 @@ class _AdminDriverAssignerState extends ConsumerState<_AdminDriverAssigner> {
     try {
       final orderId = widget.order['id'].toString();
       final previous = (widget.order['status'] ?? 'preparing').toString();
-      await Supabase.instance.client.from('orders').update({
+      await updateOrderRow(Supabase.instance.client, orderId, <String, dynamic>{
         'driver_name': selectedDriver,
         if (widget.startDelivery)
           'status': OrderStatus.readyForDelivery.value,
-      }).eq('id', orderId);
+      });
       if (widget.startDelivery) {
         dispatchOrderPush(
           Supabase.instance.client,

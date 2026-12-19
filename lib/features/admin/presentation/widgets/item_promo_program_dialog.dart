@@ -212,9 +212,12 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     }
   }
 
+  /// Bumped per search; a response is applied only if it is still the latest.
+  int _searchRequestId = 0;
+
   void _scheduleSearch() {
     _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 150), () {
+    _searchDebounce = Timer(const Duration(milliseconds: 200), () {
       unawaited(_runSearch());
     });
   }
@@ -533,6 +536,8 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
   }
 
   Future<void> _runSearch() async {
+    final requestId = ++_searchRequestId;
+    bool stale() => !mounted || requestId != _searchRequestId;
     final trimmed = _searchCtrl.text.trim();
     final category = _category;
     final broad = _allowEmptyQuery ||
@@ -567,7 +572,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
         );
         hits = [for (final product in hits) if (_matchesUnit(product)) product];
       }
-      if (!mounted) return;
+      if (stale()) return;
       setState(() {
         _searchHits = hits;
         _searchNote = hits.length >= 500 ? 'عرض أول 500 صنف' : null;
@@ -576,9 +581,9 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
         );
       });
     } catch (e) {
-      _toast('تعذر البحث: $e');
+      if (!stale()) _toast('تعذر البحث: $e');
     } finally {
-      if (mounted) setState(() => _searching = false);
+      if (!stale()) setState(() => _searching = false);
     }
   }
 

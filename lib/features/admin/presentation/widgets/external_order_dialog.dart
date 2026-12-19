@@ -115,8 +115,12 @@ class _ExternalOrderDialogState extends ConsumerState<_ExternalOrderDialog> {
     }
   }
 
+  /// Bumped per keystroke; only the latest in-flight lookup may set results.
+  int _searchRequestId = 0;
+
   void _onSearchChanged() {
     _searchDebounce?.cancel();
+    final requestId = ++_searchRequestId;
     final q = _searchCtrl.text.trim();
     if (q.length < 2) {
       setState(() {
@@ -126,17 +130,17 @@ class _ExternalOrderDialogState extends ConsumerState<_ExternalOrderDialog> {
       return;
     }
     setState(() => _searching = true);
-    _searchDebounce = Timer(const Duration(milliseconds: 320), () async {
+    _searchDebounce = Timer(const Duration(milliseconds: 200), () async {
       try {
         final list =
             await ref.read(phoneOrdersRepositoryProvider).searchCustomers(q);
-        if (!mounted || _searchCtrl.text.trim() != q) return;
+        if (!mounted || requestId != _searchRequestId) return;
         setState(() {
           _matches = list;
           _searching = false;
         });
       } catch (_) {
-        if (!mounted) return;
+        if (!mounted || requestId != _searchRequestId) return;
         setState(() {
           _matches = const [];
           _searching = false;

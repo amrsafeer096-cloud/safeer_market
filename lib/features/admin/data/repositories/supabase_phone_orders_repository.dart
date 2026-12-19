@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../../core/backend/hub_backend.dart';
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/network/postgrest_helpers.dart';
 import '../../../auth/domain/customer_phone.dart';
@@ -33,6 +34,19 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
   Future<List<PhoneOrderCustomer>> searchCustomers(String query) async {
     final trimmed = query.trim();
     if (trimmed.length < 2) return const [];
+    final hub = HubApi.instance;
+    if (hub.usable) {
+      // LAN mirror (FTS5 trigram) — local speed, works without internet.
+      try {
+        final rows = await hub.list(
+          '/api/search/customers',
+          query: {'q': trimmed, 'limit': '20'},
+        );
+        return [for (final row in rows) _toCustomer(row)];
+      } catch (error) {
+        debugPrint('hub customer search failed, using cloud: $error');
+      }
+    }
     final rows = await _rpc(
       'search_phone_order_customers',
       {'p_query': trimmed, 'p_limit': 20},
@@ -359,6 +373,22 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
     bool isSupplemental = false,
     String? clientRequestId,
   }) async {
+    final hub = HubApi.instance;
+    if (hub.usable && hub.cloudKnownOffline) {
+      if (paymentMethod.needsReceipt) {
+        throw const PhoneOrderFailure(kOfflineMediaMessage);
+      }
+      return _placeOrderViaHub(
+        customer: customer,
+        lines: lines,
+        deliveryFee: deliveryFee,
+        paymentMethod: paymentMethod,
+        receiptUrl: null,
+        isSupplemental: isSupplemental,
+        clientRequestId: clientRequestId,
+      );
+    }
+
     String? receiptUrl;
     if (paymentMethod.needsReceipt) {
       if (receipt == null) {
@@ -423,7 +453,25 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
           throw PhoneOrderFailure(_message(error));
         }
       }
-    } catch (_) {
+    } catch (error) {
+      // Internet dropped mid-submit: hand the order to the LAN hub only when
+      // the hub confirms the cloud is unreachable. The same client request id
+      // lets the hub drop its copy if the RPC had landed after all.
+      if (hub.usable &&
+          clientRequestId != null &&
+          looksLikeNetworkError(error) &&
+          !(await hub.health()).cloudOnline &&
+          hub.lastHealth?.reachable == true) {
+        return _placeOrderViaHub(
+          customer: customer,
+          lines: lines,
+          deliveryFee: deliveryFee,
+          paymentMethod: paymentMethod,
+          receiptUrl: receiptUrl,
+          isSupplemental: isSupplemental,
+          clientRequestId: clientRequestId,
+        );
+      }
       if (receiptUrl != null) await _removeReceipt(receiptUrl);
       rethrow;
     }
@@ -431,6 +479,54 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
       throw PhoneOrderFailure(L10n.current.phoneOrderFailed('$orderId'));
     }
     return orderId;
+  }
+
+  Future<String> _placeOrderViaHub({
+    required PhoneOrderCustomer customer,
+    required List<PhoneOrderLine> lines,
+    required double deliveryFee,
+    required PhoneOrderPayment paymentMethod,
+    required String? receiptUrl,
+    required bool isSupplemental,
+    required String? clientRequestId,
+  }) async {
+    try {
+      final raw = await HubApi.instance.post('/api/orders', {
+        'user_id': customer.userId,
+        'pos_customer_id': customer.posCustomerId,
+        'customer_name': customer.fullName,
+        'customer_phone': customer.phone,
+        'address': customer.address,
+        'area': customer.zone,
+        'items': [
+          for (final line in lines)
+            {
+              'product_id': line.product.id,
+              'quantity': line.quantity,
+              if (line.weightInGrams case final grams?)
+                'weight_in_grams': grams,
+              if (line.trimmedNotes case final note?) 'notes': note,
+            },
+        ],
+        'delivery_fee': deliveryFee,
+        'payment_method': paymentMethod.value,
+        if (receiptUrl != null) 'receipt_url': receiptUrl,
+        if (customer.fujitsuAddressId != null)
+          'fujitsu_address_id': customer.fujitsuAddressId,
+        if (isSupplemental) ...{
+          'is_supplemental': true,
+          'admin_note': 'طلب ملحق',
+        },
+        if (clientRequestId != null) 'client_request_id': clientRequestId,
+      });
+      final id = raw is Map ? '${raw['id'] ?? ''}' : '';
+      if (id.isEmpty) {
+        throw PhoneOrderFailure(L10n.current.phoneOrderFailed('$raw'));
+      }
+      return id;
+    } on HubApiException catch (error) {
+      throw PhoneOrderFailure(error.message);
+    }
   }
 
   @override

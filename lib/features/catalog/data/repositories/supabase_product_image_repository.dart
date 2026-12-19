@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../../core/backend/hub_backend.dart';
 import '../../../../core/l10n/l10n.dart';
 import '../../../home/domain/entities/product.dart';
 
@@ -22,6 +23,9 @@ class SupabaseProductImageRepository {
     required Uint8List bytes,
     required String fileExtension,
   }) async {
+    if (HubApi.instance.cloudKnownOffline) {
+      throw const ProductImageFailure(kOfflineMediaMessage);
+    }
     final ext = switch (fileExtension.toLowerCase()) {
       'png' => 'png',
       'webp' => 'webp',

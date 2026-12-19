@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../../core/backend/hub_backend.dart';
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/notifications/order_push_dispatcher.dart';
 import '../../domain/entities/admin_order.dart';
@@ -66,19 +67,33 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
         'products(name, image_url, barcode, pos_item_ean, unit, pieces, price, '
         'discount_price, is_weight_based, stock_quantity)';
 
+    final hub = HubApi.instance;
     List<dynamic> rows;
-    try {
-      rows = await _client
-          .from('order_items')
-          .select(withPrepared)
-          .eq('order_id', orderId);
-    } on PostgrestException catch (error) {
-      final msg = error.message.toLowerCase();
-      if (!msg.contains('is_prepared')) rethrow;
-      rows = await _client
-          .from('order_items')
-          .select(withoutPrepared)
-          .eq('order_id', orderId);
+    if (hub.usable && hub.cloudKnownOffline) {
+      rows = await hub.list('/api/orders/$orderId/items');
+    } else {
+      try {
+        try {
+          rows = await _client
+              .from('order_items')
+              .select(withPrepared)
+              .eq('order_id', orderId);
+        } on PostgrestException catch (error) {
+          final msg = error.message.toLowerCase();
+          if (!msg.contains('is_prepared')) rethrow;
+          rows = await _client
+              .from('order_items')
+              .select(withoutPrepared)
+              .eq('order_id', orderId);
+        }
+        // Hub-created order not uploaded yet: its lines live on the hub only.
+        if (rows.isEmpty && hub.usable) {
+          rows = await hub.list('/api/orders/$orderId/items');
+        }
+      } catch (error) {
+        if (!hub.usable || !looksLikeNetworkError(error)) rethrow;
+        rows = await hub.list('/api/orders/$orderId/items');
+      }
     }
 
     final items = <AdminOrderItem>[];
@@ -224,6 +239,28 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
 
   @override
   Future<void> setItemPrepared(String itemId, bool prepared) async {
+    final hub = HubApi.instance;
+    Future<void> viaHub() async {
+      try {
+        await hub.patch(
+          '/api/order-items/$itemId/prepared',
+          {'prepared': prepared},
+        );
+      } on HubApiException catch (error) {
+        throw AdminFailure(error.message);
+      }
+    }
+
+    if (hub.usable && hub.cloudKnownOffline) return viaHub();
+    try {
+      await _setItemPreparedCloud(itemId, prepared);
+    } catch (error) {
+      if (hub.usable && looksLikeNetworkError(error)) return viaHub();
+      rethrow;
+    }
+  }
+
+  Future<void> _setItemPreparedCloud(String itemId, bool prepared) async {
     try {
       await _client.rpc(
         'set_order_item_prepared',

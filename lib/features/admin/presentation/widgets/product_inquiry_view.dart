@@ -29,7 +29,7 @@ class ProductInquiryView extends ConsumerStatefulWidget {
   /// «رجوع للعملاء».
   final VoidCallback onExit;
 
-  static const searchDebounce = Duration(milliseconds: 300);
+  static const searchDebounce = Duration(milliseconds: 200);
 
   @override
   ConsumerState<ProductInquiryView> createState() => _ProductInquiryViewState();

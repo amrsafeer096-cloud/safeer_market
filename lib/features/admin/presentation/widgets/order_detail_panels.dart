@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../../core/backend/hub_backend.dart';
+
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/network/supabase_providers.dart';
 import '../../../../core/theme/app_colors.dart';
@@ -84,9 +86,9 @@ Future<void> saveOrderAdminNote(
 }) async {
   final trimmed = note?.trim();
   try {
-    await ref.read(supabaseClientProvider).from('orders').update({
+    await updateOrderRow(ref.read(supabaseClientProvider), orderId, <String, dynamic>{
       'admin_note': (trimmed == null || trimmed.isEmpty) ? null : trimmed,
-    }).eq('id', orderId);
+    });
     if (!context.mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()

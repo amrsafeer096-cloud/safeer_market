@@ -6,9 +6,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../../core/backend/hub_backend.dart';
 import '../../../../core/network/supabase_providers.dart';
 import '../../../../core/notifications/push_notification_service.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
+import '../../domain/admin_permissions.dart';
 import '../../domain/staff_session.dart';
 
 const _staffSessionKey = 'safeer_staff_session_v1';
@@ -37,6 +39,7 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
 
   Future<void> _restore() async {
     try {
+      await HubApi.instance.loadToken();
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_staffSessionKey);
       if (raw == null || raw.isEmpty) return;
@@ -79,6 +82,7 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
     await _stopPermissionWatch();
     state = null;
     await _persist(null);
+    await HubApi.instance.setToken(null);
   }
 
   Future<void> _stopPermissionWatch() async {
@@ -150,6 +154,18 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
     } catch (error) {
       debugPrint('staff permissions refresh failed: $error');
       if (state?.id != staffId) return;
+      final hub = HubApi.instance;
+      if (hub.usable) {
+        try {
+          final keys = _expandHubPermissions((await hub.permissions()).toList());
+          if (state?.id != staffId) return;
+          state = state!.copyWith(permissionKeys: keys, permissionsLoaded: true);
+          return;
+        } catch (hubError) {
+          debugPrint('hub permissions fallback failed: $hubError');
+          if (state?.id != staffId) return;
+        }
+      }
       // Fail closed: an unread or failed load must not keep old grants.
       state = state!.copyWith(
         permissionKeys: const {},
@@ -219,6 +235,71 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
     await _clearLocalMemoryAndPrefs();
     unawaited(_syncPushRole(null));
 
+    // LAN hub: verify locally first so the shift opens without internet.
+    final hub = HubApi.instance;
+    Map<String, dynamic>? hubStaff;
+    if (hub.enabled) {
+      try {
+        hubStaff = await hub.staffLogin(username.trim(), password);
+      } catch (error) {
+        debugPrint('hub staff login failed: $error');
+      }
+    }
+
+    try {
+      return await _loginCloud(client, username: username, password: password);
+    } on StaffLoginFailure catch (error) {
+      if (hubStaff == null || _isCredentialFailure(error)) rethrow;
+      debugPrint('cloud staff login unavailable, using hub: $error');
+      return _openHubSession(client, hubStaff, username);
+    } catch (error) {
+      if (hubStaff == null) rethrow;
+      debugPrint('cloud staff login unavailable, using hub: $error');
+      return _openHubSession(client, hubStaff, username);
+    }
+  }
+
+  static bool _isCredentialFailure(StaffLoginFailure error) =>
+      error.message.contains('غير صحيحة') || error.message.contains('معطّل');
+
+  Future<StaffSession> _openHubSession(
+    SupabaseClient client,
+    Map<String, dynamic> row,
+    String username,
+  ) async {
+    final session = StaffSession(
+      id: '${row['id']}',
+      name: '${row['name'] ?? ''}',
+      role: '${row['role'] ?? ''}',
+      username: '${row['username'] ?? username.trim()}',
+      phone: row['phone']?.toString(),
+      profileId: row['profile_id']?.toString(),
+      deviceUserId: client.auth.currentUser?.id,
+    );
+    state = session.copyWith(
+      permissionKeys: _expandHubPermissions(row['permissions']),
+      permissionsLoaded: true,
+    );
+    await _persist(state);
+    return state ?? session;
+  }
+
+  static Set<String> _expandHubPermissions(Object? raw) {
+    final keys = <String>{
+      for (final key in (raw as List? ?? const [])) '$key',
+    };
+    if (keys.remove('__all__')) {
+      keys.addAll(AdminPermission.values.map((p) => p.key));
+      keys.addAll(StaffPermissionCatalog.items.map((i) => i.key));
+    }
+    return keys;
+  }
+
+  Future<StaffSession> _loginCloud(
+    SupabaseClient client, {
+    required String username,
+    required String password,
+  }) async {
     try {
       final rows = await client.rpc(
         'staff_login',

@@ -1,0 +1,495 @@
+"""FastAPI app: LAN API (`/api/*`) + Flutter web build (`/`)."""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+import time
+import traceback
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+
+from . import VERSION
+from .arabic import phone_digits, search_tokens
+from .auth import LoginError, TokenSigner, authenticate, normalize_role, permission_keys
+from .bridge_host import BridgeHost
+from .cloud import Cloud
+from .config import Settings, load_settings
+from .db import HubDB
+from .orders_service import OrderError, OrdersService
+from .outbox import OutboxWorker
+from .pull import Mirror
+
+
+def lan_ipv4_addresses() -> list[str]:
+    ips: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ips.add(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    return sorted(ip for ip in ips if not ip.startswith("127.") and not ip.startswith("169.254."))
+
+
+class Hub:
+    def __init__(self, settings: Settings) -> None:
+        self.s = settings
+        self.db = HubDB(settings.db_path)
+        self.cloud = Cloud(settings)
+        self.orders = OrdersService(self.db)
+        self.mirror = Mirror(settings, self.db, self.cloud)
+        self.bridge = BridgeHost(settings, self.db, self.cloud, self.orders)
+        self.outbox = OutboxWorker(
+            self.db,
+            self.cloud,
+            dry_run=settings.dry_run,
+            pos_bridge_enabled=settings.run_orders_bridge,
+            bridge_call=self.bridge.replay_bridge_call,
+        )
+        self.tokens = TokenSigner(self.db, settings.session_secret)
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self.started_at = time.time()
+
+    def start(self) -> None:
+        threading.Thread(target=self._sync_loop, daemon=True, name="hub-sync").start()
+        self.bridge.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        self.bridge.stop()
+
+    def trigger_sync(self) -> None:
+        self._wake.set()
+
+    def _sync_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                if not self.cloud.online and not self.cloud.in_backoff():
+                    self.cloud.probe()
+                if self.cloud.online:
+                    # Upstream first so fresh local edits win over the pull.
+                    self.outbox.flush()
+                    self.mirror.safe_tick()
+                    self.outbox.flush()
+            except Exception:
+                traceback.print_exc()
+            self._wake.wait(self.s.pull_interval)
+            self._wake.clear()
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "version": VERSION,
+            "mode": "hub",
+            "dry_run": self.s.dry_run,
+            "cloud_online": bool(self.cloud.online),
+            "cloud_error": self.cloud.last_error,
+            "fujitsu_online": self.bridge.fujitsu_online,
+            "fujitsu_checked_at": self.bridge.fujitsu_checked_at,
+            "pending_outbox_count": self.db.pending_outbox_count(),
+            "last_cloud_sync_at": self.db.get_state("last_cloud_sync_ok_at"),
+            "last_pull_at": self.db.get_state("last_pull_at"),
+            "mirror_ready": self.mirror.bootstrapped,
+            "bridge_loops": self.bridge.loops,
+            "lan_urls": [f"http://{ip}:{self.s.port}" for ip in lan_ipv4_addresses()],
+            "uptime_seconds": int(time.time() - self.started_at),
+        }
+
+
+HUB: Optional[Hub] = None
+
+
+def hub() -> Hub:
+    assert HUB is not None, "hub not started"
+    return HUB
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):  # type: ignore[no-untyped-def]
+    global HUB
+    HUB = Hub(load_settings())
+    HUB.start()
+    try:
+        yield
+    finally:
+        HUB.stop()
+
+
+app = FastAPI(title="Safeer Local Hub", version=VERSION, lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.exception_handler(OrderError)
+async def _order_error(_req: Request, exc: OrderError) -> JSONResponse:
+    return JSONResponse(
+        {"error": exc.code, "message": exc.message}, status_code=exc.status
+    )
+
+
+def require_staff(
+    authorization: Optional[str] = Header(default=None),
+    x_hub_token: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    token = x_hub_token
+    if not token and authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    body = hub().tokens.verify(token)
+    if body is None:
+        raise HTTPException(status_code=401, detail="hub_session_required")
+    return body
+
+
+# ====================================================================== API
+@app.get("/api/health")
+def api_health() -> dict[str, Any]:
+    return hub().health()
+
+
+@app.post("/api/auth/staff-login")
+def api_staff_login(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    h = hub()
+    try:
+        staff = authenticate(h.db, str(body.get("username") or ""), str(body.get("password") or ""))
+    except LoginError as exc:
+        status = 403 if exc.code == "account_disabled" else 401
+        raise HTTPException(status_code=status, detail={"error": exc.code, "message": exc.message})
+    return {"staff": staff, "token": h.tokens.issue(staff)}
+
+
+@app.get("/api/auth/me")
+def api_me(staff: dict[str, Any] = Depends(require_staff)) -> dict[str, Any]:
+    rows = hub().db.query("SELECT * FROM staff WHERE id = ?", (staff.get("sid"),))
+    if not rows:
+        raise HTTPException(status_code=401, detail="hub_session_required")
+    row = rows[0]
+    if row.get("is_active") == 0 or row.get("profile_disabled") == 1:
+        raise HTTPException(status_code=403, detail={"error": "account_disabled"})
+    return {
+        "id": row["id"],
+        "name": row.get("name") or "",
+        "role": normalize_role(row.get("role")) or "",
+        "permissions": permission_keys(row),
+    }
+
+
+@app.get("/api/search/customers")
+def api_search_customers(
+    q: str = Query(""),
+    limit: int = Query(30, ge=1, le=100),
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> list[dict[str, Any]]:
+    h = hub()
+    tokens = search_tokens(q)
+    if not tokens or len("".join(tokens)) < 2:
+        return []
+    digits = phone_digits(q) if all(t.isdigit() for t in tokens) else ""
+    fts = h.db.has_fts
+    where, params = [], []
+    for tok in tokens[:6]:
+        where.append("f.search_text LIKE ?" if fts else "c.search_text LIKE ?")
+        params.append(f"%{tok}%")
+    sql = (
+        "SELECT c.* FROM customers_fts f JOIN customers c ON c.rowid = f.rowid "
+        if fts
+        else "SELECT c.* FROM customers c "
+    ) + "WHERE " + " AND ".join(where)
+    sql += (
+        " ORDER BY (c.phone_digits LIKE ?) DESC, (c.fujitsu_customer_no IS NOT NULL) DESC,"
+        " c.last_seen DESC LIMIT ?"
+    )
+    params.extend([f"{digits}%" if digits else "\x00", limit * 3])
+    rows = h.db.query(sql, params)
+    seen: set[str] = set()
+    out = []
+    for r in rows:
+        key = r.get("phone_digits") or r["key"]
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            {
+                "source": r["source"],
+                "user_id": r.get("user_id"),
+                "pos_customer_id": r.get("pos_customer_id"),
+                "full_name": r.get("full_name"),
+                "phone": r.get("phone"),
+                "phone2": r.get("phone2"),
+                "phone3": r.get("phone3"),
+                "notes": r.get("notes"),
+                "address": r.get("address"),
+                "zone": r.get("zone"),
+                "fujitsu_zone_id": r.get("fujitsu_zone_id"),
+                "fujitsu_customer_no": r.get("fujitsu_customer_no"),
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
+@app.get("/api/search/products")
+def api_search_products(
+    q: str = Query(""),
+    stock: str = Query("in"),
+    unit: Optional[str] = Query(None),
+    category: Optional[str] = Query(None),
+    offers: bool = Query(False),
+    limit: int = Query(80, ge=1, le=500),
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> list[dict[str, Any]]:
+    h = hub()
+    tokens = search_tokens(q)
+    fts = h.db.has_fts and bool(tokens)
+    sql = (
+        "SELECT p.data_json FROM products_fts f JOIN products p ON p.rowid = f.rowid "
+        if fts
+        else "SELECT p.data_json FROM products p "
+    )
+    where = ["COALESCE(p.is_active, 1) = 1"]
+    params: list[Any] = []
+    for tok in tokens[:6]:
+        where.append("f.search_text LIKE ?" if fts else "p.search_text LIKE ?")
+        params.append(f"%{tok}%")
+    if stock == "in":
+        where.append("COALESCE(p.stock_quantity, 0) > 0")
+    elif stock == "out":
+        where.append("COALESCE(p.stock_quantity, 0) <= 0")
+    if unit:
+        where.append("p.unit = ?")
+        params.append(unit)
+    if category:
+        where.append("(p.category = ? OR p.subcategory = ?)")
+        params.extend([category, category])
+    if offers:
+        where.append(
+            "(COALESCE(p.is_offer, 0) = 1 OR "
+            "(p.discount_price > 0 AND p.discount_price < p.price))"
+        )
+    first = tokens[0] if tokens else ""
+    sql += "WHERE " + " AND ".join(where)
+    sql += " ORDER BY (p.barcode = ?) DESC, (p.normalized_name LIKE ?) DESC, p.name LIMIT ?"
+    params.extend([q.strip(), f"{first}%", limit])
+    return [json.loads(r["data_json"]) for r in h.db.query(sql, params)]
+
+
+PRODUCT_SNAPSHOT_KEYS = (
+    "id", "barcode", "name", "price", "discount_price", "unit", "category",
+    "category_id", "stock_quantity", "is_active", "image_url", "is_weight_based",
+    "pieces", "pos_item_ean", "last_cost",
+)
+
+
+@app.get("/api/products/snapshot")
+def api_products_snapshot(
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> list[dict[str, Any]]:
+    """Same columns the dashboard's ProductsLocalCache loads from Supabase."""
+    out = []
+    for r in hub().db.query("SELECT data_json FROM products ORDER BY name"):
+        row = json.loads(r["data_json"])
+        out.append({k: row.get(k) for k in PRODUCT_SNAPSHOT_KEYS})
+    return out
+
+
+@app.get("/api/orders")
+def api_orders(
+    since: Optional[str] = Query(None),
+    limit: int = Query(200, ge=1, le=1000),
+    q: Optional[str] = Query(None),
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> list[dict[str, Any]]:
+    return hub().orders.list_orders(since=since, limit=limit, query=q)
+
+
+@app.post("/api/orders")
+def api_create_order(
+    body: dict[str, Any] = Body(...),
+    staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    h = hub()
+    out = h.orders.create_order(body, staff)
+    h.trigger_sync()
+    return out
+
+
+@app.get("/api/orders/{order_id}")
+def api_order(order_id: str, _staff: dict[str, Any] = Depends(require_staff)) -> dict[str, Any]:
+    return hub().orders.get_order(order_id)
+
+
+@app.patch("/api/orders/{order_id}")
+def api_patch_order(
+    order_id: str,
+    body: dict[str, Any] = Body(...),
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    h = hub()
+    patch = body.get("patch") if isinstance(body.get("patch"), dict) else body
+    data = h.orders.patch_order(order_id, dict(patch))
+    h.trigger_sync()
+    return data
+
+
+@app.post("/api/orders/{order_id}/echo")
+def api_echo_order(
+    order_id: str,
+    body: dict[str, Any] = Body(...),
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    patch = body.get("patch") if isinstance(body.get("patch"), dict) else body
+    return {"applied": hub().orders.echo_cloud_patch(order_id, dict(patch))}
+
+
+@app.get("/api/orders/{order_id}/items")
+def api_order_items(
+    order_id: str, _staff: dict[str, Any] = Depends(require_staff)
+) -> list[dict[str, Any]]:
+    return hub().orders.order_items(order_id)
+
+
+@app.patch("/api/order-items/{item_id}/prepared")
+def api_item_prepared(
+    item_id: str,
+    body: dict[str, Any] = Body(...),
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    h = hub()
+    data = h.orders.set_item_prepared(item_id, bool(body.get("prepared")))
+    h.trigger_sync()
+    return data
+
+
+@app.get("/api/orders/{order_id}/receipt")
+def api_order_receipt(
+    order_id: str, _staff: dict[str, Any] = Depends(require_staff)
+) -> dict[str, Any]:
+    return hub().orders.receipt(order_id)
+
+
+@app.get("/api/orders/{order_id}/logs")
+def api_order_logs(
+    order_id: str, _staff: dict[str, Any] = Depends(require_staff)
+) -> list[dict[str, Any]]:
+    return hub().orders.action_logs(order_id)
+
+
+@app.post("/api/order-action-logs")
+def api_add_log(
+    body: dict[str, Any] = Body(...),
+    staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    h = hub()
+    row = h.orders.add_action_log(body, staff)
+    h.trigger_sync()
+    return row
+
+
+@app.get("/api/orders/{order_id}/comparison")
+def api_order_comparison(
+    order_id: str,
+    live: bool = Query(False),
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    """Finalized/net POS lines (voids excluded) next to the ordered lines.
+
+    `live=1` re-reads sal_invoices_items from Fujitsu (read-only SELECT);
+    otherwise the bridge's stored snapshot is returned.
+    """
+    h = hub()
+    order = h.orders.get_order(order_id)
+    result: dict[str, Any] = {
+        "order_id": order_id,
+        "invoice_code": order.get("fujitsu_invoice_code"),
+        "invoice_total": order.get("fujitsu_invoice_total"),
+        "invoice_items": order.get("fujitsu_invoice_items") or [],
+        "invoice_has_mismatch": order.get("invoice_has_mismatch"),
+        "invoice_mismatch_count": order.get("invoice_mismatch_count"),
+        "order_items": h.orders.order_items(order_id),
+        "source": "snapshot",
+    }
+    if live:
+        try:
+            fresh = h.bridge.live_invoice_compare(order)
+        except Exception as exc:
+            result["live_error"] = str(exc)[:300]
+            fresh = None
+        if fresh is not None:
+            result.update(
+                invoice_total=fresh["invoice_total"],
+                invoice_items=fresh["items"],
+                source="fujitsu_live",
+            )
+    return result
+
+
+@app.get("/api/sync/status")
+def api_sync_status(_staff: dict[str, Any] = Depends(require_staff)) -> dict[str, Any]:
+    h = hub()
+    return {
+        **h.health(),
+        "outbox": h.outbox.status(),
+        "mirror_error": h.mirror.last_error,
+        "fujitsu_error": h.bridge.fujitsu_error,
+        "counts": {
+            t: h.db.scalar(f"SELECT COUNT(*) FROM {t}")
+            for t in ("customers", "products", "staff", "orders", "order_items", "order_action_logs")
+        },
+    }
+
+
+@app.post("/api/sync/trigger")
+def api_sync_trigger(_staff: dict[str, Any] = Depends(require_staff)) -> dict[str, Any]:
+    h = hub()
+    retried = h.outbox.retry_failed()
+    h.cloud.probe()
+    h.trigger_sync()
+    return {"ok": True, "retried_failed": retried, "cloud_online": h.cloud.online}
+
+
+@app.api_route("/api/{rest:path}", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
+def api_not_found(rest: str) -> JSONResponse:
+    return JSONResponse({"error": "not_found", "path": f"/api/{rest}"}, status_code=404)
+
+
+# =========================================================== Flutter web SPA
+def _web_dir() -> Path:
+    return hub().s.web_dir
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa(full_path: str) -> Any:
+    root = _web_dir()
+    index = root / "index.html"
+    if not index.exists():
+        return JSONResponse(
+            {"error": "web_build_missing", "hint": "flutter build web", "dir": str(root)},
+            status_code=503,
+        )
+    if full_path:
+        candidate = (root / full_path).resolve()
+        if root.resolve() in candidate.parents and candidate.is_file():
+            headers = {}
+            if candidate.name in ("flutter_service_worker.js", "version.json"):
+                headers["Cache-Control"] = "no-cache"
+            return FileResponse(candidate, headers=headers)
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})
