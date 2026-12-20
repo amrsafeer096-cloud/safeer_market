@@ -9,10 +9,15 @@ import '../../../../core/theme/app_palette.dart';
 import '../../../catalog/domain/main_categories.dart';
 import '../../../home/data/models/product_model.dart';
 import '../../../home/domain/entities/product.dart';
+import '../../../profile/presentation/providers/profile_providers.dart';
 import '../../data/products_local_cache.dart';
 import '../../data/promo_program_service.dart';
 import '../../domain/product_search_filter.dart';
+import '../../domain/promo_price_audit.dart';
 import '../providers/phone_order_providers.dart';
+import '../providers/staff_session_providers.dart';
+import '../providers/system_admin_providers.dart';
+import 'promo_price_audit_dialog.dart';
 import 'promotional_magazine_generator.dart';
 
 Future<void> showItemPromoProgramDialog(
@@ -30,7 +35,13 @@ Future<void> showItemPromoProgramDialog(
 
 enum PromoOfferRound { none, ending95, ending50, wholePound }
 
-enum _PopoverKind { filter, category }
+enum _PopoverKind { filter, category, price }
+
+enum _LeaveChoice { saveAndLeave, leave, cancel }
+
+const _approveLockedMessage =
+    'اعتماد وتنشيط الترويج متاح للمديرين أو من لديه الصلاحية فقط — '
+    'يمكنك حفظ البرنامج كمسودة';
 
 const _tierPastels = <Color>[
   Color(0xFFF0F9FF),
@@ -46,7 +57,7 @@ const _programCols = <_Col>[
   _Col('العرض', width: 96),
   _Col('%'),
   _Col('الربح'),
-  _Col('', width: 40),
+  _Col('', width: 84),
 ];
 
 String _priceCostKey(double price, double? cost) =>
@@ -121,6 +132,8 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
   final _bulkPriceCtrl = TextEditingController();
   final _bulkPctCtrl = TextEditingController();
   final _bulkPriceFocus = FocusNode();
+  final _searchFocus = FocusNode();
+  final _programScroll = ScrollController();
   final _lines = <PromoProgramLine>[];
   final _offerCtrls = <String, TextEditingController>{};
   final _lineFocus = <String, FocusNode>{};
@@ -134,9 +147,34 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
   TimeOfDay _endTime = const TimeOfDay(hour: 23, minute: 59);
 
   int? _nextPromId;
+
+  /// The program row this editor writes to (draft saved / resumed).
   String? _savedProgramId;
   int? _confirmedPromId;
-  String _statusLabel = 'غير مستخدم (بانتظار الاعتماد)';
+  String _statusLabel = 'مسودة — غير مستخدم (بانتظار الاعتماد)';
+
+  /// «صفحة 1», «صفحة 2», … — every line carries its [PromoProgramLine.pageNumber].
+  int _pageCount = 1;
+  int _activePage = 1;
+  final _pageNotes = <int, String>{};
+
+  /// Unsaved edits since the last «حفظ» / resume.
+  bool _isDirty = false;
+  bool _loadingSnapshot = false;
+
+  /// «عرض المخالفات فقط»: flagged lines of every page instead of one page.
+  bool _violationsOnly = false;
+
+  /// Row briefly highlighted after «الذهاب للصفحة».
+  String? _highlightBarcode;
+  Timer? _highlightTimer;
+
+  /// Who last saved the open draft (shown in the price audit).
+  String? _lastEditedBy;
+
+  /// «بحث بسعر البيع»: exact retail price (±0.01), combined with the text.
+  double? _priceFilter;
+  final _priceLink = LayerLink();
   ProductSearchFilterMode _stock = ProductSearchFilterMode.inStock;
   var _offersOnly = false;
   String _unitFilter = 'الكل';
@@ -162,6 +200,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     super.initState();
     _tabs = TabController(length: 2, vsync: this);
     _searchCtrl.addListener(_scheduleSearch);
+    _descCtrl.addListener(_markDirty);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadMeta();
       _warmCache();
@@ -179,6 +218,9 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     _bulkPriceCtrl.dispose();
     _bulkPctCtrl.dispose();
     _bulkPriceFocus.dispose();
+    _searchFocus.dispose();
+    _programScroll.dispose();
+    _highlightTimer?.cancel();
     for (final c in _offerCtrls.values) {
       c.dispose();
     }
@@ -189,6 +231,215 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
   }
 
   ProductsLocalCache get _cache => ref.read(productsLocalCacheProvider);
+
+  void _markDirty() {
+    if (_loadingSnapshot || _isDirty) return;
+    setState(() => _isDirty = true);
+  }
+
+  List<PromoProgramLine> _linesOfPage(int page) => [
+        for (final line in _lines)
+          if (line.pageNumber == page) line
+      ];
+
+  void _selectPage(int page) {
+    setState(() {
+      _activePage = page.clamp(1, _pageCount);
+      _violationsOnly = false;
+    });
+  }
+
+  PromoAuditCheck _auditOf(PromoProgramLine line) => auditPromoPrice(
+        retail: line.retailPrice,
+        offer: line.offerPrice,
+        lastCost: line.lastCost,
+      );
+
+  List<PromoProgramLine> get _flaggedLines {
+    final flagged = [
+      for (final line in _lines)
+        if (_auditOf(line).flagged) line,
+    ];
+    flagged.sort((a, b) => comparePromoAudit(_auditOf(a), _auditOf(b)));
+    return flagged;
+  }
+
+  /// Switches to [page], scrolls to [barcode]'s row, highlights it and
+  /// focuses its offer field.
+  void _goToLine(String? barcode, int? page) {
+    setState(() {
+      _violationsOnly = false;
+      if (page != null) _activePage = page.clamp(1, _pageCount);
+      _highlightBarcode = barcode;
+    });
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _highlightBarcode = null);
+    });
+    if (barcode == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final index =
+          _linesOfPage(_activePage).indexWhere((l) => l.barcode == barcode);
+      if (index >= 0 && _programScroll.hasClients) {
+        final target =
+            (index * 52.0).clamp(0.0, _programScroll.position.maxScrollExtent);
+        await _programScroll.animateTo(
+          target,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
+      }
+      if (mounted) _lineFocus[barcode]?.requestFocus();
+    });
+  }
+
+  /// After a successful bulk add: clear prices / rounding / selection and
+  /// the keyword (filters stay), drop stale results, focus the search box.
+  void _resetBulkEntryAndFocusSearch() {
+    _searchCtrl.clear();
+    _searchDebounce?.cancel();
+    _searchRequestId++;
+    _bulkPriceCtrl.clear();
+    _bulkPctCtrl.clear();
+    setState(() {
+      _round = PromoOfferRound.none;
+      _checked.clear();
+      _mixedAck = false;
+      _searchHits = [];
+      _searchNote = null;
+      _searching = false;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _searchFocus.requestFocus();
+      // A closing dialog may hand focus back to its opener a frame later.
+      Future<void>.delayed(const Duration(milliseconds: 120), () {
+        if (mounted && !_searchFocus.hasFocus) _searchFocus.requestFocus();
+      });
+    });
+  }
+
+  /// «+»: next sequential page, which becomes the active workspace.
+  void _addPage() {
+    setState(() {
+      _pageCount++;
+      _activePage = _pageCount;
+      _isDirty = true;
+    });
+  }
+
+  /// Deletes [page] (and its lines after confirmation); later pages and
+  /// their notes shift down so numbering stays 1…N.
+  Future<void> _deletePage(int page) async {
+    if (_pageCount <= 1) return;
+    final lines = _linesOfPage(page);
+    if (lines.isNotEmpty) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('حذف صفحة $page؟'),
+          content: Text(
+            'تحتوي الصفحة على ${lines.length} صنف سيتم حذفها من البرنامج. '
+            'يمكنك بدلاً من ذلك نقلها لصفحة أخرى من قائمة كل صنف.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('حذف الصفحة وأصنافها'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    setState(() {
+      for (final line in lines) {
+        _offerCtrls.remove(line.barcode)?.dispose();
+        _lineFocus.remove(line.barcode)?.dispose();
+      }
+      _lines.removeWhere((line) => line.pageNumber == page);
+      for (final line in _lines) {
+        if (line.pageNumber > page) line.pageNumber--;
+      }
+      final shifted = <int, String>{};
+      for (final entry in _pageNotes.entries) {
+        if (entry.key == page) continue;
+        shifted[entry.key > page ? entry.key - 1 : entry.key] = entry.value;
+      }
+      _pageNotes
+        ..clear()
+        ..addAll(shifted);
+      _pageCount--;
+      if (_activePage >= page && _activePage > 1) _activePage--;
+      _activePage = _activePage.clamp(1, _pageCount);
+      _isDirty = true;
+    });
+  }
+
+  void _moveLine(PromoProgramLine line, int page) {
+    if (page == line.pageNumber) return;
+    setState(() {
+      line.pageNumber = page;
+      _isDirty = true;
+    });
+    _toast('تم نقل «${line.name}» إلى صفحة $page');
+  }
+
+  Future<void> _editPageNote(int page) async {
+    final ctrl = TextEditingController(text: _pageNotes[page] ?? '');
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('ملاحظة للصفحة $page'),
+        content: SizedBox(
+          width: 420,
+          child: TextField(
+            controller: ctrl,
+            autofocus: true,
+            minLines: 2,
+            maxLines: 5,
+            decoration: const InputDecoration(
+              hintText: 'مثال: الضحى تصميم خاص أو ملاحظة للمصمم...',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ),
+        actions: [
+          if ((_pageNotes[page] ?? '').isNotEmpty)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, ''),
+              child: const Text('مسح الملاحظة',
+                  style: TextStyle(color: Colors.red)),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text),
+            child: const Text('حفظ الملاحظة'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (result == null || !mounted) return;
+    setState(() {
+      final text = result.trim();
+      if (text.isEmpty) {
+        _pageNotes.remove(page);
+      } else {
+        _pageNotes[page] = text;
+      }
+      _isDirty = true;
+    });
+  }
 
   Future<void> _warmCache() async {
     try {
@@ -271,6 +522,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       lastCost: product.lastCost,
       stock: product.stockQuantity,
       unit: product.unit,
+      pageNumber: _activePage,
     );
     if (line.isBelowCost) line.acceptedBelowCostOffer = offer;
     _offerCtrls[barcode] = TextEditingController(
@@ -280,12 +532,14 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     _lines.add(line);
   }
 
-  Future<void> _addProducts(
+  /// True when at least one line was added.
+  Future<bool> _addProducts(
     List<Product> products,
     double Function(Product product) priceOf,
   ) async {
     final ready = <({Product product, double offer})>[];
     var skipped = 0;
+    var duplicates = 0;
     for (final product in products) {
       final offer = priceOf(product);
       if ((product.barcode ?? '').isEmpty ||
@@ -294,14 +548,17 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
         skipped++;
         continue;
       }
-      if (_lines.any((line) => line.barcode == product.barcode)) continue;
+      if (_lines.any((line) => line.barcode == product.barcode)) {
+        duplicates++;
+        continue;
+      }
       ready.add((product: product, offer: offer));
     }
     if (ready.isEmpty) {
       _toast(skipped > 0
           ? 'لا أصناف بسعر عرض أقل من سعر البيع'
-          : 'الأصناف موجودة بالفعل في البرنامج');
-      return;
+          : 'الأصناف موجودة بالفعل في البرنامج (صنف واحد لكل البرنامج)');
+      return false;
     }
     final below = [
       for (final row in ready)
@@ -314,7 +571,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       final ok = await _confirmBelowCost(below);
       if (!ok || !mounted) {
         _bulkPriceFocus.requestFocus();
-        return;
+        return false;
       }
     }
     setState(() {
@@ -323,10 +580,15 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       }
       _checked.clear();
       _mixedAck = false;
+      _isDirty = true;
     });
     if (skipped > 0) {
       _toast('تمت الإضافة مع تخطي $skipped صنف لأن سعر العرض ليس أقل من البيع');
+    } else if (duplicates > 0) {
+      _toast('تمت الإضافة لصفحة $_activePage — تخطي $duplicates صنف موجود '
+          'بالفعل في صفحة أخرى');
     }
+    return true;
   }
 
   Future<bool> _confirmBelowCost(
@@ -408,7 +670,10 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     } else if (!below) {
       line.acceptedBelowCostOffer = null;
     }
-    setState(() => line.offerPrice = next);
+    setState(() {
+      line.offerPrice = next;
+      _isDirty = true;
+    });
   }
 
   void _removeLine(String barcode) {
@@ -416,6 +681,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       _lines.removeWhere((line) => line.barcode == barcode);
       _offerCtrls.remove(barcode)?.dispose();
       _lineFocus.remove(barcode)?.dispose();
+      _isDirty = true;
     });
   }
 
@@ -442,6 +708,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       } else {
         _endDate = picked;
       }
+      _isDirty = true;
     });
   }
 
@@ -455,6 +722,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       } else {
         _endTime = picked;
       }
+      _isDirty = true;
     });
   }
 
@@ -525,6 +793,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     for (final product in source) {
       if (!_matchesStock(product) ||
           !_matchesUnit(product) ||
+          !matchesExactPrice(product.price, _priceFilter) ||
           !_matchesCategory(product) ||
           !_matchesQuery(product, trimmed, words)) {
         continue;
@@ -542,6 +811,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     final category = _category;
     final broad = _allowEmptyQuery ||
         category != null ||
+        _priceFilter != null ||
         _offersOnly ||
         _stock == ProductSearchFilterMode.outOfStock ||
         _stock == ProductSearchFilterMode.allItems;
@@ -569,8 +839,12 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
               ? const []
               : MainCategories.querySpellingsFor(category.subCategories),
           allowEmptyQuery: broad,
+          exactPrice: _priceFilter,
         );
-        hits = [for (final product in hits) if (_matchesUnit(product)) product];
+        hits = [
+          for (final product in hits)
+            if (_matchesUnit(product)) product
+        ];
       }
       if (stale()) return;
       setState(() {
@@ -728,10 +1002,11 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       _bulkPriceFocus.requestFocus();
       return;
     }
-    await _addProducts(selected, (product) {
+    final added = await _addProducts(selected, (product) {
       if (fixed != null && fixed > 0) return fixed;
       return promoRoundedOffer(product.price, pct!, _round);
     });
+    if (added && mounted) _resetBulkEntryAndFocusSearch();
   }
 
   Future<void> _importCategory() async {
@@ -783,20 +1058,18 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       ),
     );
     if (id == null || !mounted) return;
-    final program = await _service.getProgram(id);
-    final items = program?['promo_program_items'];
-    if (items is! List || items.isEmpty) {
+    final program = await _service.loadSnapshot(id);
+    final source = program?.lines ?? const <PromoProgramLine>[];
+    if (source.isEmpty) {
       _toast('البرنامج لا يحتوي أصنافاً');
       return;
     }
     final products = <Product>[];
     final offers = <String, double>{};
-    for (final raw in items) {
-      if (raw is! Map) continue;
-      final barcode = '${raw['barcode'] ?? ''}'.trim();
+    for (final line in source) {
+      final barcode = line.barcode;
       if (barcode.isEmpty) continue;
-      final offer = double.tryParse('${raw['offer_price']}') ?? 0;
-      offers[barcode] = offer;
+      offers[barcode] = line.offerPrice;
       Product? known;
       for (final product in _cache.products) {
         if (product.barcode == barcode) {
@@ -807,11 +1080,11 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       products.add(
         known ??
             Product(
-              id: barcode,
-              name: '${raw['name'] ?? barcode}',
-              price: double.tryParse('${raw['retail_price']}') ?? 0,
+              id: line.productId ?? barcode,
+              name: line.name,
+              price: line.retailPrice,
               barcode: barcode,
-              lastCost: double.tryParse('${raw['cost_price'] ?? ''}'),
+              lastCost: line.lastCost,
             ),
       );
     }
@@ -828,33 +1101,92 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     }
   }
 
-  Future<bool> _guardSavePrices() async {
-    _syncOffersFromFields();
-    final pending = <({Product product, double offer})>[];
-    for (final line in _lines) {
-      if (!line.isBelowCost) continue;
-      if (line.acceptedBelowCostOffer == line.offerPrice) continue;
-      pending.add((
-        product: Product(
-          id: line.productId ?? line.barcode,
-          name: line.name,
-          price: line.retailPrice,
-          barcode: line.barcode,
-          lastCost: line.lastCost,
-        ),
-        offer: line.offerPrice,
-      ));
-    }
-    if (pending.isEmpty) return true;
-    final ok = await _confirmBelowCost(pending);
-    if (ok) {
+  /// Display name for the audit trail: the shift's staff member, else the
+  /// signed-in account.
+  String? get _actorName {
+    final staff = ref.read(staffSessionProvider);
+    final staffName = staff?.name.trim();
+    if (staffName != null && staffName.isNotEmpty) return staffName;
+    final fullName =
+        ref.read(userProfileProvider).valueOrNull?.fullName?.trim();
+    if (fullName != null && fullName.isNotEmpty) return fullName;
+    return null;
+  }
+
+  /// Re-reads retail `price` and `last_cost` for every line (all pages)
+  /// right before the audit. Returns a note for the audit dialog.
+  Future<String> _refreshLivePrices() async {
+    try {
+      final live = await _service.fetchLivePrices(
+        _lines.map((line) => line.barcode),
+      );
+      var changed = 0;
       for (final line in _lines) {
-        if (line.isBelowCost) line.acceptedBelowCostOffer = line.offerPrice;
+        final fresh = live[line.barcode];
+        if (fresh == null) continue;
+        var touched = false;
+        if (fresh.price > 0 &&
+            promoRound2(fresh.price) != promoRound2(line.retailPrice)) {
+          line.retailPrice = fresh.price;
+          touched = true;
+        }
+        final cost = fresh.lastCost;
+        if (cost != null &&
+            (line.lastCost == null ||
+                promoRound2(cost) != promoRound2(line.lastCost!))) {
+          line.lastCost = cost;
+          line.costPrice = cost;
+          touched = true;
+        }
+        if (touched) changed++;
       }
-    } else {
-      _bulkPriceFocus.requestFocus();
+      if (changed > 0 && mounted) setState(() => _isDirty = true);
+      return changed > 0
+          ? 'تم تحديث سعر البيع / آخر تكلفة لـ $changed صنف من أحدث البيانات قبل الفحص'
+          : 'تم التحقق من أحدث سعر بيع وآخر تكلفة لـ ${live.length} من ${_lines.length} صنف';
+    } catch (e) {
+      return 'تعذر تحديث الأسعار ($e) — تم الفحص بالأسعار المحفوظة في البرنامج';
     }
-    return ok;
+  }
+
+  void _applyAuditEdits(Map<String, double> edits) {
+    if (edits.isEmpty) return;
+    setState(() {
+      for (final line in _lines) {
+        final next = edits[line.barcode];
+        if (next == null) continue;
+        line.offerPrice = next;
+        _offerCtrls[line.barcode]?.text = next.toStringAsFixed(2);
+        if (!line.isBelowCost) line.acceptedBelowCostOffer = null;
+      }
+      _isDirty = true;
+    });
+  }
+
+  Future<bool> _confirmCleanApproval() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('اعتماد وتنشيط البرنامج'),
+        content: Text(
+          'تم فحص ${_lines.length} صنف في $_pageCount صفحة — لا توجد أصناف '
+          'أقل من التكلفة أو بخصم ≥ 50%.\n'
+          'سيتم إرسال البرنامج إلى فوجيتسو (الكاشير).',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.verified_rounded),
+            label: const Text('اعتماد وتنشيط العرض'),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
   }
 
   void _toast(String msg) {
@@ -895,7 +1227,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     final entry = OverlayEntry(
       builder: (context) => Positioned(
         width: 300,
-          child: CompositedTransformFollower(
+        child: CompositedTransformFollower(
           link: link,
           showWhenUnlinked: false,
           targetAnchor: Alignment.bottomLeft,
@@ -920,54 +1252,150 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     Overlay.of(context).insert(entry);
   }
 
-  Future<void> _save() async {
-    if (!await _guardSavePrices()) return;
+  bool get _canApprove => ref.read(canApprovePromotionsProvider);
+
+  /// Whether «حفظ» may update [_savedProgramId] in place.
+  String _savedStatus = 'draft';
+
+  /// «حفظ»: a مسودة in Supabase only — partial programs welcome; nothing is
+  /// sent to Fujitsu until «اعتماد وتنشيط الترويج».
+  Future<bool> _save({bool quiet = false}) async {
+    _syncOffersFromFields();
     setState(() {
       _busy = true;
       _banner = null;
     });
     try {
       final id = await _service.saveDraft(
+        programId: _savedProgramId,
         description: _descCtrl.text,
         startAt: _combine(_startDate, _startTime),
         endAt: _combine(_endDate, _endTime),
         items: _lines,
+        pageCount: _pageCount,
+        pageNotes: _pageNotes,
+        editedBy: _actorName,
       );
-      _toast('جاري الكتابة إلى فوجيتسو عبر الجسر المحلي…');
-      final saved = await _service.waitForFujitsuSave(id);
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() {
+        _lastEditedBy = _actorName ?? _lastEditedBy;
         _savedProgramId = id;
-        _confirmedPromId = int.tryParse('${saved['fujitsu_prom_id']}');
-        _statusLabel = 'غير مستخدم (بانتظار الاعتماد)';
-        _banner =
-            'تم حفظ البرنامج رقم #${_confirmedPromId ?? '—'} في فوجيتسو بحالة غير مستخدم';
+        _savedStatus = 'draft';
+        _statusLabel = 'مسودة — غير مستخدم (بانتظار الاعتماد)';
+        _isDirty = false;
       });
-      _toast('تم الحفظ بنجاح');
+      if (!quiet) {
+        _toast('تم حفظ المسودة بنجاح — يمكنك إكمالها لاحقاً من '
+            '"برامج الترويج المحفوظة"');
+      }
+      return true;
     } catch (e) {
-      _toast('$e');
+      _toast('تعذر حفظ المسودة: $e');
+      return false;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _approve({String? programId}) async {
-    final id = programId ?? _savedProgramId;
-    if (id == null) {
-      _toast('احفظ البرنامج أولاً');
+  /// «اعتماد وتنشيط الترويج»: saves the draft, writes its item rows and
+  /// queues the one Fujitsu write. Needs [canApprovePromotionsProvider]
+  /// (the server checks the same grant).
+  Future<void> _approve() async {
+    if (!_canApprove) {
+      _toast(_approveLockedMessage);
       return;
     }
+    _syncOffersFromFields();
+    if (_lines.isEmpty) {
+      _toast('أضف صنفاً واحداً على الأقل');
+      return;
+    }
+
+    // «فحص الأسعار قبل الاعتماد»: fresh prices, then every page is audited.
+    setState(() => _busy = true);
+    final refreshNote = await _refreshLivePrices();
+    if (!mounted) return;
+    setState(() => _busy = false);
+
+    var belowOverrides = 0;
+    var extremeOverrides = 0;
+    if (_flaggedLines.isEmpty) {
+      if (!await _confirmCleanApproval() || !mounted) return;
+    } else {
+      final outcome = await showPromoPriceAuditDialog(
+        context,
+        lines: _lines,
+        description: _descCtrl.text,
+        preparedBy: _lastEditedBy,
+        refreshNote: refreshNote,
+      );
+      if (!mounted || outcome == null) return;
+      _applyAuditEdits(outcome.edits);
+      switch (outcome.action) {
+        case PromoAuditAction.saveOnly:
+          await _save();
+          return;
+        case PromoAuditAction.backToEdit:
+          setState(() => _violationsOnly = _flaggedLines.isNotEmpty);
+          return;
+        case PromoAuditAction.goToItem:
+          _goToLine(outcome.barcode, outcome.page);
+          return;
+        case PromoAuditAction.approve:
+          final remaining = _flaggedLines;
+          if (remaining.any((line) => _auditOf(line).isInvalid)) {
+            _toast('يوجد سعر عرض غير صالح — صححه قبل الاعتماد');
+            return;
+          }
+          for (final line in remaining) {
+            if (line.isBelowCost) line.acceptedBelowCostOffer = line.offerPrice;
+          }
+          belowOverrides = outcome.belowCostRemaining;
+          extremeOverrides = outcome.extremeRemaining;
+      }
+    }
+    await _submitApproval(
+      belowCostOverrides: belowOverrides,
+      extremeDiscountOverrides: extremeOverrides,
+    );
+  }
+
+  /// Saves the draft, writes the item rows and queues the Fujitsu write —
+  /// only reached past the price audit.
+  Future<void> _submitApproval({
+    required int belowCostOverrides,
+    required int extremeDiscountOverrides,
+  }) async {
+    if (PromoProgramService.editableStatuses.contains(_savedStatus) ||
+        _savedProgramId == null) {
+      if (!await _save(quiet: true) || !mounted) return;
+    }
+    final id = _savedProgramId;
+    if (id == null) return;
     setState(() {
       _busy = true;
       _banner = null;
     });
     try {
-      await _service.enqueueApprove(id);
+      await _service.approve(
+        programId: id,
+        description: _descCtrl.text,
+        startAt: _combine(_startDate, _startTime),
+        endAt: _combine(_endDate, _endTime),
+        items: _lines,
+        approvedBy: _actorName,
+        belowCostOverrides: belowCostOverrides,
+        extremeDiscountOverrides: extremeDiscountOverrides,
+      );
+      if (mounted) setState(() => _savedStatus = 'pending_fujitsu');
+      _toast('جاري الاعتماد والكتابة إلى فوجيتسو عبر الجسر المحلي…');
       final approved = await _service.waitForApprove(id);
       final promNo = approved['fujitsu_prom_id'];
       if (!mounted) return;
       setState(() {
         _savedProgramId = id;
+        _savedStatus = 'approved';
+        _isDirty = false;
         _confirmedPromId = int.tryParse('$promNo');
         _statusLabel = 'معتمد ومنشط';
         _banner =
@@ -978,120 +1406,296 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       _toast('تم الاعتماد والتنشيط');
     } catch (e) {
       _toast('$e');
+      try {
+        final row = await _service.getProgram(id);
+        if (mounted && row != null) {
+          setState(() => _savedStatus = '${row['status'] ?? _savedStatus}');
+        }
+      } catch (_) {}
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  List<Product> _magazineProducts() {
-    _syncOffersFromFields();
-    return [
-      for (final line in _lines)
-        if (!line.offerInvalid)
-          Product(
-            id: line.productId ?? line.barcode,
-            name: line.name,
-            price: line.retailPrice,
-            barcode: line.barcode,
-            discountPrice: line.offerPrice,
-            stockQuantity: line.stock,
-            unit: line.unit,
-            posItemEan: line.itemEan,
-            lastCost: line.lastCost,
-            pieces: line.pieces,
-          ),
-    ];
+  /// Valid lines as magazine products, in page order, plus each product's
+  /// program page (1:1 onto magazine pages).
+  ({List<Product> products, Map<String, int> pageOf}) _magazineInput(
+    List<PromoProgramLine> lines,
+  ) {
+    final products = <Product>[];
+    final pageOf = <String, int>{};
+    for (final line in PromoProgramPages.inPageOrder(lines)) {
+      if (line.offerInvalid) continue;
+      final id = line.productId ?? line.barcode;
+      if (pageOf.containsKey(id)) continue;
+      pageOf[id] = line.pageNumber;
+      products.add(Product(
+        id: id,
+        name: line.name,
+        price: line.retailPrice,
+        barcode: line.barcode,
+        discountPrice: line.offerPrice,
+        stockQuantity: line.stock,
+        unit: line.unit,
+        posItemEan: line.itemEan,
+        lastCost: line.lastCost,
+        pieces: line.pieces,
+      ));
+    }
+    return (products: products, pageOf: pageOf);
   }
 
   Future<void> _openMagazine() async {
-    final products = _magazineProducts();
-    if (products.isEmpty) {
+    _syncOffersFromFields();
+    final input = _magazineInput(_lines);
+    if (input.products.isEmpty) {
       _toast('لا توجد أصناف صالحة لفتح المجلة');
       return;
     }
     await showPromotionalMagazineGenerator(
       context,
-      products: products,
+      products: input.products,
       initialStart: _combine(_startDate, _startTime),
       initialEnd: _combine(_endDate, _endTime),
+      programPageOf: input.pageOf,
+      programPageNotes: Map<int, String>.from(_pageNotes),
     );
   }
 
   Future<void> _openSavedInMagazine(Map<String, dynamic> row) async {
-    final program = await _service.getProgram('${row['id']}');
-    final items = program?['promo_program_items'];
-    if (items is! List || items.isEmpty) {
-      _toast('البرنامج لا يحتوي أصنافاً');
+    final program = await _service.loadSnapshot('${row['id']}');
+    if (!mounted) return;
+    final input = _magazineInput(program?.lines ?? const []);
+    if (program == null || input.products.isEmpty) {
+      _toast('البرنامج لا يحتوي أصنافاً صالحة');
       return;
     }
-    final products = <Product>[];
-    for (final raw in items) {
-      if (raw is! Map) continue;
-      final barcode = '${raw['barcode'] ?? ''}'.trim();
-      final retail = double.tryParse('${raw['retail_price']}') ?? 0;
-      final offer = double.tryParse('${raw['offer_price']}') ?? 0;
-      if (barcode.isEmpty || retail <= 0 || offer <= 0 || offer >= retail) {
-        continue;
-      }
-      products.add(Product(
-        id: barcode,
-        name: '${raw['name'] ?? barcode}',
-        price: retail,
-        barcode: barcode,
-        discountPrice: offer,
-        lastCost: double.tryParse('${raw['cost_price'] ?? ''}'),
-      ));
+    await showPromotionalMagazineGenerator(
+      context,
+      products: input.products,
+      initialStart: program.startAt,
+      initialEnd: program.endAt,
+      programPageOf: input.pageOf,
+      programPageNotes: program.pageNotes,
+    );
+  }
+
+  void _disposeLineControllers() {
+    for (final c in _offerCtrls.values) {
+      c.dispose();
     }
-    if (!mounted || products.isEmpty) return;
-    await showPromotionalMagazineGenerator(context, products: products);
+    for (final node in _lineFocus.values) {
+      node.dispose();
+    }
+    _offerCtrls.clear();
+    _lineFocus.clear();
+  }
+
+  /// Puts [snapshot] into the editor. Non-editable programs (already sent
+  /// to Fujitsu) open as a new draft copy.
+  void _applySnapshot(PromoProgramSnapshot snapshot, {required bool asCopy}) {
+    _loadingSnapshot = true;
+    try {
+      _disposeLineControllers();
+      _lines
+        ..clear()
+        ..addAll(snapshot.lines);
+      for (final line in _lines) {
+        _offerCtrls[line.barcode] = TextEditingController(
+          text: line.offerPrice > 0 ? line.offerPrice.toStringAsFixed(2) : '',
+        );
+        _lineFocus[line.barcode] = FocusNode();
+      }
+      _pageNotes
+        ..clear()
+        ..addAll(snapshot.pageNotes);
+      _pageCount = snapshot.pageCount;
+      _activePage = 1;
+      _descCtrl.text = snapshot.description;
+      _startDate = snapshot.startAt;
+      _startTime = TimeOfDay.fromDateTime(snapshot.startAt);
+      _endDate = snapshot.endAt;
+      _endTime = TimeOfDay.fromDateTime(snapshot.endAt);
+      _checked.clear();
+      _savedProgramId = asCopy ? null : snapshot.id;
+      _savedStatus = asCopy ? 'draft' : snapshot.status;
+      _confirmedPromId = asCopy ? null : snapshot.fujitsuPromId;
+      _statusLabel = asCopy || snapshot.isEditable
+          ? 'مسودة — غير مستخدم (بانتظار الاعتماد)'
+          : 'معتمد ومنشط';
+      _banner = asCopy
+          ? 'تم فتح نسخة جديدة من برنامج معتمد كمسودة — الأصل في فوجيتسو لم يتغير'
+          : null;
+      _isDirty = asCopy;
+      _lastEditedBy = asCopy ? null : snapshot.lastEditedBy;
+      _violationsOnly = false;
+      _highlightBarcode = null;
+    } finally {
+      _loadingSnapshot = false;
+    }
+  }
+
+  /// «فتح واستكمال التعديل» (or «فتح كنسخة جديدة» for sent programs).
+  Future<void> _resume(Map<String, dynamic> row,
+      {bool thenApprove = false}) async {
+    if (_isDirty && !await _confirmLeave(discard: true)) return;
+    setState(() => _busy = true);
+    try {
+      final snapshot = await _service.loadSnapshot('${row['id']}');
+      if (!mounted) return;
+      if (snapshot == null) {
+        _toast('البرنامج غير موجود');
+        return;
+      }
+      setState(() => _applySnapshot(snapshot, asCopy: !snapshot.isEditable));
+      _tabs.animateTo(0);
+      _toast(snapshot.isEditable
+          ? 'تم فتح المسودة — ${snapshot.pageCount} صفحة • '
+              '${snapshot.lines.length} صنف'
+          : 'تم فتح نسخة جديدة من البرنامج');
+    } catch (e) {
+      _toast('تعذر فتح البرنامج: $e');
+      return;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (thenApprove && mounted) await _approve();
+  }
+
+  /// Empty editor for a new program (after confirming unsaved edits).
+  Future<void> _newProgram() async {
+    if (_isDirty && !await _confirmLeave(discard: true)) return;
+    setState(() {
+      _applySnapshot(
+        PromoProgramSnapshot(
+          id: '',
+          description: '',
+          status: 'draft',
+          startAt: DateTime(
+              DateTime.now().year, DateTime.now().month, DateTime.now().day),
+          endAt: DateTime.now().add(const Duration(days: 7)),
+          pageCount: 1,
+          pageNotes: const {},
+          lines: const [],
+        ),
+        asCopy: true,
+      );
+      _banner = null;
+      _isDirty = false;
+    });
+    _tabs.animateTo(0);
+  }
+
+  /// «هل تريد حفظ التعديلات كمسودة قبل الخروج؟» — true when it is fine to
+  /// continue (saved, or the user chose to discard).
+  Future<bool> _confirmLeave({bool discard = false}) async {
+    if (!_isDirty) return true;
+    final choice = await showDialog<_LeaveChoice>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('هل تريد حفظ التعديلات كمسودة قبل الخروج؟'),
+        content: Text(
+          'لديك تعديلات غير محفوظة: ${_lines.length} صنف في $_pageCount صفحة.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _LeaveChoice.cancel),
+            child: const Text('إلغاء'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _LeaveChoice.leave),
+            child: const Text('خروج بدون حفظ',
+                style: TextStyle(color: Colors.red)),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, _LeaveChoice.saveAndLeave),
+            icon: const Icon(Icons.save_rounded),
+            label: const Text('حفظ كمسودة والخروج'),
+          ),
+        ],
+      ),
+    );
+    switch (choice) {
+      case _LeaveChoice.saveAndLeave:
+        return _save();
+      case _LeaveChoice.leave:
+        if (discard) setState(() => _isDirty = false);
+        return true;
+      case _LeaveChoice.cancel:
+      case null:
+        return false;
+    }
+  }
+
+  Future<void> _leaveScreen() async {
+    if (!await _confirmLeave() || !mounted) return;
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _onTabTap(int index) async {
+    if (index != 1) return;
+    if (_isDirty) {
+      _tabs.index = 0;
+      if (!await _confirmLeave() || !mounted) return;
+      _tabs.animateTo(1);
+    }
+    await _loadSaved();
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
     final df = DateFormat('yyyy/MM/dd');
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Scaffold(
-        backgroundColor: palette.background,
-        body: Column(
-          children: [
-            _topBar(palette),
-            if (_banner != null)
-              Material(
-                color: const Color(0xFFECFDF5),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.check_circle, color: Color(0xFF059669)),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _banner!,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF065F46),
+    ref.watch(canApprovePromotionsProvider);
+    return PopScope(
+      canPop: !_isDirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_leaveScreen());
+      },
+      child: Directionality(
+        textDirection: TextDirection.rtl,
+        child: Scaffold(
+          backgroundColor: palette.background,
+          body: Column(
+            children: [
+              _topBar(palette),
+              if (_banner != null)
+                Material(
+                  color: const Color(0xFFECFDF5),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.check_circle,
+                            color: Color(0xFF059669)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _banner!,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF065F46),
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
+              Expanded(
+                child: TabBarView(
+                  controller: _tabs,
+                  children: [
+                    _buildCreator(df, palette),
+                    _buildSavedList(palette),
+                  ],
+                ),
               ),
-            Expanded(
-              child: TabBarView(
-                controller: _tabs,
-                children: [
-                  _buildCreator(df, palette),
-                  _buildSavedList(palette),
-                ],
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1105,7 +1709,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
         child: Row(
           children: [
             TextButton.icon(
-              onPressed: _busy ? null : () => Navigator.of(context).pop(),
+              onPressed: _busy ? null : () => unawaited(_leaveScreen()),
               icon: const Icon(Icons.arrow_forward_rounded),
               label: const Text('رجوع لإدارة المنتجات'),
             ),
@@ -1114,14 +1718,26 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
               'ترويج صنف',
               style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
             ),
+            if (_isDirty)
+              const Padding(
+                padding: EdgeInsetsDirectional.only(start: 8),
+                child: Tooltip(
+                  message: 'تعديلات غير محفوظة',
+                  child: Icon(Icons.circle, size: 10, color: Color(0xFFF59E0B)),
+                ),
+              ),
+            const SizedBox(width: 8),
+            TextButton.icon(
+              onPressed: _busy ? null : () => unawaited(_newProgram()),
+              icon: const Icon(Icons.add_box_outlined, size: 18),
+              label: const Text('برنامج جديد'),
+            ),
             const Spacer(),
             SizedBox(
               width: 360,
               child: TabBar(
                 controller: _tabs,
-                onTap: (index) {
-                  if (index == 1) _loadSaved();
-                },
+                onTap: (index) => unawaited(_onTabTap(index)),
                 tabs: const [
                   Tab(text: 'إنشاء برنامج'),
                   Tab(text: 'برامج الترويج المحفوظة'),
@@ -1149,7 +1765,8 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
             child: Row(
               children: [
-                Expanded(flex: 55, child: _searchPane(palette, uniform, checked)),
+                Expanded(
+                    flex: 55, child: _searchPane(palette, uniform, checked)),
                 const VerticalDivider(width: 12),
                 Expanded(flex: 45, child: _programPane(palette)),
               ],
@@ -1295,13 +1912,16 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
           ],
         ),
         TextField(
+          key: const Key('promo-search-field'),
           controller: _searchCtrl,
+          focusNode: _searchFocus,
           decoration: InputDecoration(
             hintText: 'بحث فوري بالاسم أو الباركود أو كود الصنف',
             prefixIcon: const Icon(Icons.search),
             suffixIcon: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                _priceAnchor(),
                 _filterAnchor(),
                 _categoryAnchor(),
                 const SizedBox(width: 4),
@@ -1412,83 +2032,83 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: uniform
-                        ? const Color(0xFFDCFCE7)
-                        : const Color(0xFFFEF3C7),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    priceLabel,
-                    style: TextStyle(
-                      color: uniform
-                          ? const Color(0xFF166534)
-                          : const Color(0xFF92400E),
-                      fontWeight: FontWeight.w800,
-                      fontSize: 12,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: uniform
+                            ? const Color(0xFFDCFCE7)
+                            : const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        priceLabel,
+                        style: TextStyle(
+                          color: uniform
+                              ? const Color(0xFF166534)
+                              : const Color(0xFF92400E),
+                          fontWeight: FontWeight.w800,
+                          fontSize: 12,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                SizedBox(
-                  width: 112,
-                  child: TextField(
-                    controller: _bulkPriceCtrl,
-                    focusNode: _bulkPriceFocus,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    inputFormatters: [
-                      FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-                    ],
-                    onSubmitted: (_) => unawaited(_addChecked()),
-                    style: const TextStyle(fontSize: 13),
-                    decoration: const InputDecoration(
-                      hintText: 'سعر العرض',
-                      isDense: true,
-                      contentPadding:
-                          EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                      border: OutlineInputBorder(),
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      width: 112,
+                      child: TextField(
+                        controller: _bulkPriceCtrl,
+                        focusNode: _bulkPriceFocus,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        inputFormatters: [
+                          FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                        ],
+                        onSubmitted: (_) => unawaited(_addChecked()),
+                        style: const TextStyle(fontSize: 13),
+                        decoration: const InputDecoration(
+                          hintText: 'سعر العرض',
+                          isDense: true,
+                          contentPadding:
+                              EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                SizedBox(
-                  width: 72,
-                  child: TextField(
-                    controller: _bulkPctCtrl,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    inputFormatters: [
-                      FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-                    ],
-                    onSubmitted: (_) => unawaited(_addChecked()),
-                    style: const TextStyle(fontSize: 13),
-                    decoration: const InputDecoration(
-                      hintText: 'خصم %',
-                      isDense: true,
-                      contentPadding:
-                          EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                      border: OutlineInputBorder(),
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      width: 72,
+                      child: TextField(
+                        controller: _bulkPctCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        inputFormatters: [
+                          FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                        ],
+                        onSubmitted: (_) => unawaited(_addChecked()),
+                        style: const TextStyle(fontSize: 13),
+                        decoration: const InputDecoration(
+                          hintText: 'خصم %',
+                          isDense: true,
+                          contentPadding:
+                              EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                _roundPick('بدون', PromoOfferRound.none),
-                _roundPick('.95', PromoOfferRound.ending95),
-                _roundPick('.50', PromoOfferRound.ending50),
-                _roundPick('صحيح', PromoOfferRound.wholePound),
-                const SizedBox(width: 6),
-                FilledButton(
-                  onPressed: _busy ? null : () => unawaited(_addChecked()),
-                  style: FilledButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                  ),
-                  child: const Text('إضافة للبرنامج'),
-                ),
+                    const SizedBox(width: 6),
+                    _roundPick('بدون', PromoOfferRound.none),
+                    _roundPick('.95', PromoOfferRound.ending95),
+                    _roundPick('.50', PromoOfferRound.ending50),
+                    _roundPick('صحيح', PromoOfferRound.wholePound),
+                    const SizedBox(width: 6),
+                    FilledButton(
+                      onPressed: _busy ? null : () => unawaited(_addChecked()),
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      child: const Text('إضافة للبرنامج'),
+                    ),
                   ],
                 ),
               ),
@@ -1622,14 +2242,103 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
   }
 
   Widget _programPane(AppPalette palette) {
+    final flagged = _flaggedLines;
+    final violationsMode = _violationsOnly && flagged.isNotEmpty;
+    final pageLines = violationsMode ? flagged : _linesOfPage(_activePage);
+    final note = violationsMode ? null : _pageNotes[_activePage];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          'أصناف البرنامج (${_lines.length})',
-          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+        Row(
+          children: [
+            Text(
+              'أصناف البرنامج (${_lines.length})',
+              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+            ),
+            const SizedBox(width: 8),
+            if (flagged.isNotEmpty || _violationsOnly)
+              FilterChip(
+                key: const Key('promo-violations-only'),
+                visualDensity: VisualDensity.compact,
+                selected: violationsMode,
+                showCheckmark: false,
+                selectedColor: const Color(0xFFFEE2E2),
+                avatar: Icon(
+                  Icons.report_gmailerrorred_rounded,
+                  size: 16,
+                  color: flagged.isEmpty
+                      ? const Color(0xFF15803D)
+                      : const Color(0xFFB91C1C),
+                ),
+                label: Text(
+                  'عرض المخالفات فقط (${flagged.length})',
+                  style: const TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.w800),
+                ),
+                onSelected: (value) => setState(() => _violationsOnly = value),
+              ),
+            const Spacer(),
+            Container(
+              key: const Key('promo-active-page-badge'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+              decoration: BoxDecoration(
+                color: palette.accent.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                violationsMode
+                    ? 'المخالفات في كل الصفحات'
+                    : 'أنت الآن في صفحة رقم $_activePage',
+                style: TextStyle(
+                  fontWeight: FontWeight.w900,
+                  fontSize: 12,
+                  color: palette.accent,
+                ),
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 4),
+        _pageStrip(palette),
+        if (note != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Material(
+              color: const Color(0xFFFFFBEB),
+              borderRadius: BorderRadius.circular(6),
+              child: InkWell(
+                key: const Key('promo-page-note-strip'),
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => _editPageNote(_activePage),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.sticky_note_2_outlined,
+                          size: 16, color: Color(0xFFB45309)),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'ملاحظة صفحة $_activePage: $note',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF92400E),
+                          ),
+                        ),
+                      ),
+                      const Icon(Icons.edit_outlined,
+                          size: 14, color: Color(0xFFB45309)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        const SizedBox(height: 4),
         _tableHead(_programCols),
         Expanded(
           child: DecoratedBox(
@@ -1639,17 +2348,23 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
                 bottom: Radius.circular(8),
               ),
             ),
-            child: _lines.isEmpty
+            child: pageLines.isEmpty
                 ? Center(
                     child: Text(
-                      'حدد أصنافاً من البحث ثم أضفها بسعر العرض',
+                      'صفحة $_activePage فارغة — حدد أصنافاً من البحث ثم '
+                      'أضفها بسعر العرض',
+                      textAlign: TextAlign.center,
                       style: TextStyle(color: palette.muted),
                     ),
                   )
                 : ListView.builder(
-                    itemCount: _lines.length,
-                    itemBuilder: (context, index) =>
-                        _programRow(_lines[index], palette),
+                    controller: _programScroll,
+                    itemCount: pageLines.length,
+                    itemBuilder: (context, index) => _programRow(
+                      pageLines[index],
+                      palette,
+                      showPage: violationsMode,
+                    ),
                   ),
           ),
         ),
@@ -1657,72 +2372,202 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     );
   }
 
-  Widget _programRow(PromoProgramLine line, AppPalette palette) {
+  /// «صفحة 1 (6)» tabs, «+» and «ملاحظة للصفحة».
+  Widget _pageStrip(AppPalette palette) {
+    return SizedBox(
+      height: 38,
+      child: Row(
+        children: [
+          Expanded(
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                for (var page = 1; page <= _pageCount; page++)
+                  _pageChip(page, palette),
+                IconButton(
+                  key: const Key('promo-add-page'),
+                  tooltip: 'إضافة صفحة جديدة',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _busy ? null : _addPage,
+                  icon: const Icon(Icons.add_circle_outline_rounded),
+                ),
+              ],
+            ),
+          ),
+          TextButton.icon(
+            key: const Key('promo-page-note'),
+            onPressed: _busy ? null : () => _editPageNote(_activePage),
+            icon: const Icon(Icons.note_alt_outlined, size: 18),
+            label: const Text('ملاحظة للصفحة'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _pageChip(int page, AppPalette palette) {
+    final selected = page == _activePage;
+    final count = _linesOfPage(page).length;
+    final note = _pageNotes[page];
+    final chip = Padding(
+      padding: const EdgeInsetsDirectional.only(end: 4),
+      child: InputChip(
+        key: ValueKey('promo-page-$page'),
+        selected: selected,
+        showCheckmark: false,
+        visualDensity: VisualDensity.compact,
+        selectedColor: palette.accent.withValues(alpha: 0.18),
+        onPressed: () => _selectPage(page),
+        avatar: note == null
+            ? null
+            : const Icon(Icons.circle, size: 9, color: Color(0xFFF59E0B)),
+        label: Text(
+          'صفحة $page ($count)',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+          ),
+        ),
+        onDeleted: _pageCount > 1 && !_busy ? () => _deletePage(page) : null,
+        deleteIcon: const Icon(Icons.close_rounded, size: 14),
+        deleteButtonTooltipMessage: 'حذف الصفحة',
+      ),
+    );
+    return note == null ? chip : Tooltip(message: note, child: chip);
+  }
+
+  Widget _programRow(
+    PromoProgramLine line,
+    AppPalette palette, {
+    bool showPage = false,
+  }) {
     final ctrl = _offerCtrls[line.barcode]!;
-    final offer = double.tryParse(ctrl.text.replaceAll(',', '')) ?? line.offerPrice;
+    final offer =
+        double.tryParse(ctrl.text.replaceAll(',', '')) ?? line.offerPrice;
     line.offerPrice = offer;
     final invalid = line.offerInvalid;
     final below = line.isBelowCost;
+    final extreme = _auditOf(line).isExtreme;
+    final highlighted = _highlightBarcode == line.barcode;
     final profit = line.lastCost == null ? null : offer - line.lastCost!;
     final pct = line.retailPrice <= 0
         ? 0.0
         : ((line.retailPrice - offer) / line.retailPrice) * 100;
-    return ColoredBox(
-      color: invalid
-          ? Colors.red.withValues(alpha: 0.06)
-          : below
-              ? const Color(0xFFFFFBEB)
-              : Colors.transparent,
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 250),
+      decoration: BoxDecoration(
+        color: highlighted
+            ? const Color(0xFFDBEAFE)
+            : invalid
+                ? Colors.red.withValues(alpha: 0.06)
+                : below
+                    ? const Color(0xFFFEF2F2)
+                    : extreme
+                        ? const Color(0xFFFFFBEB)
+                        : Colors.transparent,
+        border: highlighted
+            ? Border.all(color: const Color(0xFF2563EB), width: 1.5)
+            : null,
+      ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
         child: _alignedRow(_programCols, [
-            Row(
-              children: [
-                if (below)
-                  const Tooltip(
-                    message: 'أقل من التكلفة',
-                    child: Icon(
-                      Icons.warning_amber_rounded,
-                      color: Color(0xFFD97706),
-                      size: 18,
-                    ),
+          Row(
+            children: [
+              if (showPage)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 4),
+                  child: ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    label: Text('ص ${line.pageNumber}',
+                        style: const TextStyle(fontSize: 11)),
+                    tooltip: 'الذهاب لصفحة ${line.pageNumber}',
+                    onPressed: () => _goToLine(line.barcode, line.pageNumber),
                   ),
-                Expanded(child: _nameWithBarcode(line.name, line.barcode)),
-              ],
+                ),
+              if (below || invalid)
+                Tooltip(
+                  message: invalid ? 'سعر عرض غير صالح' : 'أقل من التكلفة',
+                  child: const Icon(
+                    Icons.error_outline_rounded,
+                    color: Color(0xFFB91C1C),
+                    size: 18,
+                  ),
+                )
+              else if (extreme)
+                const Tooltip(
+                  message: 'خصم غير منطقي — اشتباه خطأ إدخال (≥ 50%)',
+                  child: Icon(
+                    Icons.warning_amber_rounded,
+                    color: Color(0xFFD97706),
+                    size: 18,
+                  ),
+                ),
+              Expanded(child: _nameWithBarcode(line.name, line.barcode)),
+            ],
+          ),
+          Text(line.retailPrice.toStringAsFixed(2)),
+          Text(line.lastCost == null ? '—' : line.lastCost!.toStringAsFixed(2)),
+          TextField(
+            controller: ctrl,
+            focusNode: _lineFocus[line.barcode],
+            textAlign: TextAlign.center,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            inputFormatters: [
+              FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+            ],
+            maxLines: 1,
+            style: const TextStyle(
+              fontSize: 14,
+              fontFeatures: [FontFeature.tabularFigures()],
             ),
-            Text(line.retailPrice.toStringAsFixed(2)),
-            Text(line.lastCost == null ? '—' : line.lastCost!.toStringAsFixed(2)),
-            TextField(
-              controller: ctrl,
-              focusNode: _lineFocus[line.barcode],
-              textAlign: TextAlign.center,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              inputFormatters: [
-                FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-              ],
-              maxLines: 1,
-              style: const TextStyle(
-                fontSize: 14,
-                fontFeatures: [FontFeature.tabularFigures()],
+            decoration: const InputDecoration(
+              isDense: true,
+              contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (_) => setState(() => _isDirty = true),
+            onEditingComplete: () => unawaited(_commitLinePrice(line)),
+          ),
+          Text(invalid ? '—' : '${pct.toStringAsFixed(1)}%'),
+          Text(profit == null ? '—' : profit.toStringAsFixed(2)),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              PopupMenuButton<int>(
+                tooltip: 'نقل لصفحة...',
+                padding: EdgeInsets.zero,
+                icon: const Icon(Icons.drive_file_move_outline, size: 20),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(40, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                enabled: _pageCount > 1,
+                onSelected: (page) => _moveLine(line, page),
+                itemBuilder: (_) => [
+                  const PopupMenuItem<int>(
+                    enabled: false,
+                    child: Text('نقل لصفحة...'),
+                  ),
+                  for (var page = 1; page <= _pageCount; page++)
+                    if (page != line.pageNumber)
+                      PopupMenuItem<int>(
+                        value: page,
+                        child: Text('صفحة $page'),
+                      ),
+                ],
               ),
-              decoration: const InputDecoration(
-                isDense: true,
-                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                border: OutlineInputBorder(),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 36),
+                icon: const Icon(Icons.delete_outline, color: Colors.red),
+                onPressed: () => _removeLine(line.barcode),
               ),
-              onChanged: (_) => setState(() {}),
-              onEditingComplete: () => unawaited(_commitLinePrice(line)),
-            ),
-            Text(invalid ? '—' : '${pct.toStringAsFixed(1)}%'),
-            Text(profit == null ? '—' : profit.toStringAsFixed(2)),
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-              icon: const Icon(Icons.delete_outline, color: Colors.red),
-              onPressed: () => _removeLine(line.barcode),
-            ),
-          ]),
+            ],
+          ),
+        ]),
       ),
     );
   }
@@ -1730,7 +2575,10 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
   Widget _footer(AppPalette palette) {
     _syncOffersFromFields();
     final count = _lines.length;
-    final valid = [for (final line in _lines) if (!line.offerInvalid) line];
+    final valid = [
+      for (final line in _lines)
+        if (!line.offerInvalid) line
+    ];
     final avg = valid.isEmpty
         ? 0.0
         : valid.map((line) => line.discountPercent).reduce((a, b) => a + b) /
@@ -1742,11 +2590,29 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         child: Row(
           children: [
-            Text(
-              'إجمالي الأصناف: $count  •  متوسط الخصم: ${avg.toStringAsFixed(1)}%  •  أصناف أقل من التكلفة: $below',
-              style: const TextStyle(fontWeight: FontWeight.w800),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'أصناف صفحة $_activePage: ${_linesOfPage(_activePage).length}'
+                    '  •  إجمالي أصناف البرنامج: $count  •  عدد الصفحات: $_pageCount',
+                    key: const Key('promo-footer-counts'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w900),
+                  ),
+                  Text(
+                    'متوسط الخصم: ${avg.toStringAsFixed(1)}%  •  '
+                    'أصناف أقل من التكلفة: $below',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: palette.muted),
+                  ),
+                ],
+              ),
             ),
-            const Spacer(),
             if (_busy)
               const Padding(
                 padding: EdgeInsetsDirectional.only(end: 8),
@@ -1756,24 +2622,126 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
                   child: CircularProgressIndicator(strokeWidth: 2),
                 ),
               ),
-            OutlinedButton.icon(
-              onPressed: _busy ? null : _save,
-              icon: const Icon(Icons.save_rounded),
-              label: const Text('حفظ'),
+            Tooltip(
+              message: 'حفظ كمسودة — لا يُرسل إلى فوجيتسو قبل الاعتماد',
+              child: OutlinedButton.icon(
+                key: const Key('promo-save-draft'),
+                onPressed: _busy ? null : () => unawaited(_save()),
+                icon: const Icon(Icons.save_rounded),
+                label: const Text('حفظ'),
+              ),
             ),
             const SizedBox(width: 8),
-            FilledButton.icon(
-              onPressed: _busy || _savedProgramId == null ? null : () => _approve(),
-              icon: const Icon(Icons.verified_rounded),
-              label: const Text('اعتماد وتنشيط الترويج'),
-            ),
+            _approveButton(),
             const SizedBox(width: 8),
             FilledButton.tonalIcon(
-              onPressed: _busy || _savedProgramId == null ? null : _openMagazine,
+              onPressed: _busy || _lines.isEmpty ? null : _openMagazine,
               icon: const Icon(Icons.auto_stories_rounded),
               label: const Text('فتح في مجلة العروض'),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// Locked (grey + lock, still tappable to explain) without the grant.
+  Widget _approveButton() {
+    final allowed = ref.watch(canApprovePromotionsProvider);
+    final sent = !PromoProgramService.editableStatuses.contains(_savedStatus) &&
+        _savedProgramId != null;
+    if (!allowed) {
+      return Tooltip(
+        message: _approveLockedMessage,
+        child: FilledButton.icon(
+          key: const Key('promo-approve-locked'),
+          style: FilledButton.styleFrom(
+            backgroundColor: Colors.grey.shade400,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => _toast(_approveLockedMessage),
+          icon: const Icon(Icons.lock_rounded),
+          label: const Text('اعتماد وتنشيط الترويج'),
+        ),
+      );
+    }
+    return FilledButton.icon(
+      key: const Key('promo-approve'),
+      onPressed: _busy || _lines.isEmpty || sent ? null : () => _approve(),
+      icon: const Icon(Icons.verified_rounded),
+      label: const Text('اعتماد وتنشيط الترويج'),
+    );
+  }
+
+  static String _statusText(String status) => switch (status) {
+        'draft' => 'مسودة',
+        'failed' => 'فشل الإرسال — مسودة',
+        'pending_fujitsu' => 'قيد الاعتماد في فوجيتسو',
+        'saved_fujitsu' => 'غير مستخدم في فوجيتسو',
+        'approved' => 'معتمد ونشط',
+        _ => status,
+      };
+
+  static int _savedItemCount(Map<String, dynamic> row) {
+    final draft = row['draft_payload'];
+    if (PromoProgramService.editableStatuses.contains('${row['status']}') &&
+        draft is Map &&
+        draft['items'] is List) {
+      return (draft['items'] as List).length;
+    }
+    final items = row['promo_program_items'];
+    if (items is List && items.isNotEmpty && items.first is Map) {
+      return int.tryParse('${(items.first as Map)['count']}') ?? 0;
+    }
+    return 0;
+  }
+
+  /// «معتمد بتجاوز: 2 صنف أقل من التكلفة • بواسطة: عمرو» (or who approved /
+  /// last edited when there was nothing to override).
+  Widget? _approvalBadge(Map<String, dynamic> row) {
+    final status = '${row['status']}';
+    String? text(Object? v) {
+      final s = v?.toString().trim() ?? '';
+      return s.isEmpty ? null : s;
+    }
+
+    final by = text(row['approved_by']);
+    final below =
+        int.tryParse('${row['below_cost_override_count'] ?? ''}') ?? 0;
+    final extreme =
+        int.tryParse('${row['extreme_discount_override_count'] ?? ''}') ?? 0;
+    final sent = status == 'approved' || status == 'pending_fujitsu';
+    if (!sent) {
+      final editor = text(row['last_edited_by']);
+      if (editor == null) return null;
+      return Text(
+        'آخر تعديل بواسطة: $editor',
+        style: const TextStyle(fontSize: 12),
+      );
+    }
+    if (below == 0 && extreme == 0) {
+      if (by == null) return null;
+      return Text('اعتمده: $by', style: const TextStyle(fontSize: 12));
+    }
+    final parts = [
+      if (below > 0) '$below صنف أقل من التكلفة',
+      if (extreme > 0) '$extreme صنف بخصم ≥ 50%',
+    ];
+    return Container(
+      margin: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFEF3C7),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: const Color(0xFFF59E0B)),
+      ),
+      child: Text(
+        'معتمد بتجاوز: ${parts.join(' • ')}'
+        '${by == null ? '' : ' • بواسطة: $by'}',
+        style: const TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w800,
+          color: Color(0xFF92400E),
         ),
       ),
     );
@@ -1800,31 +2768,103 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
         final row = _savedPrograms[index];
         final status = '${row['status']}';
         final promId = row['fujitsu_prom_id'];
-        final canApprove =
-            status == 'saved_fujitsu' || status == 'pending_fujitsu';
+        final editable = PromoProgramService.editableStatuses.contains(status);
+        final approved = status == 'approved';
+        final pages = int.tryParse('${row['page_count'] ?? ''}') ?? 1;
+        final items = _savedItemCount(row);
+        final hasNotes =
+            PromoProgramPages.notesFromJson(row['page_notes']).isNotEmpty;
+        final desc = '${row['description'] ?? ''}'.trim();
+        final df = DateFormat('yyyy/MM/dd HH:mm');
+        String fmt(Object? v) {
+          final d = DateTime.tryParse('${v ?? ''}');
+          return d == null ? '—' : df.format(d.toLocal());
+        }
+
+        final badgeColor = approved
+            ? const Color(0xFF15803D)
+            : editable
+                ? const Color(0xFFB45309)
+                : const Color(0xFF2563EB);
+        final canApprove = ref.watch(canApprovePromotionsProvider);
         return ListTile(
-          title: Text(
-            '${row['description']}',
-            style: const TextStyle(fontWeight: FontWeight.w800),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: badgeColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  _statusText(status),
+                  style: TextStyle(
+                    color: badgeColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  desc.isEmpty ? 'مسودة بدون وصف' : desc,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
           ),
-          subtitle: Text(
-            'رقم فوجيتسو: ${promId ?? '—'} · الحالة: $status\n'
-            '${row['start_at']} → ${row['end_at']}',
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '$pages صفحة • $items صنف'
+                '${hasNotes ? ' • يوجد ملاحظات مصمم' : ''}'
+                '${promId == null ? '' : ' • رقم فوجيتسو: $promId'}\n'
+                '${fmt(row['start_at'])} → ${fmt(row['end_at'])}'
+                '${status == 'failed' && row['last_error'] != null ? '\nآخر خطأ: ${row['last_error']}' : ''}',
+              ),
+              if (_approvalBadge(row) case final badge?) badge,
+            ],
           ),
           isThreeLine: true,
           trailing: Wrap(
             spacing: 8,
             children: [
+              if (editable)
+                FilledButton.icon(
+                  key: ValueKey('promo-resume-${row['id']}'),
+                  onPressed: _busy ? null : () => _resume(row),
+                  icon: const Icon(Icons.edit_note_rounded),
+                  label: const Text('فتح واستكمال التعديل'),
+                )
+              else
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : () => _resume(row),
+                  icon: const Icon(Icons.copy_rounded, size: 18),
+                  label: const Text('فتح كنسخة جديدة'),
+                ),
               OutlinedButton(
                 onPressed: _busy ? null : () => _openSavedInMagazine(row),
                 child: const Text('فتح في مجلة العروض'),
               ),
-              if (canApprove)
+              if (editable && canApprove)
                 FilledButton(
-                  onPressed: _busy
+                  onPressed: _busy || items == 0
                       ? null
-                      : () => _approve(programId: '${row['id']}'),
+                      : () => _resume(row, thenApprove: true),
                   child: const Text('اعتماد وتنشيط'),
+                ),
+              if (editable && !canApprove)
+                Tooltip(
+                  message: _approveLockedMessage,
+                  child: IconButton(
+                    onPressed: () => _toast(_approveLockedMessage),
+                    icon: const Icon(Icons.lock_rounded),
+                  ),
                 ),
             ],
           ),
@@ -1902,6 +2942,77 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
             isLabelVisible: _filtersActive,
             smallSize: 8,
             child: const Icon(Icons.filter_list_rounded, size: 20),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _setPriceFilter(double? price) {
+    _closePopover();
+    setState(() => _priceFilter = price);
+    unawaited(_runSearch());
+  }
+
+  /// «سعر البيع» chip: opens a small price box; shows «سعر: 15.00 ×».
+  Widget _priceAnchor() {
+    final price = _priceFilter;
+    return CompositedTransformTarget(
+      link: _priceLink,
+      child: TapRegion(
+        groupId: _popoverGroup,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: Material(
+            color: price == null ? Colors.transparent : const Color(0xFFDCFCE7),
+            borderRadius: BorderRadius.circular(999),
+            child: InkWell(
+              key: const Key('promo-price-filter'),
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => _openPopover(
+                _PopoverKind.price,
+                _priceLink,
+                _PriceMenu(
+                  initial: price,
+                  onApply: _setPriceFilter,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.sell_outlined,
+                      size: 18,
+                      color: price == null ? null : const Color(0xFF166534),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      price == null
+                          ? 'سعر البيع'
+                          : 'سعر: ${price.toStringAsFixed(2)}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: price == null ? null : const Color(0xFF166534),
+                      ),
+                    ),
+                    if (price != null)
+                      InkWell(
+                        key: const Key('promo-price-filter-clear'),
+                        onTap: () => _setPriceFilter(null),
+                        borderRadius: BorderRadius.circular(999),
+                        child: const Padding(
+                          padding: EdgeInsets.all(2),
+                          child: Icon(Icons.close_rounded,
+                              size: 15, color: Color(0xFF166534)),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -2151,6 +3262,87 @@ class _CategoryMenuState extends State<_CategoryMenu> {
                   ),
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Compact «بحث بسعر البيع» box: accepts 15, 15.5 or Arabic-Indic ١٥.
+class _PriceMenu extends StatefulWidget {
+  const _PriceMenu({required this.initial, required this.onApply});
+
+  final double? initial;
+  final ValueChanged<double?> onApply;
+
+  @override
+  State<_PriceMenu> createState() => _PriceMenuState();
+}
+
+class _PriceMenuState extends State<_PriceMenu> {
+  late final _ctrl = TextEditingController(
+    text: widget.initial?.toStringAsFixed(2) ?? '',
+  );
+  String? _error;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _apply() {
+    final text = _ctrl.text.trim();
+    if (text.isEmpty) {
+      widget.onApply(null);
+      return;
+    }
+    final price = parseSellingPrice(text);
+    if (price == null) {
+      setState(() => _error = 'أدخل سعراً صحيحاً، مثال: 15 أو 15.5');
+      return;
+    }
+    widget.onApply(price);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'بحث بسعر البيع',
+            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+          ),
+          const SizedBox(height: 6),
+          TextField(
+            key: const Key('promo-price-filter-input'),
+            controller: _ctrl,
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            onSubmitted: (_) => _apply(),
+            decoration: InputDecoration(
+              hintText: 'مثال: 15 أو 15.5',
+              isDense: true,
+              errorText: _error,
+              suffixText: 'ج.م',
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              TextButton(
+                onPressed: () => widget.onApply(null),
+                child: const Text('مسح'),
+              ),
+              const Spacer(),
+              FilledButton(onPressed: _apply, child: const Text('تطبيق')),
+            ],
           ),
         ],
       ),

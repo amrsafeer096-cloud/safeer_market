@@ -199,12 +199,30 @@ class HubDB:
     def _init_schema(self) -> None:
         c = self.conn()
         c.executescript(SCHEMA)
+        self._add_missing_columns(
+            c,
+            "customers",
+            {
+                "is_deleted": "INTEGER NOT NULL DEFAULT 0",
+                "deleted_at": "TEXT",
+                "deleted_by": "TEXT",
+            },
+        )
         try:
             c.executescript(FTS_SCHEMA)
             self.has_fts = True
         except sqlite3.OperationalError:
             self.has_fts = False
         c.commit()
+
+    @staticmethod
+    def _add_missing_columns(
+        c: sqlite3.Connection, table: str, columns: dict[str, str]
+    ) -> None:
+        have = {str(r[1]) for r in c.execute(f"PRAGMA table_info({table})")}
+        for name, decl in columns.items():
+            if name not in have:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
     def query(self, sql: str, params: Iterable[Any] = ()) -> list[dict[str, Any]]:
         cur = self.conn().execute(sql, tuple(params))

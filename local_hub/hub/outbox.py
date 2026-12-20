@@ -218,6 +218,16 @@ class OutboxWorker:
                 .execute()
             )
             return True
+        if entity == "customers" and action in ("update", "soft_delete", "restore"):
+            customer_id = int(payload["id"])
+            fields = dict(payload["fields"])
+            self.cloud.call(
+                lambda c: c.table("pos_customers")
+                .update(fields)
+                .eq("id", customer_id)
+                .execute()
+            )
+            return True
         if entity == "bridge_call":
             if self.bridge_call is None:
                 return True

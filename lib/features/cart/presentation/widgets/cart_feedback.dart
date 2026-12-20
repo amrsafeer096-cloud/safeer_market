@@ -17,6 +17,50 @@ import 'weight_picker_sheet.dart';
 /// [onAdding] runs right before the cart changes, so a fly-to-cart flight
 /// can be launched ahead of the rebuild. Resolves to whether the product was
 /// actually added.
+/// The subtle «المتاح في المخزون X … فقط» notice for a refused `+`.
+void showStockLimitSnack(BuildContext context, Product product) {
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        key: const Key('cart-stock-limit-snack'),
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        content: Row(children: [
+          const Icon(Icons.inventory_2_outlined, color: Color(0xFFFFD27A)),
+          const SizedBox(width: 10),
+          Expanded(child: Text(stockLimitMessage(product))),
+        ]),
+      ),
+    );
+}
+
+/// One `+` from any card / stepper: the cart applies the stock cap; a
+/// refusal shows [showStockLimitSnack]. Returns whether the cart changed.
+bool incrementInCart(BuildContext context, WidgetRef ref, Product product) {
+  final cart = ref.read(cartProvider.notifier);
+  final line = ref.read(cartLineProvider(product.id));
+  if (!canIncrementInCart(product, line)) {
+    showStockLimitSnack(context, product);
+    return false;
+  }
+  final grams = line?.selectedWeightInGrams;
+  final result = grams != null
+      ? cart.setWeight(
+          product,
+          WeightOptions.next(grams,
+              maxGramsLimit: WeightOptions.customerMaxGrams),
+          notes: line?.notes,
+        )
+      : cart.add(product);
+  if (result != CartChange.applied) {
+    showStockLimitSnack(context, product);
+    return false;
+  }
+  return true;
+}
+
 Future<bool> addToCartWithFeedback(
   BuildContext context,
   WidgetRef ref,
@@ -59,14 +103,26 @@ Future<bool> addToCartWithFeedback(
     );
     if (pick == null || !context.mounted) return false;
     onAdding?.call();
-    cart.setWeight(product, pick.grams, notes: pick.notes);
+    if (cart.setWeight(product, pick.grams, notes: pick.notes) !=
+        CartChange.applied) {
+      showStockLimitSnack(context, product);
+      return false;
+    }
     message = l10n.cartAddedWeightOfProduct(
       WeightOptions.label(pick.grams),
       product.name,
     );
   } else {
+    // Checked first so a capped tap launches no fly-to-cart flight.
+    if (!canIncrementInCart(product, ref.read(cartLineProvider(product.id)))) {
+      showStockLimitSnack(context, product);
+      return false;
+    }
     onAdding?.call();
-    cart.add(product);
+    if (cart.add(product) != CartChange.applied) {
+      showStockLimitSnack(context, product);
+      return false;
+    }
     message = l10n.cartAddedProduct(product.name);
   }
 

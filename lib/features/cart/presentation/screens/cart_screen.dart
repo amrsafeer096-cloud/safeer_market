@@ -13,6 +13,7 @@ import '../../../home/presentation/providers/home_providers.dart';
 import '../../domain/entities/cart_item.dart';
 import '../../domain/weight_options.dart';
 import '../providers/cart_providers.dart';
+import '../widgets/cart_feedback.dart';
 import '../widgets/cart_item_tile.dart';
 import '../widgets/weight_picker_sheet.dart';
 import '../../../subscriptions/presentation/providers/subscription_providers.dart';
@@ -26,6 +27,8 @@ class CartScreen extends ConsumerWidget {
     final items = ref.watch(cartProvider);
     final cart = ref.read(cartProvider.notifier);
     final l10n = AppLocalizations.of(context)!;
+    // Saved lines may predate a stock drop: refresh while the cart is open.
+    ref.watch(cartLiveStockProvider);
 
     return MobileFrame(
       child: Scaffold(
@@ -64,11 +67,10 @@ class CartScreen extends ConsumerWidget {
                             child: switch (item.selectedWeightInGrams) {
                               final grams? => CartItemTile(
                                   item: item,
-                                  onIncrement: () => cart.setWeight(
-                                    item.product,
-                                    WeightOptions.next(grams),
-                                    notes: item.notes,
-                                  ),
+                                  canIncrement:
+                                      canIncrementInCart(item.product, item),
+                                  onIncrement: () => incrementInCart(
+                                      context, ref, item.product),
                                   onDecrement: () => cart.setWeight(
                                     item.product,
                                     WeightOptions.previous(grams),
@@ -77,10 +79,10 @@ class CartScreen extends ConsumerWidget {
                                 ),
                               null => CartItemTile(
                                   item: item,
-                                  onIncrement: () => cart.updateQuantity(
-                                    item.product.id,
-                                    item.quantity + 1,
-                                  ),
+                                  canIncrement:
+                                      canIncrementInCart(item.product, item),
+                                  onIncrement: () => incrementInCart(
+                                      context, ref, item.product),
                                   onDecrement: () => cart.updateQuantity(
                                     item.product.id,
                                     item.quantity - 1,
@@ -175,8 +177,11 @@ class CartScreen extends ConsumerWidget {
     notesCtrl.dispose();
     qtyCtrl.dispose();
     if (saved != true || !context.mounted) return;
-    cart.updateQuantity(item.product.id, qty < 1 ? 1 : qty);
+    final change = cart.updateQuantity(item.product.id, qty < 1 ? 1 : qty);
     cart.setItemNotes(item.product.id, notes.isEmpty ? null : notes);
+    if (change != CartChange.applied) {
+      showStockLimitSnack(context, item.product);
+    }
   }
 }
 

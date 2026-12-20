@@ -6,6 +6,7 @@ import '../../../../core/routing/app_routes.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../cart/presentation/providers/cart_providers.dart';
+import '../../../cart/presentation/widgets/cart_feedback.dart';
 import '../../../cart/presentation/widgets/cart_flight.dart';
 import '../../../favorites/presentation/widgets/favorite_button.dart';
 import '../../domain/entities/product.dart';
@@ -172,30 +173,45 @@ class _ProductCardState extends ConsumerState<ProductCard> {
                 );
                 final quantity = cartItem?.quantity ?? 0;
                 final cartNotifier = ref.read(cartProvider.notifier);
+                // Weight items open the picker (it caps the grams); units
+                // stop at the live stock, counted across every section.
+                final canAdd = widget.product.isWeightBased
+                    ? widget.product.inStock
+                    : canIncrementInCart(widget.product, cartItem);
 
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      InkWell(
-                        onTap: () async {
-                          // Launch the flight before the cart changes so the
-                          // card's rebuild can't disturb its first frame.
-                          premiumCartAddHaptic();
-                          final flight = widget.onFlyToCart?.call(imageKey);
-                          widget.onAdd();
-                          await flight;
-                        },
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          padding: const EdgeInsets.all(6),
-                          decoration: BoxDecoration(
-                            color: AppColors.primary,
-                            borderRadius: BorderRadius.circular(8),
+                      Opacity(
+                        opacity: canAdd ? 1 : 0.35,
+                        child: InkWell(
+                          key:
+                              ValueKey('product-card-add-${widget.product.id}'),
+                          onTap: () async {
+                            if (!canAdd) {
+                              showStockLimitSnack(context, widget.product);
+                              return;
+                            }
+                            // Launch the flight before the cart changes so
+                            // the card's rebuild can't disturb its first
+                            // frame.
+                            premiumCartAddHaptic();
+                            final flight = widget.onFlyToCart?.call(imageKey);
+                            widget.onAdd();
+                            await flight;
+                          },
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            padding: const EdgeInsets.all(6),
+                            decoration: BoxDecoration(
+                              color: canAdd ? AppColors.primary : palette.muted,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Icon(Icons.add_rounded,
+                                color: Colors.white, size: 20),
                           ),
-                          child: const Icon(Icons.add_rounded,
-                              color: Colors.white, size: 20),
                         ),
                       ),
                       Text(

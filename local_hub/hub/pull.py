@@ -124,6 +124,9 @@ class Mirror:
             else str(r.get("fujitsu_zone_id")),
             "fujitsu_customer_no": r.get("fujitsu_customer_no"),
             "last_seen": r.get("last_seen"),
+            "is_deleted": 1 if r.get("is_deleted") else 0,
+            "deleted_at": r.get("deleted_at"),
+            "deleted_by": r.get("deleted_by"),
             "phone_digits": phone_digits(r.get("phone")),
             "search_text": build_search_text(
                 r.get("full_name"),
@@ -145,8 +148,12 @@ class Mirror:
     def _store_customers(self, mapped: list[dict[str, Any]]) -> int:
         if not mapped:
             return 0
+        pending = self.db.pending_record_ids()
         with self.db.tx() as c:
             for data in mapped:
+                pos_id = data.get("pos_customer_id")
+                if pos_id is not None and f"customer:{pos_id}" in pending:
+                    continue
                 rowid = _upsert_returning_rowid(c, "customers", "key", data)
                 if self.db.has_fts:
                     _fts_put(c, "customers_fts", rowid, data["search_text"])

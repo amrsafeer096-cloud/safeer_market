@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/backend/hub_backend.dart';
 import '../domain/admin_permissions.dart';
 import '../domain/repositories/admin_orders_repository.dart';
 
@@ -54,6 +57,185 @@ class AdminCustomer {
   List<String?> get phoneSlots => [phone, phone2, phone3, phone4, phone5];
 
   bool get hasPin => latitude != null && longitude != null;
+}
+
+/// Every editable field of one customer plus its order stats
+/// (`admin_customer_profile`).
+class AdminCustomerProfile {
+  const AdminCustomerProfile({
+    required this.id,
+    required this.name,
+    this.phones = const [],
+    this.area,
+    this.street,
+    this.address,
+    this.building,
+    this.floor,
+    this.apartment,
+    this.landmark,
+    this.notes,
+    this.isAppAccount = false,
+    this.isDeleted = false,
+    this.ordersCount = 0,
+    this.totalSpent = 0,
+    this.lastOrderAt,
+  });
+
+  final int id;
+  final String name;
+
+  /// Non-empty phone slots, main phone first.
+  final List<String> phones;
+  final String? area;
+  final String? street;
+  final String? address;
+  final String? building;
+  final String? floor;
+  final String? apartment;
+  final String? landmark;
+  final String? notes;
+
+  /// Linked to a storefront account (`profile_id`).
+  final bool isAppAccount;
+  final bool isDeleted;
+  final int ordersCount;
+  final double totalSpent;
+  final DateTime? lastOrderAt;
+}
+
+/// What «حفظ التعديلات» sends. Empty strings clear a field.
+class AdminCustomerEdit {
+  const AdminCustomerEdit({
+    required this.name,
+    required this.phone,
+    this.extraPhones = const [],
+    this.area = '',
+    this.street = '',
+    this.address = '',
+    this.building = '',
+    this.floor = '',
+    this.apartment = '',
+    this.landmark = '',
+    this.notes = '',
+  });
+
+  final String name;
+  final String phone;
+
+  /// Up to four alternate phones.
+  final List<String> extraPhones;
+  final String area;
+  final String street;
+  final String address;
+  final String building;
+  final String floor;
+  final String apartment;
+  final String landmark;
+  final String notes;
+
+  String _extra(int i) => i < extraPhones.length ? extraPhones[i] : '';
+
+  Map<String, dynamic> toRpcParams(int id) => {
+        'p_customer_id': id,
+        'p_full_name': name,
+        'p_phone': phone,
+        'p_phone2': _extra(0),
+        'p_phone3': _extra(1),
+        'p_phone4': _extra(2),
+        'p_phone5': _extra(3),
+        'p_area': area,
+        'p_street': street,
+        'p_address': address,
+        'p_building': building,
+        'p_floor': floor,
+        'p_apartment': apartment,
+        'p_landmark': landmark,
+        'p_notes': notes,
+      };
+
+  /// Body of the hub `PATCH /api/customers/{id}`.
+  Map<String, dynamic> toHubBody() => {
+        'full_name': name,
+        'phone': phone,
+        'phone2': _extra(0),
+        'phone3': _extra(1),
+        'phone4': _extra(2),
+        'phone5': _extra(3),
+        'zone': area,
+        'area': area,
+        'street': street,
+        'address': address,
+        'building': building,
+        'floor': floor,
+        'apartment': apartment,
+        'landmark': landmark,
+        'notes': notes,
+      };
+}
+
+/// A soft-deleted customer («عرض العملاء المحذوفين»).
+class AdminDeletedCustomer {
+  const AdminDeletedCustomer({
+    required this.id,
+    required this.name,
+    this.phone,
+    this.address,
+    this.deletedAt,
+    this.deletedBy,
+    this.ordersCount = 0,
+  });
+
+  final int id;
+  final String name;
+  final String? phone;
+  final String? address;
+  final DateTime? deletedAt;
+  final String? deletedBy;
+  final int ordersCount;
+}
+
+/// A customer holding a given phone (duplicate / deleted-number checks).
+class CustomerPhoneMatch {
+  const CustomerPhoneMatch({
+    required this.id,
+    required this.name,
+    this.phone,
+    this.isDeleted = false,
+  });
+
+  final int id;
+  final String name;
+  final String? phone;
+  final bool isDeleted;
+}
+
+/// Egyptian mobile as stored: Arabic-Indic digits → ASCII, spaces / dashes
+/// dropped, +20 / 0020 → leading 0.
+String normalizeCustomerPhoneInput(String raw) {
+  const arabic = '٠١٢٣٤٥٦٧٨٩';
+  const persian = '۰۱۲۳۴۵۶۷۸۹';
+  final buffer = StringBuffer();
+  for (final rune in raw.runes) {
+    final ch = String.fromCharCode(rune);
+    final a = arabic.indexOf(ch);
+    final p = persian.indexOf(ch);
+    if (a >= 0) {
+      buffer.write(a);
+    } else if (p >= 0) {
+      buffer.write(p);
+    } else if (RegExp(r'\d').hasMatch(ch)) {
+      buffer.write(ch);
+    }
+  }
+  var digits = buffer.toString();
+  if (digits.startsWith('0020')) {
+    digits = '0${digits.substring(4)}';
+  } else if (digits.startsWith('20') && digits.length == 12) {
+    digits = '0${digits.substring(2)}';
+  } else if (digits.length == 10 && digits.startsWith('1')) {
+    digits = '0$digits';
+  }
+  return digits;
 }
 
 /// Result of `admin_link_staff_profile`. [ok] is false when the email is
@@ -172,6 +354,20 @@ abstract class SystemAdminService {
   /// Fails for customers that have orders.
   Future<void> deleteCustomer(int id);
 
+  Future<AdminCustomerProfile> customerProfile(int id);
+  Future<void> updateCustomer(int id, AdminCustomerEdit edit);
+
+  /// Hides the customer from every list and search; orders stay intact.
+  Future<void> softDeleteCustomer(int id, {required String actorName});
+  Future<void> restoreCustomer(int id);
+  Future<List<AdminDeletedCustomer>> listDeletedCustomers(String query);
+
+  /// Customers (active or deleted) holding [phone] in any slot.
+  Future<List<CustomerPhoneMatch>> customersByPhone(
+    String phone, {
+    int? excludeId,
+  });
+
   Future<List<StaffMember>> staff({List<String>? roles});
   Future<String> addStaff({
     required String name,
@@ -254,6 +450,12 @@ String describeAdminError(Object error) {
       : '$error';
   if (text.contains('customer_has_orders')) {
     return 'لا يمكن حذف عميل له طلبات سابقة';
+  }
+  if (text.contains('customer_not_found')) {
+    return 'العميل غير موجود';
+  }
+  if (text.contains('name_required')) {
+    return 'اسم العميل مطلوب';
   }
   if (text.contains('cannot_change_self')) {
     return 'لا يمكنك تعديل حسابك أنت';
@@ -354,6 +556,144 @@ class SupabaseSystemAdminService implements SystemAdminService {
   @override
   Future<void> deleteCustomer(int id) => _guard(() async {
         await _client.rpc('admin_delete_customer', params: {'p_id': id});
+      });
+
+  /// Supabase RPC first; the Local Hub (queued in its outbox) when the hub
+  /// says the internet is down or the call fails on the network. After a
+  /// cloud write the hub mirror is echoed so its search updates at once.
+  Future<void> _customerWrite(
+    Future<void> Function() cloud,
+    Future<void> Function({required bool echo}) viaHub,
+  ) async {
+    final hub = HubApi.instance;
+    Future<void> hubWrite({required bool echo}) async {
+      try {
+        await viaHub(echo: echo);
+      } on HubApiException catch (error) {
+        if (!echo) throw AdminFailure(error.message);
+      }
+    }
+
+    if (hub.usable && hub.cloudKnownOffline) return hubWrite(echo: false);
+    try {
+      await _guard(cloud);
+    } catch (error) {
+      if (hub.usable && looksLikeNetworkError(error)) {
+        return hubWrite(echo: false);
+      }
+      rethrow;
+    }
+    if (hub.usable) unawaited(hubWrite(echo: true));
+  }
+
+  @override
+  Future<AdminCustomerProfile> customerProfile(int id) => _guard(() async {
+        final raw = await _client.rpc(
+          'admin_customer_profile',
+          params: {'p_customer_id': id},
+        );
+        final row = Map<String, dynamic>.from(raw as Map);
+        return AdminCustomerProfile(
+          id: (row['id'] as num).toInt(),
+          name: _text(row['full_name']) ?? '—',
+          phones: [
+            for (final key in const ['phone', 'phone2', 'phone3', 'phone4', 'phone5'])
+              if (_text(row[key]) != null) _text(row[key])!,
+          ],
+          area: _text(row['zone']) ?? _text(row['area']),
+          street: _text(row['street']) ?? _text(row['street_address']),
+          address: _text(row['address']) ?? _text(row['full_address']),
+          building: _text(row['building']),
+          floor: _text(row['floor']),
+          apartment: _text(row['apartment']),
+          landmark: _text(row['landmark']),
+          notes: _text(row['notes']),
+          isAppAccount: row['is_app_account'] == true,
+          isDeleted: row['is_deleted'] == true,
+          ordersCount: (_double(row['orders_count']) ?? 0).toInt(),
+          totalSpent: _double(row['total_spent']) ?? 0,
+          lastOrderAt:
+              DateTime.tryParse('${row['last_order_at'] ?? ''}')?.toLocal(),
+        );
+      });
+
+  @override
+  Future<void> updateCustomer(int id, AdminCustomerEdit edit) =>
+      _customerWrite(
+        () => _client.rpc('admin_update_customer',
+            params: edit.toRpcParams(id)),
+        ({required echo}) => HubApi.instance.patch(
+          '/api/customers/$id',
+          {...edit.toHubBody(), 'echo': echo},
+        ),
+      );
+
+  @override
+  Future<void> softDeleteCustomer(int id, {required String actorName}) =>
+      _customerWrite(
+        () => _client.rpc('admin_soft_delete_customer', params: {
+          'p_customer_id': id,
+          'p_actor_name': actorName,
+        }),
+        ({required echo}) => HubApi.instance.post(
+          '/api/customers/$id/soft-delete',
+          {'actor_name': actorName, 'echo': echo},
+        ),
+      );
+
+  @override
+  Future<void> restoreCustomer(int id) => _customerWrite(
+        () => _client.rpc('admin_restore_customer',
+            params: {'p_customer_id': id}),
+        ({required echo}) => HubApi.instance.post(
+          '/api/customers/$id/restore',
+          {'echo': echo},
+        ),
+      );
+
+  @override
+  Future<List<AdminDeletedCustomer>> listDeletedCustomers(String query) =>
+      _guard(() async {
+        final rows = await _client.rpc('admin_deleted_customers', params: {
+          'p_query': query.trim(),
+          'p_limit': 200,
+        });
+        return [
+          for (final row in List<Map<String, dynamic>>.from(rows as List))
+            AdminDeletedCustomer(
+              id: (row['id'] as num).toInt(),
+              name: _text(row['full_name']) ?? '—',
+              phone: _text(row['phone']),
+              address: _text(row['address']),
+              deletedAt:
+                  DateTime.tryParse('${row['deleted_at'] ?? ''}')?.toLocal(),
+              deletedBy: _text(row['deleted_by']),
+              ordersCount: (_double(row['orders_count']) ?? 0).toInt(),
+            ),
+        ];
+      });
+
+  @override
+  Future<List<CustomerPhoneMatch>> customersByPhone(
+    String phone, {
+    int? excludeId,
+  }) =>
+      _guard(() async {
+        final digits = normalizeCustomerPhoneInput(phone);
+        if (digits.length < 8) return const [];
+        final rows = await _client.rpc('admin_find_customers_by_phone', params: {
+          'p_phone': digits,
+          'p_exclude_id': excludeId,
+        });
+        return [
+          for (final row in List<Map<String, dynamic>>.from(rows as List))
+            CustomerPhoneMatch(
+              id: (row['id'] as num).toInt(),
+              name: _text(row['full_name']) ?? '—',
+              phone: _text(row['phone']),
+              isDeleted: row['is_deleted'] == true,
+            ),
+        ];
       });
 
   // ---------------------------------------------------------------- staff

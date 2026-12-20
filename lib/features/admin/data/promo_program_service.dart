@@ -1,8 +1,37 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/backend/hub_backend.dart';
 import '../../home/data/models/product_model.dart';
 import '../../home/domain/entities/product.dart';
 import '../domain/product_search_filter.dart';
+
+/// «بحث بسعر البيع»: retail prices within a cent count as equal.
+const promoPriceTolerance = 0.01;
+
+bool matchesExactPrice(double price, double? target) =>
+    target == null || (price - target).abs() < promoPriceTolerance;
+
+/// «١٥٫٥» / «15,5» / « 15.50 » → 15.5; null when not a positive number.
+double? parseSellingPrice(String raw) {
+  const arabic = '٠١٢٣٤٥٦٧٨٩';
+  const persian = '۰۱۲۳۴۵۶۷۸۹';
+  final buffer = StringBuffer();
+  for (final ch in raw.trim().split('')) {
+    final a = arabic.indexOf(ch);
+    final p = persian.indexOf(ch);
+    if (a >= 0) {
+      buffer.write(a);
+    } else if (p >= 0) {
+      buffer.write(p);
+    } else if (ch == '٫' || ch == ',') {
+      buffer.write('.');
+    } else {
+      buffer.write(ch);
+    }
+  }
+  final value = double.tryParse(buffer.toString());
+  return value == null || value <= 0 ? null : value;
+}
 
 /// Phase-1 ترويج صنف program API (Supabase → local Fujitsu bridge).
 class PromoProgramService {
@@ -43,10 +72,14 @@ class PromoProgramService {
     String unitFilter = 'الكل',
     List<String> categories = const [],
     bool allowEmptyQuery = false,
+    double? exactPrice,
     int limit = 500,
   }) async {
     final trimmed = query.trim();
-    if (trimmed.isEmpty && categories.isEmpty && !allowEmptyQuery) {
+    if (trimmed.isEmpty &&
+        categories.isEmpty &&
+        !allowEmptyQuery &&
+        exactPrice == null) {
       return const [];
     }
     final words =
@@ -65,6 +98,11 @@ class PromoProgramService {
     }
     if (categories.isNotEmpty) {
       filter = filter.inFilter('category', categories);
+    }
+    if (exactPrice != null) {
+      filter = filter
+          .gt('price', exactPrice - promoPriceTolerance)
+          .lt('price', exactPrice + promoPriceTolerance);
     }
     if (words.isNotEmpty) {
       if (RegExp(r'^\d{4,}$').hasMatch(trimmed)) {
@@ -89,6 +127,7 @@ class PromoProgramService {
     return [
       for (final product in products)
         if (_matchesUnit(product, unitFilter) &&
+            matchesExactPrice(product.price, exactPrice) &&
             _matchesTokens(product, words, trimmed))
           product,
     ];
@@ -127,11 +166,172 @@ class PromoProgramService {
     }
   }
 
+  /// Statuses whose editor state may still be overwritten by «حفظ».
+  static const editableStatuses = {'draft', 'failed'};
+
+  /// «حفظ» — stores the whole editor as a مسودة (0+ items, any pages) in
+  /// `draft_payload`. Never queues anything for Fujitsu. Updates [programId]
+  /// in place when given, so repeated saves keep one row.
   Future<String> saveDraft({
+    String? programId,
     required String description,
     required DateTime startAt,
     required DateTime endAt,
     required List<PromoProgramLine> items,
+    required int pageCount,
+    required Map<int, String> pageNotes,
+    String? editedBy,
+  }) async {
+    if (!endAt.isAfter(startAt)) {
+      throw StateError('تاريخ النهاية يجب أن يكون بعد تاريخ البدء');
+    }
+    final notes = PromoProgramPages.notesToJson(pageNotes);
+    final header = <String, dynamic>{
+      'prom_type': promTypeItem,
+      'description': description.trim(),
+      'start_at': startAt.toUtc().toIso8601String(),
+      'end_at': endAt.toUtc().toIso8601String(),
+      'status': 'draft',
+      'page_count': pageCount < 1 ? 1 : pageCount,
+      'page_notes': notes,
+      'draft_payload': {
+        'v': 1,
+        'page_count': pageCount < 1 ? 1 : pageCount,
+        'page_notes': notes,
+        'items': [for (final line in items) line.toDraftJson()],
+      },
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+      if (editedBy != null && editedBy.trim().isNotEmpty)
+        'last_edited_by': editedBy.trim(),
+    };
+
+    if (programId != null) {
+      final current = await _client
+          .from('promo_programs')
+          .select('status')
+          .eq('id', programId)
+          .maybeSingle();
+      final status = '${current?['status'] ?? ''}';
+      if (current != null && editableStatuses.contains(status)) {
+        await _withAuditFallback(header, (patch) async {
+          await _client
+              .from('promo_programs')
+              .update(patch)
+              .eq('id', programId);
+        });
+        return programId;
+      }
+      if (current != null) {
+        throw StateError(
+          'هذا البرنامج أُرسل للاعتماد بالفعل — افتحه كنسخة جديدة لتعديله',
+        );
+      }
+    }
+
+    final userId = _client.auth.currentUser?.id;
+    final inserted = await _withAuditFallback(
+      {...header, if (userId != null) 'created_by': userId},
+      (patch) async => await _client
+          .from('promo_programs')
+          .insert(patch)
+          .select('id')
+          .single(),
+    );
+    return '${inserted['id']}';
+  }
+
+  static const _auditColumns = {
+    'last_edited_by',
+    'approved_by',
+    'below_cost_override_count',
+    'extreme_discount_override_count',
+  };
+
+  /// Writes [patch]; if the audit-trail columns are not deployed yet the
+  /// write is retried without them instead of failing the save.
+  Future<T> _withAuditFallback<T>(
+    Map<String, dynamic> patch,
+    Future<T> Function(Map<String, dynamic> patch) write,
+  ) async {
+    try {
+      return await write(patch);
+    } on PostgrestException catch (error) {
+      final missing = _auditColumns.any((c) => error.message.contains(c));
+      if (!missing) rethrow;
+      return write({
+        for (final e in patch.entries)
+          if (!_auditColumns.contains(e.key)) e.key: e.value,
+      });
+    }
+  }
+
+  /// Latest retail `price` and `last_cost` per barcode for the audit gate.
+  /// Local Hub (SQLite mirror) first in hub mode, otherwise / on failure
+  /// Supabase. Read-only.
+  Future<Map<String, ({double price, double? lastCost})>> fetchLivePrices(
+    Iterable<String> barcodes,
+  ) async {
+    final wanted = {
+      for (final b in barcodes)
+        if (b.trim().isNotEmpty) b.trim(),
+    }.toList();
+    final out = <String, ({double price, double? lastCost})>{};
+    if (wanted.isEmpty) return out;
+
+    void put(Map row) {
+      final barcode = '${row['barcode'] ?? ''}'.trim();
+      final price = double.tryParse('${row['price'] ?? ''}');
+      if (barcode.isEmpty || price == null) return;
+      out[barcode] = (
+        price: price,
+        lastCost: double.tryParse('${row['last_cost'] ?? ''}'),
+      );
+    }
+
+    final hub = HubApi.instance;
+    if (hub.usable) {
+      try {
+        final rows = await hub.post('/api/products/prices', {
+          'barcodes': wanted,
+        });
+        for (final row in (rows as List? ?? const [])) {
+          if (row is Map) put(row);
+        }
+        if (out.length == wanted.length || hub.cloudKnownOffline) return out;
+      } catch (_) {
+        if (hub.cloudKnownOffline) rethrow;
+      }
+    }
+
+    const chunk = 150;
+    for (var i = 0; i < wanted.length; i += chunk) {
+      final part = wanted.sublist(
+        i,
+        i + chunk > wanted.length ? wanted.length : i + chunk,
+      );
+      final rows = await _client
+          .from('products')
+          .select('barcode, price, last_cost')
+          .inFilter('barcode', part);
+      for (final row in List<Map<String, dynamic>>.from(rows)) {
+        put(row);
+      }
+    }
+    return out;
+  }
+
+  /// «اعتماد وتنشيط الترويج»: validates, writes the item rows (with their
+  /// `page_number`) and queues the single Fujitsu write. The server refuses
+  /// the queue without `can_approve_promotions`.
+  Future<void> approve({
+    required String programId,
+    required String description,
+    required DateTime startAt,
+    required DateTime endAt,
+    required List<PromoProgramLine> items,
+    String? approvedBy,
+    int belowCostOverrides = 0,
+    int extremeDiscountOverrides = 0,
   }) async {
     if (description.trim().isEmpty) {
       throw StateError('وصف البرنامج مطلوب');
@@ -143,58 +343,55 @@ class PromoProgramService {
       throw StateError('تاريخ النهاية يجب أن يكون بعد تاريخ البدء');
     }
     for (final line in items) {
-      if (line.offerPrice <= 0 || line.offerPrice >= line.retailPrice) {
-        throw StateError(
-          'سعر العرض غير صالح للصنف ${line.barcode}',
-        );
+      if (line.offerInvalid) {
+        throw StateError('سعر العرض غير صالح للصنف ${line.barcode}');
       }
     }
-
-    final userId = _client.auth.currentUser?.id;
-    final inserted = await _client
-        .from('promo_programs')
-        .insert({
-          'prom_type': promTypeItem,
-          'description': description.trim(),
-          'start_at': startAt.toUtc().toIso8601String(),
-          'end_at': endAt.toUtc().toIso8601String(),
-          'status': 'draft',
-          if (userId != null) 'created_by': userId,
-        })
-        .select('id')
-        .single();
-
-    final programId = '${inserted['id']}';
-    final payload = [
-      for (var i = 0; i < items.length; i++)
-        {
-          'program_id': programId,
-          'line_no': i + 1,
-          'barcode': items[i].barcode,
-          'item_ean': items[i].itemEan,
-          'name': items[i].name,
-          'unit_code': items[i].unitCode,
-          'department': items[i].department,
-          'retail_price': items[i].retailPrice,
-          'offer_price': items[i].offerPrice,
-          'previous_offer_price': items[i].previousOfferPrice,
-          'cost_price': items[i].costPrice,
-          'pieces': items[i].pieces,
-        },
-    ];
-    await _client.from('promo_program_items').insert(payload);
-    await _client.rpc(
-      'enqueue_fujitsu_promo',
-      params: {'p_program_id': programId, 'p_action': 'create'},
+    final ordered = PromoProgramPages.inPageOrder(items);
+    await _client.from('promo_program_items').upsert(
+      [
+        for (var i = 0; i < ordered.length; i++)
+          {
+            'program_id': programId,
+            'line_no': i + 1,
+            'page_number': ordered[i].pageNumber,
+            'barcode': ordered[i].barcode,
+            'item_ean': ordered[i].itemEan,
+            'name': ordered[i].name,
+            'unit_code': ordered[i].unitCode,
+            'department': ordered[i].department,
+            'retail_price': ordered[i].retailPrice,
+            'offer_price': ordered[i].offerPrice,
+            'previous_offer_price': ordered[i].previousOfferPrice,
+            'cost_price': ordered[i].costPrice,
+            'pieces': ordered[i].pieces,
+          },
+      ],
+      onConflict: 'program_id,barcode',
     );
-    return programId;
-  }
-
-  Future<void> enqueueApprove(String programId) async {
+    await _withAuditFallback(
+      {
+        'approved_by': approvedBy?.trim(),
+        'below_cost_override_count': belowCostOverrides,
+        'extreme_discount_override_count': extremeDiscountOverrides,
+      },
+      (patch) async {
+        if (patch.isEmpty) return;
+        await _client.from('promo_programs').update(patch).eq('id', programId);
+      },
+    );
     await _client.rpc(
       'enqueue_fujitsu_promo',
       params: {'p_program_id': programId, 'p_action': 'approve'},
     );
+  }
+
+  /// Editor state of a saved program: the draft snapshot when present,
+  /// otherwise rebuilt from its item rows (approved programs).
+  Future<PromoProgramSnapshot?> loadSnapshot(String id) async {
+    final row = await getProgram(id);
+    if (row == null) return null;
+    return PromoProgramSnapshot.fromRow(row);
   }
 
   Future<Map<String, dynamic>?> getProgram(String id) async {
@@ -206,15 +403,25 @@ class PromoProgramService {
   }
 
   Future<List<Map<String, dynamic>>> listPrograms({int limit = 40}) async {
-    final rows = await _client
-        .from('promo_programs')
-        .select(
-          'id, description, start_at, end_at, status, fujitsu_prom_id, '
-          'created_at, approved_at, last_error',
-        )
-        .order('created_at', ascending: false)
-        .limit(limit);
-    return List<Map<String, dynamic>>.from(rows);
+    const base = 'id, description, start_at, end_at, status, fujitsu_prom_id, '
+        'created_at, updated_at, approved_at, last_error, page_count, '
+        'page_notes, draft_payload, promo_program_items(count)';
+    Future<List<Map<String, dynamic>>> load(String columns) async =>
+        List<Map<String, dynamic>>.from(
+          await _client
+              .from('promo_programs')
+              .select(columns)
+              .order('updated_at', ascending: false)
+              .limit(limit),
+        );
+    try {
+      return await load(
+        '$base, approved_by, last_edited_by, below_cost_override_count, '
+        'extreme_discount_override_count',
+      );
+    } on PostgrestException {
+      return load(base);
+    }
   }
 
   /// Active/approved/draft programs with barcodes for Product Management filter.
@@ -224,7 +431,7 @@ class PromoProgramService {
     final rows = await _client
         .from('promo_programs')
         .select(
-          'id, description, status, fujitsu_prom_id, '
+          'id, description, status, fujitsu_prom_id, draft_payload, '
           'promo_program_items(barcode)',
         )
         .inFilter('status', const ['approved', 'saved_fujitsu', 'draft'])
@@ -242,6 +449,14 @@ class PromoProgramService {
           if (barcode.isNotEmpty) barcodes.add(barcode);
         }
       }
+      final draft = row['draft_payload'];
+      if (draft is Map && draft['items'] is List) {
+        for (final item in draft['items'] as List) {
+          if (item is! Map) continue;
+          final barcode = '${item['barcode'] ?? ''}'.trim();
+          if (barcode.isNotEmpty) barcodes.add(barcode);
+        }
+      }
       out.add(PromoProgramFilterOption(
         id: '${row['id']}',
         description: '${row['description'] ?? ''}'.trim(),
@@ -251,33 +466,6 @@ class PromoProgramService {
       ));
     }
     return out;
-  }
-
-  /// Poll until Fujitsu create finishes (or timeout / failed).
-  Future<Map<String, dynamic>> waitForFujitsuSave(
-    String programId, {
-    Duration timeout = const Duration(seconds: 45),
-  }) async {
-    final deadline = DateTime.now().add(timeout);
-    while (DateTime.now().isBefore(deadline)) {
-      final row = await getProgram(programId);
-      if (row == null) {
-        throw StateError('البرنامج غير موجود');
-      }
-      final status = '${row['status']}';
-      if (status == 'saved_fujitsu' || status == 'approved') {
-        return row;
-      }
-      if (status == 'failed') {
-        throw StateError(
-          row['last_error']?.toString() ?? 'فشل الحفظ في فوجيتسو',
-        );
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 900));
-    }
-    throw StateError(
-      'انتهت مهلة انتظار جسر فوجيتسو — تأكد أن sync_promos_to_fujitsu.py يعمل',
-    );
   }
 
   Future<Map<String, dynamic>> waitForApprove(
@@ -345,20 +533,71 @@ class PromoProgramLine {
     this.lastCost,
     this.stock = 0,
     this.unit = 'قطعة',
+    this.pageNumber = 1,
   });
+
+  /// Rebuilds a line saved by [toDraftJson] (or an item row).
+  factory PromoProgramLine.fromJson(Map<String, dynamic> json) {
+    double? num_(Object? v) =>
+        v == null ? null : double.tryParse('$v'.replaceAll(',', ''));
+    int? int_(Object? v) => v == null ? null : int.tryParse('$v');
+    final line = PromoProgramLine(
+      barcode: '${json['barcode'] ?? ''}'.trim(),
+      name: '${json['name'] ?? json['barcode'] ?? ''}',
+      retailPrice: num_(json['retail_price']) ?? 0,
+      offerPrice: num_(json['offer_price']) ?? 0,
+      itemEan: json['item_ean']?.toString(),
+      unitCode: int_(json['unit_code']),
+      department: int_(json['department']),
+      previousOfferPrice: num_(json['previous_offer_price']),
+      costPrice: num_(json['cost_price']),
+      pieces: int_(json['pieces']) ?? 1,
+      productId: json['product_id']?.toString(),
+      lastCost: num_(json['last_cost']) ?? num_(json['cost_price']),
+      stock: int_(json['stock']) ?? 0,
+      unit: '${json['unit'] ?? 'قطعة'}',
+      pageNumber: (int_(json['page_number']) ?? 1).clamp(1, 999),
+    );
+    line.acceptedBelowCostOffer = num_(json['below_cost_ack']);
+    return line;
+  }
+
+  Map<String, dynamic> toDraftJson() => {
+        'product_id': productId,
+        'barcode': barcode,
+        'name': name,
+        'item_ean': itemEan,
+        'unit_code': unitCode,
+        'department': department,
+        'retail_price': retailPrice,
+        'offer_price': offerPrice,
+        'previous_offer_price': previousOfferPrice,
+        'cost_price': costPrice,
+        'last_cost': lastCost,
+        'pieces': pieces,
+        'stock': stock,
+        'unit': unit,
+        'page_number': pageNumber,
+        'below_cost_ack': acceptedBelowCostOffer,
+      };
+
+  /// «صفحة N» of the program (1-based); maps 1:1 onto magazine pages.
+  int pageNumber;
 
   final String barcode;
   final String name;
   final String? itemEan;
   final int? unitCode;
   final int? department;
-  final double retailPrice;
+
+  /// Refreshed from the live catalog by the pre-approval audit.
+  double retailPrice;
   double offerPrice;
   final double? previousOfferPrice;
-  final double? costPrice;
+  double? costPrice;
   final int pieces;
   final String? productId;
-  final double? lastCost;
+  double? lastCost;
   final int stock;
   final String unit;
 
@@ -371,6 +610,122 @@ class PromoProgramLine {
   double get discountPercent =>
       retailPrice <= 0 ? 0 : ((retailPrice - offerPrice) / retailPrice) * 100;
 
-  bool get offerInvalid =>
-      offerPrice <= 0 || offerPrice >= retailPrice;
+  bool get offerInvalid => offerPrice <= 0 || offerPrice >= retailPrice;
+}
+
+/// Page helpers shared by «ترويج صنف» and the magazine importer.
+abstract final class PromoProgramPages {
+  /// Lines sorted by page, keeping the add order inside each page.
+  static List<PromoProgramLine> inPageOrder(List<PromoProgramLine> lines) {
+    final indexed = [for (var i = 0; i < lines.length; i++) (i, lines[i])];
+    indexed.sort((a, b) {
+      final byPage = a.$2.pageNumber.compareTo(b.$2.pageNumber);
+      return byPage != 0 ? byPage : a.$1.compareTo(b.$1);
+    });
+    return [for (final entry in indexed) entry.$2];
+  }
+
+  static Map<String, String> notesToJson(Map<int, String> notes) => {
+        for (final entry in notes.entries)
+          if (entry.value.trim().isNotEmpty) '${entry.key}': entry.value.trim(),
+      };
+
+  static Map<int, String> notesFromJson(Object? raw) {
+    if (raw is! Map) return {};
+    final out = <int, String>{};
+    for (final entry in raw.entries) {
+      final page = int.tryParse('${entry.key}');
+      final text = '${entry.value ?? ''}'.trim();
+      if (page != null && page >= 1 && text.isNotEmpty) out[page] = text;
+    }
+    return out;
+  }
+}
+
+/// A saved program as the editor / magazine needs it.
+class PromoProgramSnapshot {
+  const PromoProgramSnapshot({
+    required this.id,
+    required this.description,
+    required this.status,
+    required this.startAt,
+    required this.endAt,
+    required this.pageCount,
+    required this.pageNotes,
+    required this.lines,
+    this.fujitsuPromId,
+    this.lastEditedBy,
+  });
+
+  factory PromoProgramSnapshot.fromRow(Map<String, dynamic> row) {
+    final draft = row['draft_payload'];
+    final status = '${row['status'] ?? ''}';
+    final lines = <PromoProgramLine>[];
+    final itemRows = row['promo_program_items'];
+    // Approved / queued programs: the item rows are what Fujitsu got.
+    final useRows = !PromoProgramService.editableStatuses.contains(status) &&
+        itemRows is List &&
+        itemRows.isNotEmpty;
+    if (!useRows && draft is Map && draft['items'] is List) {
+      for (final raw in draft['items'] as List) {
+        if (raw is Map) {
+          lines.add(PromoProgramLine.fromJson(Map<String, dynamic>.from(raw)));
+        }
+      }
+    } else if (itemRows is List) {
+      final sorted = [
+        for (final raw in itemRows)
+          if (raw is Map) Map<String, dynamic>.from(raw),
+      ]..sort((a, b) => (int.tryParse('${a['line_no']}') ?? 0)
+          .compareTo(int.tryParse('${b['line_no']}') ?? 0));
+      lines.addAll(sorted.map(PromoProgramLine.fromJson));
+    }
+    final notes = PromoProgramPages.notesFromJson(
+      row['page_notes'] ?? (draft is Map ? draft['page_notes'] : null),
+    );
+    var pageCount = int.tryParse('${row['page_count'] ?? ''}') ??
+        (draft is Map ? int.tryParse('${draft['page_count'] ?? ''}') : null) ??
+        1;
+    for (final line in lines) {
+      if (line.pageNumber > pageCount) pageCount = line.pageNumber;
+    }
+    for (final page in notes.keys) {
+      if (page > pageCount) pageCount = page;
+    }
+    DateTime parse(Object? v, DateTime fallback) =>
+        DateTime.tryParse('${v ?? ''}')?.toLocal() ?? fallback;
+    final now = DateTime.now();
+    return PromoProgramSnapshot(
+      id: '${row['id']}',
+      description: '${row['description'] ?? ''}',
+      status: status,
+      startAt: parse(row['start_at'], now),
+      endAt: parse(row['end_at'], now.add(const Duration(days: 7))),
+      pageCount: pageCount < 1 ? 1 : pageCount,
+      pageNotes: notes,
+      lines: lines,
+      fujitsuPromId: int.tryParse('${row['fujitsu_prom_id'] ?? ''}'),
+      lastEditedBy: _text(row['last_edited_by']),
+    );
+  }
+
+  static String? _text(Object? v) {
+    final s = v?.toString().trim() ?? '';
+    return s.isEmpty ? null : s;
+  }
+
+  /// Display name from the last «حفظ» (audit trail column), if deployed.
+  final String? lastEditedBy;
+
+  final String id;
+  final String description;
+  final String status;
+  final DateTime startAt;
+  final DateTime endAt;
+  final int pageCount;
+  final Map<int, String> pageNotes;
+  final List<PromoProgramLine> lines;
+  final int? fujitsuPromId;
+
+  bool get isEditable => PromoProgramService.editableStatuses.contains(status);
 }

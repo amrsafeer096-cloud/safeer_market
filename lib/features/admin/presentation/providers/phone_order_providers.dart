@@ -151,6 +151,62 @@ final phoneOrderControllerProvider =
   PhoneOrderController.new,
 );
 
+/// One Reception «تراجع» step: the draft [draftId] (and the staged `+`
+/// cache) exactly as it was before [label].
+class PhoneOrderUndoEntry {
+  const PhoneOrderUndoEntry({
+    required this.draftId,
+    required this.label,
+    required this.snapshot,
+    required this.staged,
+    required this.at,
+  });
+
+  final int draftId;
+  final String label;
+  final PhoneOrderState snapshot;
+
+  /// Opaque copy of the search popup's `+` cache (owned by the widget).
+  final Object? staged;
+  final DateTime at;
+}
+
+/// Undo history of every open draft, oldest first.
+final phoneOrderUndoProvider =
+    StateProvider<List<PhoneOrderUndoEntry>>((ref) => const []);
+
+/// The newest «تراجع» step of the active draft (drives the top-bar button).
+final phoneOrderLastUndoProvider = Provider<PhoneOrderUndoEntry?>((ref) {
+  final draftId = ref.watch(
+    phoneOrderControllerProvider.select((state) => state.id),
+  );
+  final entries = ref.watch(phoneOrderUndoProvider);
+  return entries.where((e) => e.draftId == draftId).lastOrNull;
+});
+
+/// The order placed last from this screen, while «تراجع عن آخر طلب» may
+/// still pull it back into the cart.
+class PhoneOrderLastSubmitted {
+  const PhoneOrderLastSubmitted({
+    required this.orderId,
+    required this.code,
+    required this.submittedAt,
+    required this.snapshot,
+  });
+
+  final String orderId;
+
+  /// Short number shown to staff («#XXXX»).
+  final String code;
+  final DateTime submittedAt;
+
+  /// The draft exactly as submitted (caller, lines, fee, payment).
+  final PhoneOrderState snapshot;
+}
+
+final phoneOrderLastSubmittedProvider =
+    StateProvider<PhoneOrderLastSubmitted?>((ref) => null);
+
 /// Past purchases for the locked-in caller (keyed by [PhoneOrderCustomer.key]).
 final phoneOrderCustomerHistoryProvider = FutureProvider.autoDispose
     .family<CustomerPurchaseHistory, String>((ref, customerKey) async {
@@ -183,20 +239,172 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
   @override
   PhoneOrderState build() => const PhoneOrderState();
 
+  // ---------------------------------------------------------------- undo
+
+  /// «تراجع» steps kept per draft.
+  static const undoLimit = 25;
+
+  /// Repeated edits of one field (typing a fee / note) within this window
+  /// collapse into one step.
+  static const _coalesceWindow = Duration(milliseconds: 1500);
+
+  /// Set by the order builder: copies / restores its staged `+` cache so
+  /// «تراجع» covers it too. Null while no builder is on screen.
+  Object? Function()? captureStaged;
+  void Function(Object? staged)? restoreStaged;
+
+  int _recordDepth = 0;
+
+  /// Runs [mutate] as one «تراجع» step named [label]. Nested calls (e.g.
+  /// [add] → [setQuantity]) belong to the outermost step.
+  void runRecorded(String label, void Function() mutate, {bool coalesce = false}) {
+    if (_recordDepth > 0 || state.isReadOnly) {
+      mutate();
+      return;
+    }
+    final before = state;
+    final staged = captureStaged?.call();
+    _recordDepth++;
+    try {
+      mutate();
+    } finally {
+      _recordDepth--;
+    }
+    if (identical(state, before)) return;
+    _pushUndo(label, before, staged, coalesce: coalesce);
+  }
+
+  /// Records [label] right before a change the controller does not see
+  /// (the builder's `+` cache).
+  void recordUndo(String label) {
+    if (_recordDepth > 0 || state.isReadOnly || state.submitting) return;
+    _pushUndo(label, state, captureStaged?.call());
+  }
+
+  void _pushUndo(
+    String label,
+    PhoneOrderState before,
+    Object? staged, {
+    bool coalesce = false,
+  }) {
+    final notifier = ref.read(phoneOrderUndoProvider.notifier);
+    final entries = notifier.state;
+    final now = DateTime.now();
+    final last = entries.where((e) => e.draftId == before.id).lastOrNull;
+    if (coalesce &&
+        last != null &&
+        last.label == label &&
+        now.difference(last.at) < _coalesceWindow) {
+      // Keep the snapshot from before the first keystroke.
+      notifier.state = [
+        for (final e in entries)
+          identical(e, last)
+              ? PhoneOrderUndoEntry(
+                  draftId: e.draftId,
+                  label: e.label,
+                  snapshot: e.snapshot,
+                  staged: e.staged,
+                  at: now,
+                )
+              : e,
+      ];
+      return;
+    }
+    final next = [
+      ...entries,
+      PhoneOrderUndoEntry(
+        draftId: before.id,
+        label: label,
+        snapshot: before.copyWith(parked: const [], submitting: false),
+        staged: staged,
+        at: now,
+      ),
+    ];
+    final mine = next.where((e) => e.draftId == before.id).toList();
+    if (mine.length > undoLimit) next.remove(mine.first);
+    notifier.state = next;
+  }
+
+  void _dropUndo(int draftId) {
+    final notifier = ref.read(phoneOrderUndoProvider.notifier);
+    if (!notifier.state.any((e) => e.draftId == draftId)) return;
+    notifier.state = [
+      for (final e in notifier.state)
+        if (e.draftId != draftId) e,
+    ];
+  }
+
+  /// Steps the active draft back one «تراجع»; returns the undone step's
+  /// label, or null when there is nothing to undo.
+  String? undo() {
+    if (state.isReadOnly || state.submitting) return null;
+    final notifier = ref.read(phoneOrderUndoProvider.notifier);
+    final entries = notifier.state;
+    final index = entries.lastIndexWhere((e) => e.draftId == state.id);
+    if (index < 0) return null;
+    final entry = entries[index];
+    notifier.state = [...entries]..removeAt(index);
+    state = entry.snapshot.copyWith(
+      id: state.id,
+      nextId: state.nextId,
+      parked: state.parked,
+      submitting: false,
+    );
+    restoreStaged?.call(entry.staged);
+    return entry.label;
+  }
+
+  /// Opens [submitted] (a placed order pulled back by «تراجع عن آخر طلب»)
+  /// for editing. A non-blank active draft is parked first.
+  void reopenSubmitted(PhoneOrderState submitted) {
+    if (state.submitting) return;
+    final reopened = submitted.copyWith(
+      submitting: false,
+      isReadOnly: false,
+      clearSource: true,
+      parked: const [],
+    );
+    if (state.isBlank) {
+      state = reopened.copyWith(
+        id: state.id,
+        nextId: state.nextId,
+        parked: state.parked,
+      );
+      return;
+    }
+    final parked = [...state.parked, state.copyWith(parked: const [])];
+    state = reopened.copyWith(
+      id: state.nextId,
+      nextId: state.nextId + 1,
+      parked: parked,
+    );
+  }
+
+  // ------------------------------------------------------------ customer
+
   /// Attach [customer] to the active draft. Cart lines stay intact so the
   /// taker can swap / re-attach callers without re-building the basket.
   void selectCustomer(PhoneOrderCustomer customer) {
     if (state.isReadOnly) return;
-    state = state.copyWith(customer: customer);
+    final previous = state.customer;
+    final label = previous == null
+        ? 'اختيار العميل'
+        : previous.key == customer.key
+            ? 'تعديل بيانات العميل'
+            : 'تغيير العميل';
+    runRecorded(label, () => state = state.copyWith(customer: customer));
   }
 
   /// Detach the caller only («إزالة العميل» / «تغيير العميل»). Cart, fees,
   /// payment and receipt stay as they are.
   void detachCustomer() {
     if (state.isReadOnly || state.customer == null) return;
-    state = state.copyWith(
-      clearCustomer: true,
-      isSupplemental: false,
+    runRecorded(
+      'إزالة العميل',
+      () => state = state.copyWith(
+        clearCustomer: true,
+        isSupplemental: false,
+      ),
     );
   }
 
@@ -215,9 +423,13 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
           ? areas.where((area) => area.fujitsuZoneId == zoneId)
           : areas.where((area) => area.name == zone);
       final fee = matches.map((area) => area.deliveryFee).firstOrNull;
-      // The caller may have changed while the zones were loading.
-      if (fee != null && state.customer?.key == customer.key) {
-        setDeliveryFee(fee);
+      // The caller may have changed while the zones were loading. Part of
+      // the customer's «تراجع» step (its snapshot holds the old fee).
+      if (fee != null &&
+          state.customer?.key == customer.key &&
+          !state.isReadOnly &&
+          fee != state.deliveryFee) {
+        state = state.copyWith(deliveryFee: fee < 0 ? 0 : fee);
       }
     } catch (_) {
       // Zones are optional; keep the current fee.
@@ -225,10 +437,13 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
   }
 
   /// Empties the active order (parked orders stay).
-  void clear() => state = PhoneOrderState(
-        id: state.id,
-        nextId: state.nextId,
-        parked: state.parked,
+  void clear() => runRecorded(
+        'تفريغ الطلب',
+        () => state = PhoneOrderState(
+          id: state.id,
+          nextId: state.nextId,
+          parked: state.parked,
+        ),
       );
 
   // ------------------------------------------------------ open orders
@@ -330,6 +545,7 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
   }
 
   void _closeActive() {
+    _dropUndo(state.id);
     final parked = state.parked;
     if (parked.isEmpty) {
       state = PhoneOrderState(id: state.nextId, nextId: state.nextId + 1);
@@ -411,136 +627,181 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
 
   /// Switching away from InstaPay drops the receipt image.
   void setPayment(PhoneOrderPayment method) {
-    if (state.isReadOnly) return;
-    state = state.copyWith(
-      paymentMethod: method,
-      clearReceipt: !method.needsReceipt,
+    if (state.isReadOnly || state.paymentMethod == method) return;
+    runRecorded(
+      'تغيير طريقة الدفع',
+      () => state = state.copyWith(
+        paymentMethod: method,
+        clearReceipt: !method.needsReceipt,
+      ),
     );
   }
 
   void setReceipt(PaymentReceiptImage? receipt) {
     if (state.isReadOnly) return;
-    state = receipt == null
-        ? state.copyWith(clearReceipt: true)
-        : state.copyWith(receipt: receipt);
+    runRecorded(
+      receipt == null ? 'حذف صورة التحويل' : 'إرفاق صورة التحويل',
+      () => state = receipt == null
+          ? state.copyWith(clearReceipt: true)
+          : state.copyWith(receipt: receipt),
+    );
   }
 
   /// Unit products only. Weight-based products go through [setWeight].
   void add(Product product) {
     if (state.isReadOnly) return;
-    if (product.isWeightBased) {
-      final grams = state.weightOf(product.id) ?? 0;
-      setWeight(
-        product,
-        WeightOptions.nextAdmin(
-          grams,
-          maxGramsLimit: WeightOptions.adminMaxGrams,
-        ),
-      );
-      return;
-    }
-    setQuantity(product, state.quantityOf(product.id) + 1);
+    runRecorded('إضافة ${product.name}', () {
+      if (product.isWeightBased) {
+        final grams = state.weightOf(product.id) ?? 0;
+        setWeight(
+          product,
+          WeightOptions.nextAdmin(
+            grams,
+            maxGramsLimit: WeightOptions.adminMaxGrams,
+          ),
+        );
+        return;
+      }
+      setQuantity(product, state.quantityOf(product.id) + 1);
+    });
   }
 
   /// Adds exactly [quantity] more of a unit product (bulk add).
   void addQuantity(Product product, int quantity, {String? notes}) {
     if (state.isReadOnly) return;
     if (quantity < 1) return;
-    setQuantity(
-      product,
-      state.quantityOf(product.id) + quantity,
-      notes: notes,
+    runRecorded(
+      'إضافة ${product.name}',
+      () => setQuantity(
+        product,
+        state.quantityOf(product.id) + quantity,
+        notes: notes,
+      ),
     );
   }
 
   void remove(Product product) {
     if (state.isReadOnly) return;
-    if (product.isWeightBased) {
-      final grams = state.weightOf(product.id);
-      if (grams == null) return;
-      setWeight(product, WeightOptions.previousAdmin(grams));
-      return;
-    }
-    setQuantity(product, state.quantityOf(product.id) - 1);
+    runRecorded('تقليل ${product.name}', () {
+      if (product.isWeightBased) {
+        final grams = state.weightOf(product.id);
+        if (grams == null) return;
+        setWeight(product, WeightOptions.previousAdmin(grams));
+        return;
+      }
+      setQuantity(product, state.quantityOf(product.id) - 1);
+    });
+  }
+
+  String _lineLabel(Product product, {required bool removing}) {
+    if (removing) return 'حذف ${product.name}';
+    return state.lineOf(product.id) == null
+        ? 'إضافة ${product.name}'
+        : 'تعديل ${product.name}';
   }
 
   void setQuantity(Product product, int quantity, {String? notes}) {
     if (state.isReadOnly) return;
     final clamped = quantity.clamp(0, PhoneOrderState.maxQuantity);
-    final lines = [...state.lines];
-    final index = lines.indexWhere((line) => line.product.id == product.id);
-    final existingNotes = index >= 0 ? lines[index].notes : null;
-    if (clamped == 0) {
-      if (index >= 0) lines.removeAt(index);
-    } else if (index >= 0) {
-      lines[index] = PhoneOrderLine(
-        product: product,
-        quantity: clamped,
-        notes: notes ?? existingNotes,
-      );
-    } else {
-      lines.add(PhoneOrderLine(
-        product: product,
-        quantity: clamped,
-        notes: notes,
-      ));
-    }
-    state = state.copyWith(lines: lines);
+    runRecorded(_lineLabel(product, removing: clamped == 0), () {
+      final lines = [...state.lines];
+      final index = lines.indexWhere((line) => line.product.id == product.id);
+      final existingNotes = index >= 0 ? lines[index].notes : null;
+      if (clamped == 0) {
+        if (index < 0) return;
+        lines.removeAt(index);
+      } else if (index >= 0) {
+        lines[index] = PhoneOrderLine(
+          product: product,
+          quantity: clamped,
+          notes: notes ?? existingNotes,
+        );
+      } else {
+        lines.add(PhoneOrderLine(
+          product: product,
+          quantity: clamped,
+          notes: notes,
+        ));
+      }
+      state = state.copyWith(lines: lines);
+    });
   }
 
   /// Sets or clears a weight-based line. [grams] ≤ 0 removes it.
   void setWeight(Product product, int grams, {String? notes}) {
     if (state.isReadOnly) return;
-    final lines = [...state.lines];
-    final index = lines.indexWhere((line) => line.product.id == product.id);
-    final existingNotes = index >= 0 ? lines[index].notes : null;
-    if (grams <= 0) {
-      if (index >= 0) lines.removeAt(index);
-    } else if (index >= 0) {
-      lines[index] = PhoneOrderLine(
-        product: product,
-        quantity: 1,
-        weightInGrams: grams,
-        notes: notes ?? existingNotes,
-      );
-    } else {
-      lines.add(PhoneOrderLine(
-        product: product,
-        quantity: 1,
-        weightInGrams: grams,
-        notes: notes,
-      ));
-    }
-    state = state.copyWith(lines: lines);
+    runRecorded(_lineLabel(product, removing: grams <= 0), () {
+      final lines = [...state.lines];
+      final index = lines.indexWhere((line) => line.product.id == product.id);
+      final existingNotes = index >= 0 ? lines[index].notes : null;
+      if (grams <= 0) {
+        if (index < 0) return;
+        lines.removeAt(index);
+      } else if (index >= 0) {
+        lines[index] = PhoneOrderLine(
+          product: product,
+          quantity: 1,
+          weightInGrams: grams,
+          notes: notes ?? existingNotes,
+        );
+      } else {
+        lines.add(PhoneOrderLine(
+          product: product,
+          quantity: 1,
+          weightInGrams: grams,
+          notes: notes,
+        ));
+      }
+      state = state.copyWith(lines: lines);
+    });
   }
 
   void setLineNotes(Product product, String? notes) {
     if (state.isReadOnly) return;
-    final lines = [...state.lines];
-    final index = lines.indexWhere((line) => line.product.id == product.id);
+    final index =
+        state.lines.indexWhere((line) => line.product.id == product.id);
     if (index < 0) return;
     final trimmed = notes?.trim();
-    lines[index] = lines[index].withNotes(
-      (trimmed == null || trimmed.isEmpty) ? null : trimmed,
+    final next = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    if (state.lines[index].notes == next) return;
+    runRecorded(
+      'ملاحظة ${product.name}',
+      coalesce: true,
+      () {
+        final lines = [...state.lines];
+        lines[index] = lines[index].withNotes(next);
+        state = state.copyWith(lines: lines);
+      },
     );
-    state = state.copyWith(lines: lines);
   }
 
   void setDeliveryFee(double fee) {
     if (state.isReadOnly) return;
-    state = state.copyWith(deliveryFee: fee < 0 ? 0 : fee);
+    final next = fee < 0 ? 0.0 : fee;
+    if (next == state.deliveryFee) return;
+    runRecorded(
+      'تغيير رسوم التوصيل',
+      coalesce: true,
+      () => state = state.copyWith(deliveryFee: next),
+    );
   }
 
   /// Marks / clears a same-day «طلب ملحق» (does not change the fee by itself).
   void setSupplemental(bool value) {
-    if (state.isReadOnly) return;
-    state = state.copyWith(isSupplemental: value);
+    if (state.isReadOnly || state.isSupplemental == value) return;
+    runRecorded(
+      value ? 'تحديد طلب ملحق' : 'إلغاء طلب ملحق',
+      () => state = state.copyWith(isSupplemental: value),
+    );
   }
 
   /// Replaces the cart (e.g. «إعادة آخر طلب بالكامل»).
   void replaceLines(List<PhoneOrderLine> lines) {
     if (state.isReadOnly) return;
-    state = state.copyWith(lines: List.of(lines));
+    runRecorded(
+      'إعادة آخر طلب',
+      () => state = state.copyWith(lines: List.of(lines)),
+    );
   }
 
   /// Sets the cart line to the caller's last amount for [product].
@@ -550,18 +811,20 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
     int? lastWeightInGrams,
   }) {
     if (state.isReadOnly) return;
-    if (product.isWeightBased ||
-        (lastWeightInGrams != null && lastWeightInGrams > 0)) {
-      final grams = (lastWeightInGrams != null && lastWeightInGrams > 0)
-          ? lastWeightInGrams
-          : WeightOptions.defaultGrams;
-      setWeight(product, grams);
-      return;
-    }
-    setQuantity(
-      product,
-      (lastQuantity ?? 1).clamp(1, PhoneOrderState.maxQuantity),
-    );
+    runRecorded('إضافة ${product.name} من مشتريات العميل', () {
+      if (product.isWeightBased ||
+          (lastWeightInGrams != null && lastWeightInGrams > 0)) {
+        final grams = (lastWeightInGrams != null && lastWeightInGrams > 0)
+            ? lastWeightInGrams
+            : WeightOptions.defaultGrams;
+        setWeight(product, grams);
+        return;
+      }
+      setQuantity(
+        product,
+        (lastQuantity ?? 1).clamp(1, PhoneOrderState.maxQuantity),
+      );
+    });
   }
 
   /// Synchronously locks the confirm button before any await (double-tap guard).
@@ -596,6 +859,7 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
       state = state.copyWith(submitting: true);
     }
     final requestId = clientRequestId ?? _newClientRequestId();
+    final submitted = state.copyWith(parked: const [], submitting: false);
     try {
       final orderId = await ref.read(phoneOrdersRepositoryProvider).placeOrder(
             customer: customer,
@@ -609,6 +873,13 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
       unawaited(
         ref.read(orderPushDispatcherProvider).notifyOrderCreated(orderId),
       );
+      ref.read(phoneOrderLastSubmittedProvider.notifier).state =
+          PhoneOrderLastSubmitted(
+        orderId: orderId,
+        code: phoneOrderShortCode(orderId),
+        submittedAt: DateTime.now(),
+        snapshot: submitted,
+      );
       _closeActive();
       return orderId;
     } catch (_) {
@@ -617,6 +888,10 @@ class PhoneOrderController extends Notifier<PhoneOrderState> {
     }
   }
 }
+
+/// The short «#XXXX» staff see for a new order (first 6 id characters).
+String phoneOrderShortCode(String orderId) =>
+    orderId.length >= 6 ? orderId.substring(0, 6) : orderId;
 
 String _newClientRequestId() {
   final r = Random.secure();

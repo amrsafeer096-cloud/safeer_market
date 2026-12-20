@@ -417,21 +417,18 @@ def process_job(job: dict) -> None:
     items = fetch_items(program_id)
     try:
         if action == "create":
-            if program.get("fujitsu_prom_id"):
-                mark_queue(job_id, "done")
-                update_program(program_id, status="saved_fujitsu", last_error=None)
-                return
-            prom_id = create_in_fujitsu(program, items)
-            update_program(
-                program_id,
-                status="saved_fujitsu",
-                fujitsu_prom_id=prom_id,
-                last_error=None,
-            )
-            mark_queue(job_id, "done")
+            # Drafts never reach Fujitsu: the program is written only by an
+            # authorised "approve" job (gated in enqueue_fujitsu_promo).
+            mark_queue(job_id, "done", "skipped: drafts are not sent to Fujitsu")
+            log(f"⏭️ job {job_id} create skipped (draft stays in Supabase)")
             return
 
         if action == "approve":
+            if program.get("status") == "draft":
+                mark_queue(job_id, "failed", "program is still a draft")
+                return
+            if not items:
+                raise RuntimeError("البرنامج لا يحتوي أصنافاً")
             if not program.get("fujitsu_prom_id"):
                 # Create first if approve clicked before bridge finished create.
                 prom_id = create_in_fujitsu(program, items)

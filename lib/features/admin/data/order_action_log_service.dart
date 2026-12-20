@@ -13,12 +13,14 @@ abstract final class OrderActionType {
   static const switchOrder = 'switch_order';
   static const holdOrder = 'hold_order';
   static const resumeOrder = 'resume_order';
+  static const undoOrder = 'undo_order';
 
   static String label(String type) => switch (type) {
         changePreparer => 'تغيير المحضر',
         switchOrder => 'تبديل الأوردر',
         holdOrder => 'تعليق الأوردر',
         resumeOrder => 'استكمال / فك تعليق',
+        undoOrder => 'تراجع من متلقي الطلبات',
         _ => type,
       };
 }

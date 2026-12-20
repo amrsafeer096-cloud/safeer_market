@@ -26,10 +26,17 @@ class NewCustomerDialog extends ConsumerStatefulWidget {
     super.key,
     required this.initialName,
     required this.initialPhone,
+    this.restoreDeletedPhone,
   });
 
   final String initialName;
   final String initialPhone;
+
+  /// Runs before saving with the typed name and five phone slots. A
+  /// non-null result (a restored soft-deleted customer) closes the dialog
+  /// with it instead of creating a new customer.
+  final Future<PhoneOrderCustomer?> Function(String name, List<String?> phones)?
+      restoreDeletedPhone;
 
   @override
   ConsumerState<NewCustomerDialog> createState() => _NewCustomerDialogState();
@@ -53,6 +60,22 @@ class _NewCustomerDialogState extends ConsumerState<NewCustomerDialog> {
       _phonesKey.currentState?.fiveSlots() ??
       CustomerPhone.fiveSlots([widget.initialPhone]);
 
+  /// True when [NewCustomerDialog.restoreDeletedPhone] restored a customer
+  /// and this dialog closed with it.
+  Future<bool> _restoredDeleted() async {
+    final hook = widget.restoreDeletedPhone;
+    if (hook == null) return false;
+    setState(() => _saving = true);
+    final restored = await hook(_name.text.trim(), _slots());
+    if (!mounted) return true;
+    if (restored == null) {
+      setState(() => _saving = false);
+      return false;
+    }
+    Navigator.of(context).pop(restored);
+    return true;
+  }
+
   Future<void> _addAddress() async {
     if (_saving || !_form.currentState!.validate()) return;
     final phoneError = _phonesKey.currentState?.validate();
@@ -60,6 +83,7 @@ class _NewCustomerDialogState extends ConsumerState<NewCustomerDialog> {
       setState(() => _error = phoneError);
       return;
     }
+    if (await _restoredDeleted()) return;
     final slots = _slots();
     final customer = await showDialog<PhoneOrderCustomer>(
       context: context,
@@ -83,6 +107,7 @@ class _NewCustomerDialogState extends ConsumerState<NewCustomerDialog> {
       setState(() => _error = phoneError);
       return;
     }
+    if (await _restoredDeleted()) return;
     setState(() {
       _saving = true;
       _error = null;

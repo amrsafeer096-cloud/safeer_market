@@ -16,12 +16,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import VERSION
-from .arabic import phone_digits, search_tokens
-from .auth import LoginError, TokenSigner, authenticate, normalize_role, permission_keys
+from .arabic import build_search_text, phone_digits, search_tokens
+from .auth import (
+    ADMIN_ALL,
+    LoginError,
+    TokenSigner,
+    authenticate,
+    normalize_role,
+    permission_keys,
+)
 from .bridge_host import BridgeHost
 from .cloud import Cloud
 from .config import Settings, load_settings
-from .db import HubDB
+from .db import HubDB, utc_now_iso
 from .orders_service import OrderError, OrdersService
 from .outbox import OutboxWorker
 from .pull import Mirror
@@ -214,6 +221,13 @@ def api_search_customers(
         else "SELECT c.* FROM customers c "
     ) + "WHERE " + " AND ".join(where)
     sql += (
+        " AND COALESCE(c.is_deleted, 0) = 0"
+        " AND NOT (c.pos_customer_id IS NULL AND EXISTS ("
+        "SELECT 1 FROM customers d WHERE COALESCE(d.is_deleted, 0) = 1"
+        " AND (d.user_id = c.user_id"
+        " OR (COALESCE(c.phone_digits, '') <> '' AND d.phone_digits = c.phone_digits))))"
+    )
+    sql += (
         " ORDER BY (c.phone_digits LIKE ?) DESC, (c.fujitsu_customer_no IS NOT NULL) DESC,"
         " c.last_seen DESC LIMIT ?"
     )
@@ -247,6 +261,170 @@ def api_search_customers(
     return out
 
 
+# ------------------------------------------------------- customers (admin)
+# Cloud columns an edit may set (hub-side `admin_update_customer`).
+_CUSTOMER_EDIT_FIELDS = (
+    "full_name", "phone", "phone2", "phone3", "phone4", "phone5", "notes",
+    "address", "street", "zone", "area", "building", "floor", "apartment",
+    "landmark",
+)
+_CUSTOMER_PHONE_FIELDS = ("phone", "phone2", "phone3", "phone4", "phone5")
+
+
+def _require_permission(staff: dict[str, Any], *keys: str) -> dict[str, Any]:
+    rows = hub().db.query("SELECT * FROM staff WHERE id = ?", (staff.get("sid"),))
+    if not rows:
+        raise HTTPException(status_code=401, detail="hub_session_required")
+    perms = permission_keys(rows[0])
+    if ADMIN_ALL in perms or any(k in perms for k in keys):
+        return rows[0]
+    raise HTTPException(
+        status_code=403,
+        detail={"error": "forbidden", "message": "ليس لديك صلاحية لهذا الإجراء"},
+    )
+
+
+def _local_customer(customer_id: int) -> dict[str, Any]:
+    rows = hub().db.query(
+        "SELECT * FROM customers WHERE pos_customer_id = ? LIMIT 1", (customer_id,)
+    )
+    if not rows:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": "customer_not_found", "message": "العميل غير موجود"},
+        )
+    return rows[0]
+
+
+def _clean(value: Any) -> Optional[str]:
+    text = str(value).strip() if value is not None else ""
+    return text or None
+
+
+def _customer_mutation(
+    customer_id: int,
+    *,
+    action: str,
+    local: dict[str, Any],
+    cloud_fields: dict[str, Any],
+    echo: bool,
+) -> dict[str, Any]:
+    """Writes [local] to the SQLite mirror and, unless [echo] (the client
+    already wrote Supabase), queues [cloud_fields] for `pos_customers`."""
+    h = hub()
+    row = _local_customer(customer_id)
+    merged = {**row, **local}
+    local["search_text"] = build_search_text(
+        merged.get("full_name"),
+        *(merged.get(k) for k in _CUSTOMER_PHONE_FIELDS),
+        merged.get("address"),
+        merged.get("street"),
+        merged.get("zone"),
+        merged.get("fujitsu_customer_no"),
+    )
+    local["phone_digits"] = phone_digits(merged.get("phone"))
+    sets = ", ".join(f"{k} = ?" for k in local)
+    with h.db.tx() as c:
+        c.execute(
+            f"UPDATE customers SET {sets} WHERE pos_customer_id = ?",
+            (*local.values(), customer_id),
+        )
+        if h.db.has_fts:
+            c.execute("DELETE FROM customers_fts WHERE rowid = ?", (row["rowid"],))
+            c.execute(
+                "INSERT INTO customers_fts(rowid, search_text) VALUES(?, ?)",
+                (row["rowid"], local["search_text"]),
+            )
+        if not echo:
+            h.db.enqueue(
+                c,
+                entity="customers",
+                action=action,
+                record_id=f"customer:{customer_id}",
+                payload={"id": customer_id, "fields": cloud_fields},
+            )
+    if not echo:
+        h.trigger_sync()
+    return {"ok": True, "id": customer_id, **local}
+
+
+@app.patch("/api/customers/{customer_id}")
+def api_update_customer(
+    customer_id: int,
+    body: dict[str, Any] = Body(...),
+    staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    _require_permission(staff, "manage_customers")
+    fields: dict[str, Any] = {}
+    for key in _CUSTOMER_EDIT_FIELDS:
+        if key not in body:
+            continue
+        value = _clean(body.get(key))
+        if key in _CUSTOMER_PHONE_FIELDS and value is not None:
+            value = phone_digits(value) or None
+        fields[key] = value
+    if "full_name" in fields and not fields["full_name"]:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "name_required", "message": "اسم العميل مطلوب"},
+        )
+    if "phone" in fields and not fields["phone"]:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "invalid_phone", "message": "رقم الهاتف غير صحيح"},
+        )
+    local = {
+        k: v
+        for k, v in fields.items()
+        if k in ("full_name", "notes", "address", "street", "zone")
+        or k in _CUSTOMER_PHONE_FIELDS
+    }
+    cloud = {**fields, "synced_to_fujitsu": False}
+    return _customer_mutation(
+        customer_id,
+        action="update",
+        local=local,
+        cloud_fields=cloud,
+        echo=bool(body.get("echo")),
+    )
+
+
+@app.post("/api/customers/{customer_id}/soft-delete")
+def api_soft_delete_customer(
+    customer_id: int,
+    body: Optional[dict[str, Any]] = Body(default=None),
+    staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    _require_permission(staff, "delete_customers")
+    body = body or {}
+    actor = _clean(body.get("actor_name")) or _clean(staff.get("name")) or "غير معروف"
+    now = utc_now_iso()
+    return _customer_mutation(
+        customer_id,
+        action="soft_delete",
+        local={"is_deleted": 1, "deleted_at": now, "deleted_by": actor},
+        cloud_fields={"is_deleted": True, "deleted_at": now, "deleted_by": actor},
+        echo=bool(body.get("echo")),
+    )
+
+
+@app.post("/api/customers/{customer_id}/restore")
+def api_restore_customer(
+    customer_id: int,
+    body: Optional[dict[str, Any]] = Body(default=None),
+    staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    _require_permission(staff, "delete_customers", "manage_customers")
+    body = body or {}
+    return _customer_mutation(
+        customer_id,
+        action="restore",
+        local={"is_deleted": 0, "deleted_at": None, "deleted_by": None},
+        cloud_fields={"is_deleted": False, "deleted_at": None, "deleted_by": None},
+        echo=bool(body.get("echo")),
+    )
+
+
 @app.get("/api/search/products")
 def api_search_products(
     q: str = Query(""),
@@ -254,9 +432,11 @@ def api_search_products(
     unit: Optional[str] = Query(None),
     category: Optional[str] = Query(None),
     offers: bool = Query(False),
+    exact_price: Optional[float] = Query(None, gt=0),
     limit: int = Query(80, ge=1, le=500),
     _staff: dict[str, Any] = Depends(require_staff),
 ) -> list[dict[str, Any]]:
+    """`exact_price`: «بحث بسعر البيع» — retail `price` within ±0.01."""
     h = hub()
     tokens = search_tokens(q)
     fts = h.db.has_fts and bool(tokens)
@@ -285,6 +465,9 @@ def api_search_products(
             "(COALESCE(p.is_offer, 0) = 1 OR "
             "(p.discount_price > 0 AND p.discount_price < p.price))"
         )
+    if exact_price is not None:
+        where.append("ABS(COALESCE(p.price, 0) - ?) < 0.01")
+        params.append(float(exact_price))
     first = tokens[0] if tokens else ""
     sql += "WHERE " + " AND ".join(where)
     sql += " ORDER BY (p.barcode = ?) DESC, (p.normalized_name LIKE ?) DESC, p.name LIMIT ?"
@@ -297,6 +480,33 @@ PRODUCT_SNAPSHOT_KEYS = (
     "category_id", "stock_quantity", "is_active", "image_url", "is_weight_based",
     "pieces", "pos_item_ean", "last_cost",
 )
+
+
+@app.post("/api/products/prices")
+def api_product_prices(
+    body: dict[str, Any] = Body(...),
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> list[dict[str, Any]]:
+    """Latest retail `price` + `last_cost` per barcode (read-only) for the
+    ترويج صنف «فحص الأسعار قبل الاعتماد» gate."""
+    raw = body.get("barcodes") or []
+    barcodes = list(dict.fromkeys(str(b).strip() for b in raw if str(b).strip()))[:2000]
+    out: list[dict[str, Any]] = []
+    for i in range(0, len(barcodes), 400):
+        part = barcodes[i : i + 400]
+        marks = ",".join("?" for _ in part)
+        for r in hub().db.query(
+            f"SELECT data_json FROM products WHERE barcode IN ({marks})", part
+        ):
+            row = json.loads(r["data_json"])
+            out.append(
+                {
+                    "barcode": row.get("barcode"),
+                    "price": row.get("price"),
+                    "last_cost": row.get("last_cost"),
+                }
+            )
+    return out
 
 
 @app.get("/api/products/snapshot")

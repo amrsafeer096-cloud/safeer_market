@@ -186,6 +186,12 @@ abstract final class StaffPermissionCatalog {
       label: 'إنشاء برامج الترويج',
       column: catalog,
     ),
+    // Writes the program to Fujitsu: admins by default, everyone else off.
+    StaffPermissionItem(
+      key: 'can_approve_promotions',
+      label: 'اعتماد وتنشيط الترويج',
+      column: catalog,
+    ),
     StaffPermissionItem(
       key: 'can_manage_magazines',
       label: 'إدارة المجلات',

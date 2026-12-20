@@ -15,11 +15,16 @@ class CartItemTile extends StatelessWidget {
     required this.item,
     required this.onIncrement,
     required this.onDecrement,
+    this.canIncrement = true,
   });
 
   final CartItem item;
   final VoidCallback onIncrement;
   final VoidCallback onDecrement;
+
+  /// False at the stock cap: `+` fades (still tappable, so [onIncrement]
+  /// can explain why); `-` keeps working.
+  final bool canIncrement;
 
   @override
   Widget build(BuildContext context) {
@@ -113,6 +118,7 @@ class CartItemTile extends StatelessWidget {
               decrementTooltip: l10n.decreaseQuantity,
               onIncrement: onIncrement,
               onDecrement: onDecrement,
+              canIncrement: canIncrement,
             )
           else
             _QuantityStepper(
@@ -123,6 +129,7 @@ class CartItemTile extends StatelessWidget {
               decrementTooltip: l10n.decreaseWeight,
               onIncrement: onIncrement,
               onDecrement: onDecrement,
+              canIncrement: canIncrement,
             ),
         ],
       ),
@@ -139,8 +146,10 @@ class _QuantityStepper extends StatelessWidget {
     required this.onIncrement,
     required this.onDecrement,
     this.labelWidth = 30,
+    this.canIncrement = true,
   });
 
+  final bool canIncrement;
   final String label;
 
   /// Decrementing from here removes the item.
@@ -163,12 +172,15 @@ class _QuantityStepper extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _StepButton(
-            icon: Icons.add_rounded,
-            tooltip: incrementTooltip,
-            background: AppColors.primary,
-            foreground: AppColors.onPrimary,
-            onPressed: onIncrement,
+          Opacity(
+            opacity: canIncrement ? 1 : 0.35,
+            child: _StepButton(
+              icon: Icons.add_rounded,
+              tooltip: incrementTooltip,
+              background: canIncrement ? AppColors.primary : palette.muted,
+              foreground: AppColors.onPrimary,
+              onPressed: onIncrement,
+            ),
           ),
           SizedBox(
             width: labelWidth,

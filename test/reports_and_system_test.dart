@@ -88,6 +88,39 @@ class _FakeService implements SystemAdminService {
   }
 
   @override
+  Future<AdminCustomerProfile> customerProfile(int id) async {
+    final c = customerRows.firstWhere((c) => c.id == id);
+    return AdminCustomerProfile(
+      id: c.id,
+      name: c.name,
+      phones: [if (c.phone != null) c.phone!],
+      ordersCount: c.ordersCount,
+      totalSpent: c.totalSpent,
+    );
+  }
+
+  @override
+  Future<void> updateCustomer(int id, AdminCustomerEdit edit) async {}
+
+  @override
+  Future<void> softDeleteCustomer(int id, {required String actorName}) =>
+      deleteCustomer(id);
+
+  @override
+  Future<void> restoreCustomer(int id) async {}
+
+  @override
+  Future<List<AdminDeletedCustomer>> listDeletedCustomers(String query) async =>
+      const [];
+
+  @override
+  Future<List<CustomerPhoneMatch>> customersByPhone(
+    String phone, {
+    int? excludeId,
+  }) async =>
+      const [];
+
+  @override
   Future<List<StaffMember>> staff({List<String>? roles}) async {
     final filter = roles;
     if (filter == null) return staffRows;

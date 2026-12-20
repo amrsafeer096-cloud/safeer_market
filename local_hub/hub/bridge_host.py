@@ -21,6 +21,7 @@ import threading
 import time
 import traceback
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Iterator, Optional
 
 from .cloud import Cloud, import_bridge_module
@@ -31,6 +32,27 @@ from .outbox import supersede_if_cloud_has_request
 
 LOCK_PORTS = {"orders": 47811, "promos": 47812, "products": 47813}
 POS_RETRY_SECONDS = 15
+# Same as sync_orders_to_fujitsu.RECEPTION_UNDO_GRACE_SECONDS: a fresh
+# Reception order waits so «تراجع» can cancel it before a cashier receipt.
+RECEPTION_UNDO_GRACE_SECONDS = 20
+
+
+def in_reception_grace(order: dict[str, Any]) -> bool:
+    if str(order.get("order_source") or "").strip().lower() != "phone":
+        return False
+    if str(order.get("status") or "").strip().lower() not in ("pending", "new", ""):
+        return False
+    raw = str(order.get("created_at") or "").strip()
+    if not raw:
+        return False
+    try:
+        created = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    age = (datetime.now(timezone.utc) - created).total_seconds()
+    return 0 <= age < RECEPTION_UNDO_GRACE_SECONDS
 FUJITSU_PROBE_SECONDS = 15
 PRODUCT_SYNC_SECONDS = 180
 
@@ -210,6 +232,8 @@ class BridgeHost:
             if str(data.get("fujitsu_order_id") or "").upper() == "SKIPPED":
                 continue
             if r["origin"] == "superseded":
+                continue
+            if in_reception_grace(data):
                 continue
             hub_unsynced = r["origin"] == "hub" and not r["cloud_synced"]
             if not hub_unsynced and self.cloud.online:

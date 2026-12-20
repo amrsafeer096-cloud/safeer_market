@@ -22,6 +22,15 @@ final isRealAdminProvider = Provider<bool>(
   (ref) => ref.watch(userRoleProvider).valueOrNull == UserRole.admin,
 );
 
+/// «اعتماد وتنشيط الترويج»: an admin shift, or a shift with
+/// `can_approve_promotions`; with no shift, a real admin account. Mirrors
+/// `public.can_approve_promo_programs()` on the server.
+final canApprovePromotionsProvider = Provider<bool>((ref) {
+  final staff = ref.watch(staffSessionProvider);
+  if (staff != null) return staffAllowsKey(staff, 'can_approve_promotions');
+  return ref.watch(isRealAdminProvider);
+});
+
 /// Permission keys of the signed-in Auth profile.
 final myPermissionsProvider = FutureProvider.autoDispose<Set<String>>((ref) {
   if (ref.watch(isRealAdminProvider)) {
@@ -121,6 +130,12 @@ final staffAllowedMenusProvider = Provider<List<int>>((ref) {
 final adminCustomersProvider = FutureProvider.autoDispose
     .family<List<AdminCustomer>, String>((ref, query) {
   return ref.watch(systemAdminServiceProvider).searchCustomers(query);
+});
+
+/// «عرض العملاء المحذوفين».
+final adminDeletedCustomersProvider = FutureProvider.autoDispose
+    .family<List<AdminDeletedCustomer>, String>((ref, query) {
+  return ref.watch(systemAdminServiceProvider).listDeletedCustomers(query);
 });
 
 final adminStaffMembersProvider =

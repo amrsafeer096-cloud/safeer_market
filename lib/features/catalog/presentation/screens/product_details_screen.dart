@@ -216,7 +216,8 @@ class _ProductDetailsViewState extends ConsumerState<_ProductDetailsView> {
 
     return MobileFrame(
       child: Scaffold(
-        backgroundColor: palette.isDark ? palette.surface : const Color(0xFFF3F7FC),
+        backgroundColor:
+            palette.isDark ? palette.surface : const Color(0xFFF3F7FC),
         body: CustomScrollView(
           slivers: [
             SliverAppBar(
@@ -283,8 +284,8 @@ class _ProductDetailsViewState extends ConsumerState<_ProductDetailsView> {
                             ? null
                             : [
                                 BoxShadow(
-                                  color: AppColors.primary
-                                      .withValues(alpha: 0.10),
+                                  color:
+                                      AppColors.primary.withValues(alpha: 0.10),
                                   blurRadius: 28,
                                   offset: const Offset(0, 14),
                                 ),
@@ -488,9 +489,8 @@ class _ProductInfo extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Material(
-                color: palette.isDark
-                    ? palette.surface
-                    : const Color(0xFFF3F7FC),
+                color:
+                    palette.isDark ? palette.surface : const Color(0xFFF3F7FC),
                 shape: const CircleBorder(),
                 child: FavoriteButton(product: product),
               ),
@@ -519,6 +519,25 @@ class _ProductInfo extends StatelessWidget {
                   OfferBadge(product: product),
                   if (product.hasActiveOffer) const SizedBox(height: 6),
                   _StockBadge(inStock: product.inStock),
+                  if (product.inStock && !product.isWeightBased)
+                    Consumer(builder: (context, ref, _) {
+                      final line = ref.watch(cartLineProvider(product.id));
+                      if (canIncrementInCart(product, line) || line == null) {
+                        return const SizedBox.shrink();
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          stockLimitMessage(product),
+                          key: const Key('details-stock-limit'),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.orange.shade800,
+                          ),
+                        ),
+                      );
+                    }),
                 ],
               ),
             ],
@@ -624,7 +643,11 @@ class _AddToCartBar extends ConsumerWidget {
           height: 54,
           child: item == null
               ? _addButton(context, ref)
-              : _QuantitySelector(item: item, onAddTrigger: onAddTrigger),
+              : _QuantitySelector(
+                  item: item,
+                  product: product,
+                  onAddTrigger: onAddTrigger,
+                ),
         ),
       ),
     );
@@ -661,21 +684,27 @@ class _AddToCartBar extends ConsumerWidget {
 }
 
 class _QuantitySelector extends ConsumerWidget {
-  const _QuantitySelector({required this.item, required this.onAddTrigger});
+  const _QuantitySelector({
+    required this.item,
+    required this.product,
+    required this.onAddTrigger,
+  });
 
   final CartItem item;
+
+  /// The page's (live) row — the cart line may hold an older copy.
+  final Product product;
   final VoidCallback onAddTrigger;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
     final cart = ref.read(cartProvider.notifier);
-    final product = item.product;
     final quantity = item.quantity;
     final grams = item.selectedWeightInGrams;
     final canAdd = switch (grams) {
-      final grams? => WeightOptions.next(grams) != grams,
-      null => product.inStock && quantity < product.stockQuantity,
+      final grams? => product.inStock && WeightOptions.next(grams) != grams,
+      null => canIncrementInCart(product, item),
     };
     final palette = context.palette;
 
@@ -726,7 +755,7 @@ class _QuantitySelector extends ConsumerWidget {
                     : () {
                         onAddTrigger();
                         if (grams == null) {
-                          cart.updateQuantity(product.id, quantity + 1);
+                          cart.add(product);
                         } else {
                           cart.setWeight(product, WeightOptions.next(grams));
                         }

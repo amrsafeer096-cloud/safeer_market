@@ -293,8 +293,7 @@ class _SearchHeader extends StatelessWidget {
     final l10n = AppLocalizations.of(context)!;
     final palette = context.palette;
     final line = palette.isDark ? palette.border : const Color(0xFFE3E6EB);
-    final soft =
-        palette.isDark ? palette.muted : const Color(0xFF8A919C);
+    final soft = palette.isDark ? palette.muted : const Color(0xFF8A919C);
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -536,8 +535,9 @@ class _SearchResultTileState extends ConsumerState<_SearchResultTile> {
     final quantity = inCart?.$1 ?? 0;
     final grams = inCart?.$2;
     final canAdd = switch (grams) {
-      final grams? => WeightOptions.next(grams) != grams,
-      null => quantity == 0 || quantity < product.stockQuantity,
+      final grams? => product.inStock && WeightOptions.next(grams) != grams,
+      null =>
+        canIncrementInCart(product, ref.watch(cartLineProvider(product.id))),
     };
 
     final missingImage = flagsMissingImage(ref, product);
@@ -780,9 +780,8 @@ class _SearchIntro extends StatelessWidget {
                     color: palette.onSurface,
                   ),
                 ),
-                backgroundColor: palette.isDark
-                    ? palette.surface
-                    : const Color(0xFFF3F7FC),
+                backgroundColor:
+                    palette.isDark ? palette.surface : const Color(0xFFF3F7FC),
                 side: BorderSide(color: line),
                 shape: const StadiumBorder(),
                 elevation: palette.isDark ? 0 : 1,

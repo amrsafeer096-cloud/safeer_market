@@ -32,6 +32,7 @@ import 'phone_order_customer_history_panel.dart';
 import 'phone_order_readonly_view.dart';
 import 'phone_order_staged_review.dart';
 import 'phone_order_today_panel.dart';
+import 'phone_order_undo.dart';
 import 'product_inquiry_view.dart';
 import 'product_details_dialog.dart';
 import 'external_order_dialog.dart';
@@ -149,6 +150,10 @@ class PhoneOrderColumn extends ConsumerWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (!isReadOnly) ...[
+              const PhoneOrderUndoButton(),
+              const SizedBox(width: 6),
+            ],
             // Parks this order (caller, cart, fee, payment, receipt) and
             // opens a blank one.
             OutlinedButton.icon(
@@ -229,6 +234,7 @@ class PhoneOrderColumn extends ConsumerWidget {
                 style: TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
+            const PhoneOrderUndoLastOrderButton(),
           ],
         ),
       );
@@ -854,6 +860,8 @@ Future<void> _confirmOrder(
   ValueChanged<String>? onPlaced,
 ) async {
   final messenger = ScaffoldMessenger.of(context);
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final container = ProviderScope.containerOf(context);
   final l10n = AppLocalizations.of(context)!;
   final controller = ref.read(phoneOrderControllerProvider.notifier);
   final current = ref.read(phoneOrderControllerProvider);
@@ -895,13 +903,13 @@ Future<void> _confirmOrder(
     ));
   try {
     final orderId = await controller.submit(alreadyLocked: true);
-    ref.invalidate(takerTodayOrdersProvider);
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        backgroundColor: AppColors.success,
-        content: Text(l10n.phoneOrderPlaced(_shortId(orderId))),
-      ));
+    container.invalidate(takerTodayOrdersProvider);
+    showPhoneOrderPlacedSnack(
+      container: container,
+      navigator: navigator,
+      messenger: messenger,
+      code: phoneOrderShortCode(orderId),
+    );
     onPlaced?.call(orderId);
   } on PhoneOrderFailure catch (failure) {
     controller.releaseSubmitLock();
@@ -1046,9 +1054,12 @@ Future<void> _handleSameDayCustomerSelection(
 
   await controller.selectCustomerWithZoneFee(confirmed);
   if (kind == SameDayOrderKind.supplemental) {
-    controller
-      ..setDeliveryFee(0)
-      ..setSupplemental(true);
+    controller.runRecorded(
+      'طلب ملحق',
+      () => controller
+        ..setDeliveryFee(0)
+        ..setSupplemental(true),
+    );
   } else {
     controller.setSupplemental(false);
   }
@@ -1390,10 +1401,16 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
         offersOnly: _offersOnly,
       );
 
+  late final PhoneOrderController _controller =
+      ref.read(phoneOrderControllerProvider.notifier);
+
   @override
   void initState() {
     super.initState();
     HardwareKeyboard.instance.addHandler(_handleCartKey);
+    _controller
+      ..captureStaged = _captureStaged
+      ..restoreStaged = _restoreStaged;
     WidgetsBinding.instance.addPostFrameCallback((_) => _restoreSearchFocus());
   }
 
@@ -1406,6 +1423,11 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleCartKey);
+    if (_controller.captureStaged == _captureStaged) {
+      _controller
+        ..captureStaged = null
+        ..restoreStaged = null;
+    }
     _debounce?.cancel();
     _search.dispose();
     _searchFocus.dispose();
@@ -1691,27 +1713,65 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
       return;
     }
     final controller = ref.read(phoneOrderControllerProvider.notifier);
-    for (final item in confirmed.values) {
-      if (item.weightInGrams != null) {
-        controller.setWeight(
-          item.product,
-          item.weightInGrams!,
-          notes: item.notes,
-        );
-      } else {
-        controller.addQuantity(
-          item.product,
-          item.quantity,
-          notes: item.notes,
-        );
+    controller.runRecorded('إضافة المنتجات المعلّقة للسلة', () {
+      for (final item in confirmed.values) {
+        if (item.weightInGrams != null) {
+          controller.setWeight(
+            item.product,
+            item.weightInGrams!,
+            notes: item.notes,
+          );
+        } else {
+          controller.addQuantity(
+            item.product,
+            item.quantity,
+            notes: item.notes,
+          );
+        }
       }
-    }
-    // Commit → clear staging + search.
-    _dismissSearch(clearStaged: true);
+      // Commit → clear staging + search.
+      _dismissSearch(clearStaged: true);
+    });
+  }
+
+  /// Deep copy of the `+` cache for a «تراجع» step.
+  Object? _captureStaged() => {
+        for (final e in _staged.entries)
+          e.key: StagedCartItem(
+            product: e.value.product,
+            quantity: e.value.quantity,
+            weightInGrams: e.value.weightInGrams,
+            notes: e.value.notes,
+          ),
+      };
+
+  void _restoreStaged(Object? snapshot) {
+    if (!mounted) return;
+    final restored = snapshot is Map<String, StagedCartItem>
+        ? snapshot
+        : const <String, StagedCartItem>{};
+    setState(() {
+      _staged
+        ..clear()
+        ..addAll({
+          for (final e in restored.entries)
+            e.key: StagedCartItem(
+              product: e.value.product,
+              quantity: e.value.quantity,
+              weightInGrams: e.value.weightInGrams,
+              notes: e.value.notes,
+            ),
+        });
+    });
   }
 
   /// `+` in the search list: stage only — keep popup open.
   void _stageInc(Product product) {
+    final existing = _staged[product.id];
+    if (product.isWeightBased ||
+        (existing?.quantity ?? 0) < PhoneOrderState.maxQuantity) {
+      _controller.recordUndo('تجهيز ${product.name} (+)');
+    }
     setState(() {
       final existing = _staged[product.id];
       if (product.isWeightBased) {
@@ -1741,6 +1801,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   /// «إلغاء وحذف المنتجات المعلّقة» — drop the `+` cache, cart untouched.
   void _clearStaged() {
     if (_staged.isEmpty) return;
+    _controller.recordUndo('حذف المنتجات المعلّقة');
     setState(_staged.clear);
     _restoreSearchFocus();
   }
@@ -1749,6 +1810,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   void _stageDec(Product product) {
     final existing = _staged[product.id];
     if (existing == null) return;
+    _controller.recordUndo('تقليل ${product.name} (−)');
     setState(() {
       if (existing.weightInGrams != null) {
         final prev = WeightOptions.previousAdmin(existing.weightInGrams!);

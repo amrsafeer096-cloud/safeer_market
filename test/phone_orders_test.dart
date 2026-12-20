@@ -928,7 +928,7 @@ void main() {
           [('p-milk', 2)]);
       expect(order.fee, 35);
       expect(placedIds.single, startsWith('a1b2c3d4'));
-      expect(find.text('تم تسجيل الطلب #a1b2c3'), findsOneWidget);
+      expect(find.text('تم إرسال الطلب #a1b2c3 بنجاح'), findsOneWidget);
       expect(
           find.byKey(const Key('phone-order-customer-search')), findsOneWidget,
           reason: 'ready for the next call');

@@ -353,6 +353,8 @@ Future<void> showPromotionalMagazineGenerator(
   required List<Product> products,
   DateTime? initialStart,
   DateTime? initialEnd,
+  Map<String, int>? programPageOf,
+  Map<int, String> programPageNotes = const {},
 }) {
   return showDialog<void>(
     context: context,
@@ -361,6 +363,8 @@ Future<void> showPromotionalMagazineGenerator(
       products: products,
       initialStart: initialStart,
       initialEnd: initialEnd,
+      programPageOf: programPageOf ?? const {},
+      programPageNotes: programPageNotes,
     ),
   );
 }
@@ -372,6 +376,7 @@ class _FlyerPageModel {
     required this.halfHero,
     required this.categoryLabel,
     this.isPromoBlank = false,
+    this.programPage,
   });
 
   const _FlyerPageModel.cover()
@@ -386,21 +391,24 @@ class _FlyerPageModel {
     List<Product> products, {
     bool halfHero = false,
     String? categoryLabel,
+    int? programPage,
   }) : this._(
           isCover: false,
           products: products,
           halfHero: halfHero,
           categoryLabel: categoryLabel,
+          programPage: programPage,
         );
 
   /// Empty custom promo / interstitial page (no product grid).
-  const _FlyerPageModel.promoBlank({String? categoryLabel})
+  const _FlyerPageModel.promoBlank({String? categoryLabel, int? programPage})
       : this._(
           isCover: false,
           products: const [],
           halfHero: false,
           categoryLabel: categoryLabel ?? 'صفحة ترويجية',
           isPromoBlank: true,
+          programPage: programPage,
         );
 
   final bool isCover;
@@ -408,6 +416,53 @@ class _FlyerPageModel {
   final bool halfHero;
   final String? categoryLabel;
   final bool isPromoBlank;
+
+  /// Promo-program page this magazine page mirrors (1:1), if any.
+  final int? programPage;
+}
+
+/// Designer-only note for a program page. Lives outside the page's
+/// RepaintBoundary, so PNG / PDF / print never include it.
+class _DesignerNoteBanner extends StatelessWidget {
+  const _DesignerNoteBanner({required this.page, required this.note});
+
+  final int page;
+  final String note;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('magazine-designer-note'),
+      margin: const EdgeInsets.fromLTRB(8, 6, 8, 2),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        border: Border.all(color: const Color(0xFFF59E0B)),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.sticky_note_2_outlined,
+              size: 18, color: Color(0xFFB45309)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'ملاحظة للمصمم — صفحة $page: $note',
+              style: const TextStyle(
+                fontWeight: FontWeight.w800,
+                color: Color(0xFF92400E),
+              ),
+            ),
+          ),
+          const Tooltip(
+            message: 'لا تظهر في الطباعة أو التصدير',
+            child: Icon(Icons.print_disabled_outlined,
+                size: 16, color: Color(0xFFB45309)),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 Uint8List _encodeJpegIsolate(Uint8List pngBytes) {
@@ -434,11 +489,20 @@ class _PromoMagazineDialog extends StatefulWidget {
     required this.products,
     this.initialStart,
     this.initialEnd,
+    this.programPageOf = const {},
+    this.programPageNotes = const {},
   });
 
   final List<Product> products;
   final DateTime? initialStart;
   final DateTime? initialEnd;
+
+  /// Product id → promo-program page. Non-empty pins every program page to
+  /// exactly one magazine page (no auto-split / category regrouping).
+  final Map<String, int> programPageOf;
+
+  /// Designer notes per program page; shown beside the canvas, never exported.
+  final Map<int, String> programPageNotes;
 
   @override
   State<_PromoMagazineDialog> createState() => _PromoMagazineDialogState();
@@ -519,8 +583,43 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
 
   static String _categoryPill(String key) => 'قسم: $key';
 
+  bool get _programMode => widget.programPageOf.isNotEmpty;
+
+  List<_FlyerPageModel> _programPages(List<Product> items) {
+    var last = 1;
+    for (final page in widget.programPageOf.values) {
+      if (page > last) last = page;
+    }
+    for (final page in widget.programPageNotes.keys) {
+      if (page > last) last = page;
+    }
+    final byPage = <int, List<Product>>{};
+    for (final p in items) {
+      (byPage[widget.programPageOf[p.id] ?? 1] ??= []).add(p);
+    }
+    return [
+      for (var page = 1; page <= last; page++)
+        if (byPage[page] case final list? when list.isNotEmpty)
+          _FlyerPageModel.products(list, programPage: page)
+        else
+          _FlyerPageModel.promoBlank(
+            categoryLabel: 'صفحة $page',
+            programPage: page,
+          ),
+    ];
+  }
+
+  String? _designerNoteFor(List<_FlyerPageModel> pages, int index) {
+    if (index < 0 || index >= pages.length) return null;
+    final page = pages[index].programPage;
+    if (page == null) return null;
+    final note = widget.programPageNotes[page]?.trim();
+    return note == null || note.isEmpty ? null : note;
+  }
+
   List<Product> get _sortedProducts {
     final list = [...widget.products];
+    if (_programMode) return list;
     list.sort((a, b) {
       final byCat = _categorySortKey(a).compareTo(_categorySortKey(b));
       if (byCat != 0) return byCat;
@@ -596,6 +695,15 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final pages = <_FlyerPageModel>[];
     var remaining = items;
 
+    if (_programMode) {
+      if (_page1Layout == PromoMagazinePage1Layout.fullCover) {
+        pages.add(const _FlyerPageModel.cover());
+      }
+      pages.addAll(_programPages(items));
+      pages.addAll(_extraPages);
+      return pages;
+    }
+
     switch (_page1Layout) {
       case PromoMagazinePage1Layout.fullCover:
         pages.add(const _FlyerPageModel.cover());
@@ -663,7 +771,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _start = widget.initialStart;
     _end = widget.initialEnd;
     _untilStock = _start == null && _end == null;
-    _separateCategoriesByPage = _uniqueCategoryCount > 1;
+    _separateCategoriesByPage = !_programMode && _uniqueCategoryCount > 1;
+    if (_programMode && _page1Layout == PromoMagazinePage1Layout.halfCover) {
+      _page1Layout = PromoMagazinePage1Layout.standard;
+    }
     _orderedProducts = _sortedProducts;
     _ensureKeys();
     unawaited(_loadBranding());
@@ -5928,6 +6039,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                 'إرجاع الصفحة للتعديل'),
                                           ),
                                         ),
+                                      ),
+                                    if (_designerNoteFor(pages, safeIndex)
+                                        case final note?)
+                                      _DesignerNoteBanner(
+                                        page: pages[safeIndex].programPage!,
+                                        note: note,
                                       ),
                                     Expanded(
                                       child: ClipRect(
