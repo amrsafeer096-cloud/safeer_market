@@ -15,12 +15,14 @@ import '../../../cart/domain/weight_options.dart';
 import '../../../cart/presentation/widgets/weight_picker_sheet.dart';
 import '../../../checkout/domain/delivery_pricing.dart';
 import '../../../home/domain/entities/product.dart';
+import '../../data/promo_program_service.dart';
 import '../../domain/admin_permissions.dart';
 import '../../domain/phone_order.dart';
 import '../../domain/product_search_filter.dart';
 import '../../domain/repositories/phone_orders_repository.dart';
 import '../providers/order_alternatives_providers.dart';
 import '../providers/phone_order_providers.dart';
+import '../providers/staff_session_providers.dart';
 import '../providers/system_admin_providers.dart';
 import 'customer_details_sheet.dart';
 import 'customer_purchase_history_dialog.dart';
@@ -32,7 +34,6 @@ import 'phone_order_customer_history_panel.dart';
 import 'phone_order_readonly_view.dart';
 import 'phone_order_staged_review.dart';
 import 'phone_order_today_panel.dart';
-import 'phone_order_undo.dart';
 import 'product_inquiry_view.dart';
 import 'product_details_dialog.dart';
 import 'external_order_dialog.dart';
@@ -150,10 +151,6 @@ class PhoneOrderColumn extends ConsumerWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (!isReadOnly) ...[
-              const PhoneOrderUndoButton(),
-              const SizedBox(width: 6),
-            ],
             // Parks this order (caller, cart, fee, payment, receipt) and
             // opens a blank one.
             OutlinedButton.icon(
@@ -234,7 +231,6 @@ class PhoneOrderColumn extends ConsumerWidget {
                 style: TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
-            const PhoneOrderUndoLastOrderButton(),
           ],
         ),
       );
@@ -860,7 +856,6 @@ Future<void> _confirmOrder(
   ValueChanged<String>? onPlaced,
 ) async {
   final messenger = ScaffoldMessenger.of(context);
-  final navigator = Navigator.of(context, rootNavigator: true);
   final container = ProviderScope.containerOf(context);
   final l10n = AppLocalizations.of(context)!;
   final controller = ref.read(phoneOrderControllerProvider.notifier);
@@ -904,12 +899,13 @@ Future<void> _confirmOrder(
   try {
     final orderId = await controller.submit(alreadyLocked: true);
     container.invalidate(takerTodayOrdersProvider);
-    showPhoneOrderPlacedSnack(
-      container: container,
-      navigator: navigator,
-      messenger: messenger,
-      code: phoneOrderShortCode(orderId),
-    );
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        key: const Key('phone-order-placed-snack'),
+        backgroundColor: AppColors.success,
+        content: Text('تم إرسال الطلب #${phoneOrderShortCode(orderId)} بنجاح'),
+      ));
     onPlaced?.call(orderId);
   } on PhoneOrderFailure catch (failure) {
     controller.releaseSubmitLock();
@@ -1054,12 +1050,9 @@ Future<void> _handleSameDayCustomerSelection(
 
   await controller.selectCustomerWithZoneFee(confirmed);
   if (kind == SameDayOrderKind.supplemental) {
-    controller.runRecorded(
-      'طلب ملحق',
-      () => controller
-        ..setDeliveryFee(0)
-        ..setSupplemental(true),
-    );
+    controller
+      ..setDeliveryFee(0)
+      ..setSupplemental(true);
   } else {
     controller.setSupplemental(false);
   }
@@ -1372,6 +1365,12 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   /// Empty = «الكل»; otherwise OR across selected unit chips.
   final Set<_UnitPackFilter> _unitPacks = {};
 
+  /// «سعر البيع»: exact retail price (±0.01); works with or without text.
+  double? _exactPrice;
+
+  /// The filters bar under the search field (collapsible, open by default).
+  var _filtersExpanded = true;
+
   var _popupOpen = false;
 
   /// Highlighted cart line for keyboard nav when the search popup is closed.
@@ -1399,18 +1398,13 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
         category: null,
         filter: _stockScope,
         offersOnly: _offersOnly,
+        exactPrice: _exactPrice,
       );
-
-  late final PhoneOrderController _controller =
-      ref.read(phoneOrderControllerProvider.notifier);
 
   @override
   void initState() {
     super.initState();
     HardwareKeyboard.instance.addHandler(_handleCartKey);
-    _controller
-      ..captureStaged = _captureStaged
-      ..restoreStaged = _restoreStaged;
     WidgetsBinding.instance.addPostFrameCallback((_) => _restoreSearchFocus());
   }
 
@@ -1423,11 +1417,6 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleCartKey);
-    if (_controller.captureStaged == _captureStaged) {
-      _controller
-        ..captureStaged = null
-        ..restoreStaged = null;
-    }
     _debounce?.cancel();
     _search.dispose();
     _searchFocus.dispose();
@@ -1584,6 +1573,63 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
     ref.read(phoneOrderSearchOpenProvider.notifier).state = open;
   }
 
+  /// «سعر البيع» chip: asks for the price; an empty / invalid entry clears it.
+  Future<void> _editExactPrice() async {
+    final controller = TextEditingController(
+      text: _exactPrice?.toStringAsFixed(2) ?? '',
+    );
+    final result = await showDialog<double?>(
+      context: context,
+      builder: (context) {
+        void submit() =>
+            Navigator.of(context).pop(parseSellingPrice(controller.text) ?? -1);
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text('بحث بسعر البيع'),
+            content: TextField(
+              key: const Key('phone-order-price-filter-field'),
+              controller: controller,
+              autofocus: true,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                hintText: 'مثال: 15 أو ١٥٫٥',
+                suffixText: 'ج.م',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              onSubmitted: (_) => submit(),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(-1),
+                child: const Text('مسح'),
+              ),
+              FilledButton(
+                key: const Key('phone-order-price-filter-apply'),
+                onPressed: submit,
+                child: const Text('تطبيق'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    controller.dispose();
+    if (!mounted || result == null) {
+      _restoreSearchFocus();
+      return;
+    }
+    final price = result > 0 ? result : null;
+    setState(() {
+      _exactPrice = price;
+      _resetSearchHighlight();
+    });
+    _setPopupOpen(price != null || _search.text.trim().isNotEmpty);
+    _restoreSearchFocus();
+  }
+
   /// Clears the search field / closes the popup.
   /// Staging is kept by default — cleared only after cart commit, explicit
   /// «إلغاء المحدد», or order/tab switch ([clearStaged]).
@@ -1606,12 +1652,13 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
     // Open / rebuild from the first character so previous-products
     // filtering updates immediately (network search stays debounced).
     // Never wipe [_staged] when the query changes or becomes empty.
+    final open = trimmed.isNotEmpty || _exactPrice != null;
     setState(() {
-      _popupOpen = trimmed.isNotEmpty;
+      _popupOpen = open;
       if (trimmed.isEmpty) _query = '';
       _resetSearchHighlight();
     });
-    ref.read(phoneOrderSearchOpenProvider.notifier).state = trimmed.isNotEmpty;
+    ref.read(phoneOrderSearchOpenProvider.notifier).state = open;
     _debounce = Timer(PhoneOrderColumn.searchDebounce, () {
       if (mounted) setState(() => _query = trimmed);
     });
@@ -1640,6 +1687,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
           category: null,
           filter: _stockScope,
           offersOnly: _offersOnly,
+          exactPrice: null,
         )).future);
         final match =
             products.where((product) => product.barcode?.trim() == code);
@@ -1673,6 +1721,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
         category: null,
         filter: _stockScope,
         offersOnly: _offersOnly,
+        exactPrice: null,
       )).future);
       final match =
           products.where((product) => product.barcode?.trim() == code);
@@ -1713,65 +1762,27 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
       return;
     }
     final controller = ref.read(phoneOrderControllerProvider.notifier);
-    controller.runRecorded('إضافة المنتجات المعلّقة للسلة', () {
-      for (final item in confirmed.values) {
-        if (item.weightInGrams != null) {
-          controller.setWeight(
-            item.product,
-            item.weightInGrams!,
-            notes: item.notes,
-          );
-        } else {
-          controller.addQuantity(
-            item.product,
-            item.quantity,
-            notes: item.notes,
-          );
-        }
+    for (final item in confirmed.values) {
+      if (item.weightInGrams != null) {
+        controller.setWeight(
+          item.product,
+          item.weightInGrams!,
+          notes: item.notes,
+        );
+      } else {
+        controller.addQuantity(
+          item.product,
+          item.quantity,
+          notes: item.notes,
+        );
       }
-      // Commit → clear staging + search.
-      _dismissSearch(clearStaged: true);
-    });
-  }
-
-  /// Deep copy of the `+` cache for a «تراجع» step.
-  Object? _captureStaged() => {
-        for (final e in _staged.entries)
-          e.key: StagedCartItem(
-            product: e.value.product,
-            quantity: e.value.quantity,
-            weightInGrams: e.value.weightInGrams,
-            notes: e.value.notes,
-          ),
-      };
-
-  void _restoreStaged(Object? snapshot) {
-    if (!mounted) return;
-    final restored = snapshot is Map<String, StagedCartItem>
-        ? snapshot
-        : const <String, StagedCartItem>{};
-    setState(() {
-      _staged
-        ..clear()
-        ..addAll({
-          for (final e in restored.entries)
-            e.key: StagedCartItem(
-              product: e.value.product,
-              quantity: e.value.quantity,
-              weightInGrams: e.value.weightInGrams,
-              notes: e.value.notes,
-            ),
-        });
-    });
+    }
+    // Commit → clear staging + search.
+    _dismissSearch(clearStaged: true);
   }
 
   /// `+` in the search list: stage only — keep popup open.
   void _stageInc(Product product) {
-    final existing = _staged[product.id];
-    if (product.isWeightBased ||
-        (existing?.quantity ?? 0) < PhoneOrderState.maxQuantity) {
-      _controller.recordUndo('تجهيز ${product.name} (+)');
-    }
     setState(() {
       final existing = _staged[product.id];
       if (product.isWeightBased) {
@@ -1801,7 +1812,6 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   /// «إلغاء وحذف المنتجات المعلّقة» — drop the `+` cache, cart untouched.
   void _clearStaged() {
     if (_staged.isEmpty) return;
-    _controller.recordUndo('حذف المنتجات المعلّقة');
     setState(_staged.clear);
     _restoreSearchFocus();
   }
@@ -1810,7 +1820,6 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   void _stageDec(Product product) {
     final existing = _staged[product.id];
     if (existing == null) return;
-    _controller.recordUndo('تقليل ${product.name} (−)');
     setState(() {
       if (existing.weightInGrams != null) {
         final prev = WeightOptions.previousAdmin(existing.weightInGrams!);
@@ -1936,17 +1945,47 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
       );
     }
 
-    List<CustomerPurchaseItem> previousMatches(String q) {
+    bool matchesSearchFilters(Product product) {
+      switch (_stockScope) {
+        case ProductSearchFilterMode.inStock:
+          if (!product.isActive || product.stockQuantity <= 0) return false;
+        case ProductSearchFilterMode.outOfStock:
+          if (product.stockQuantity > 0) return false;
+        case ProductSearchFilterMode.allItems:
+        case ProductSearchFilterMode.offers:
+          break;
+      }
+      if (_offersOnly && !product.hasActiveOffer) return false;
+      final price = _exactPrice;
+      if (price != null && (product.price - price).abs() >= 0.01) {
+        return false;
+      }
+      return matchesUnitPack(product);
+    }
+
+    List<Product> previousMatches(String q) {
       final history = historyAsync.valueOrNull;
       final needle = q.trim();
       // From the first character: normalized Arabic substring match.
-      if (history == null || needle.isEmpty) return const [];
+      if (history == null ||
+          history.mostRecent.isEmpty ||
+          (needle.isEmpty && _exactPrice == null)) {
+        return const [];
+      }
+      // Live catalog rows (price / stock / offer / image), so both lists
+      // render the same data.
+      final catalog = ref.read(productsLocalCacheProvider);
+      final liveById = catalog.isReady
+          ? {for (final p in catalog.products) p.id: p}
+          : const <String, Product>{};
       return [
         for (final item in history.mostRecent)
-          if ((arabicSearchContains(item.product.name, needle) ||
-                  arabicSearchContains(item.product.barcode ?? '', needle)) &&
-              matchesUnitPack(item.product))
-            item,
+          if (needle.isEmpty ||
+              arabicSearchContains(item.product.name, needle) ||
+              arabicSearchContains(item.product.barcode ?? '', needle))
+            if (liveById[item.product.id] ?? item.product
+                case final product when matchesSearchFilters(product))
+              product,
       ];
     }
 
@@ -2018,84 +2057,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Expanded(
-                    child: Wrap(
-                      key: const Key('phone-order-filter-bar'),
-                      spacing: 4,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        filterChip(
-                          key: const Key('phone-order-filter-in-stock'),
-                          label: 'المخزون الفعلي',
-                          selected:
-                              _stockScope == ProductSearchFilterMode.inStock,
-                          onTap: () {
-                            setState(() =>
-                                _stockScope = ProductSearchFilterMode.inStock);
-                            _restoreSearchFocus();
-                          },
-                        ),
-                        filterChip(
-                          key: const Key('phone-order-filter-all-items'),
-                          label: 'كل الأصناف',
-                          selected:
-                              _stockScope == ProductSearchFilterMode.allItems,
-                          onTap: () {
-                            setState(() =>
-                                _stockScope = ProductSearchFilterMode.allItems);
-                            _restoreSearchFocus();
-                          },
-                        ),
-                        filterChip(
-                          key: const Key('phone-order-filter-out-of-stock'),
-                          label: 'الغير متوفر',
-                          selected:
-                              _stockScope == ProductSearchFilterMode.outOfStock,
-                          selectedColor: Colors.red.shade600,
-                          onTap: () {
-                            setState(() => _stockScope =
-                                ProductSearchFilterMode.outOfStock);
-                            _restoreSearchFocus();
-                          },
-                        ),
-                        filterChip(
-                          key: const Key('phone-order-filter-offers'),
-                          label: 'العروض',
-                          selected: _offersOnly,
-                          selectedColor: Colors.red.shade700,
-                          onTap: () {
-                            setState(() => _offersOnly = !_offersOnly);
-                            _restoreSearchFocus();
-                          },
-                        ),
-                        filterChip(
-                          key: const Key('phone-order-unit-filter-all'),
-                          label: 'الكل',
-                          selected: _unitPacks.isEmpty,
-                          onTap: () => toggleUnitPack(null),
-                        ),
-                        filterChip(
-                          key: const Key('phone-order-unit-filter-piece'),
-                          label: 'قطعة',
-                          selected: _unitPacks.contains(_UnitPackFilter.piece),
-                          onTap: () => toggleUnitPack(_UnitPackFilter.piece),
-                        ),
-                        filterChip(
-                          key: const Key('phone-order-unit-filter-box'),
-                          label: 'علبة',
-                          selected: _unitPacks.contains(_UnitPackFilter.box),
-                          onTap: () => toggleUnitPack(_UnitPackFilter.box),
-                        ),
-                        filterChip(
-                          key: const Key('phone-order-unit-filter-weight'),
-                          label: 'وزن',
-                          selected: _unitPacks.contains(_UnitPackFilter.weight),
-                          onTap: () => toggleUnitPack(_UnitPackFilter.weight),
-                        ),
-                      ],
-                    ),
-                  ),
+                  const Spacer(),
                   IconButton(
                     key: const Key('phone-order-products-refresh'),
                     tooltip: 'تحديث أسعار ومخزون المنتجات',
@@ -2175,10 +2137,8 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                                       itemCount: prev.length,
                                       separatorBuilder: (_, __) =>
                                           const Divider(height: 1),
-                                      itemBuilder: (context, i) {
-                                        final item = prev[i];
-                                        return productTile(item.product);
-                                      },
+                                      itemBuilder: (context, i) =>
+                                          productTile(prev[i]),
                                     ),
                         ),
                       ],
@@ -2188,7 +2148,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                   // Main catalog results (left in RTL).
                   Expanded(
                     flex: 6,
-                    child: _query.isEmpty
+                    child: _query.isEmpty && _exactPrice == null
                         ? Center(
                             child: Text(
                               'جاري البحث…',
@@ -2276,12 +2236,133 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
       ),
     );
 
+    final price = _exactPrice;
+    final filtersBar = Padding(
+      padding: const EdgeInsets.fromLTRB(10, 2, 4, 0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: !_filtersExpanded
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      'الفلاتر',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: palette.muted,
+                      ),
+                    ),
+                  )
+                : Wrap(
+                    key: const Key('phone-order-filter-bar'),
+                    spacing: 4,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      filterChip(
+                        key: const Key('phone-order-filter-in-stock'),
+                        label: 'المخزون الفعلي',
+                        selected: _stockScope == ProductSearchFilterMode.inStock,
+                        onTap: () {
+                          setState(() =>
+                              _stockScope = ProductSearchFilterMode.inStock);
+                          _restoreSearchFocus();
+                        },
+                      ),
+                      filterChip(
+                        key: const Key('phone-order-filter-all-items'),
+                        label: 'كل الأصناف',
+                        selected:
+                            _stockScope == ProductSearchFilterMode.allItems,
+                        onTap: () {
+                          setState(() =>
+                              _stockScope = ProductSearchFilterMode.allItems);
+                          _restoreSearchFocus();
+                        },
+                      ),
+                      filterChip(
+                        key: const Key('phone-order-filter-out-of-stock'),
+                        label: 'الغير متوفر',
+                        selected:
+                            _stockScope == ProductSearchFilterMode.outOfStock,
+                        selectedColor: Colors.red.shade600,
+                        onTap: () {
+                          setState(() => _stockScope =
+                              ProductSearchFilterMode.outOfStock);
+                          _restoreSearchFocus();
+                        },
+                      ),
+                      filterChip(
+                        key: const Key('phone-order-filter-offers'),
+                        label: 'العروض',
+                        selected: _offersOnly,
+                        selectedColor: Colors.red.shade700,
+                        onTap: () {
+                          setState(() => _offersOnly = !_offersOnly);
+                          _restoreSearchFocus();
+                        },
+                      ),
+                      filterChip(
+                        key: const Key('phone-order-filter-price'),
+                        label: price == null
+                            ? 'سعر البيع'
+                            : 'سعر: ${price.toStringAsFixed(2)} ×',
+                        selected: price != null,
+                        selectedColor: const Color(0xFF0F766E),
+                        onTap: _editExactPrice,
+                      ),
+                      filterChip(
+                        key: const Key('phone-order-unit-filter-all'),
+                        label: 'الكل',
+                        selected: _unitPacks.isEmpty,
+                        onTap: () => toggleUnitPack(null),
+                      ),
+                      filterChip(
+                        key: const Key('phone-order-unit-filter-piece'),
+                        label: 'قطعة',
+                        selected: _unitPacks.contains(_UnitPackFilter.piece),
+                        onTap: () => toggleUnitPack(_UnitPackFilter.piece),
+                      ),
+                      filterChip(
+                        key: const Key('phone-order-unit-filter-box'),
+                        label: 'علبة',
+                        selected: _unitPacks.contains(_UnitPackFilter.box),
+                        onTap: () => toggleUnitPack(_UnitPackFilter.box),
+                      ),
+                      filterChip(
+                        key: const Key('phone-order-unit-filter-weight'),
+                        label: 'وزن',
+                        selected: _unitPacks.contains(_UnitPackFilter.weight),
+                        onTap: () => toggleUnitPack(_UnitPackFilter.weight),
+                      ),
+                    ],
+                  ),
+          ),
+          IconButton(
+            key: const Key('phone-order-filters-toggle'),
+            tooltip: _filtersExpanded ? 'إخفاء الفلاتر' : 'إظهار الفلاتر',
+            visualDensity: VisualDensity.compact,
+            onPressed: () =>
+                setState(() => _filtersExpanded = !_filtersExpanded),
+            icon: Icon(
+              _filtersExpanded
+                  ? Icons.expand_less_rounded
+                  : Icons.expand_more_rounded,
+            ),
+          ),
+        ],
+      ),
+    );
+
     // Wide layout: cart is the center base; product search overlays it.
     if (widget.splitLayout) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           searchField,
+          filtersBar,
           const SizedBox(height: 4),
           Expanded(
             child: Stack(
@@ -2319,6 +2400,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         searchField,
+        filtersBar,
         const SizedBox(height: 4),
         Expanded(
           child: _popupOpen
@@ -2593,6 +2675,84 @@ class _LockedCustomerState extends ConsumerState<_LockedCustomer> {
     await widget.onSelectAddress(updated);
   }
 
+  bool _canDeleteAddress(PhoneOrderCustomerAddress addr) =>
+      _addresses.where((a) => !a.fromAppAddresses).length > 1 &&
+      !addr.fromAppAddresses &&
+      int.tryParse(addr.id) != null;
+
+  Future<void> _deleteAddress(PhoneOrderCustomerAddress addr) async {
+    final addressId = int.tryParse(addr.id);
+    if (addressId == null || !_canDeleteAddress(addr)) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          key: const Key('phone-order-delete-address-dialog'),
+          title: const Text('حذف العنوان'),
+          content: Text('هل أنت متأكد من حذف هذا العنوان؟\n\n${addr.address}'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              key: const Key('phone-order-delete-address-confirm'),
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.red.shade700,
+              ),
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('حذف العنوان'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final wasSelected = customer.selectedAddressId == addr.id ||
+        (customer.selectedAddressId == null && addr.isPrimary);
+    try {
+      final promotedId = await ref
+          .read(phoneOrdersRepositoryProvider)
+          .softDeleteCustomerAddress(
+            posCustomerId: customer.posCustomerId,
+            userId: customer.userId,
+            addressId: addressId,
+            deletedBy: ref.read(staffSessionProvider)?.name,
+          );
+      if (!mounted) return;
+      final details = await ref
+          .read(phoneOrdersRepositoryProvider)
+          .fetchCustomerDetails(customer);
+      if (!mounted) return;
+      setState(() => _addresses = details.addresses);
+      if (wasSelected && details.addresses.isNotEmpty) {
+        final next = details.addresses
+                .where((a) => a.id == promotedId)
+                .firstOrNull ??
+            details.addresses.where((a) => a.isPrimary).firstOrNull ??
+            details.addresses.first;
+        await _switchAddress(next);
+      }
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(
+          backgroundColor: AppColors.success,
+          content: Text('تم حذف العنوان'),
+        ));
+    } catch (error) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          backgroundColor: AppColors.secondary,
+          content: Text(error.toString().contains('last_address')
+              ? 'لا يمكن حذف العنوان الوحيد للعميل'
+              : 'تعذّر حذف العنوان: $error'),
+        ));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
@@ -2708,6 +2868,8 @@ class _LockedCustomerState extends ConsumerState<_LockedCustomer> {
                                 selectedIndex.clamp(0, _addresses.length - 1),
                             loading: _loadingAddresses,
                             onSelected: _switchAddress,
+                            canDelete: _canDeleteAddress,
+                            onDelete: _deleteAddress,
                           ),
                         ),
                       )
@@ -2807,12 +2969,16 @@ class _AddressSwitcher extends StatelessWidget {
     required this.addresses,
     required this.selectedIndex,
     required this.onSelected,
+    required this.canDelete,
+    required this.onDelete,
     this.loading = false,
   });
 
   final List<PhoneOrderCustomerAddress> addresses;
   final int selectedIndex;
   final Future<void> Function(PhoneOrderCustomerAddress addr) onSelected;
+  final bool Function(PhoneOrderCustomerAddress addr) canDelete;
+  final Future<void> Function(PhoneOrderCustomerAddress addr) onDelete;
   final bool loading;
 
   @override
@@ -2861,6 +3027,21 @@ class _AddressSwitcher extends StatelessWidget {
                     if (addresses[i].isPrimary) 'افتراضي',
                   ].join(' • '),
                   style: TextStyle(fontSize: 11, color: palette.muted),
+                ),
+                trailing: IconButton(
+                  key: Key('phone-order-address-delete-$i'),
+                  tooltip: canDelete(addresses[i])
+                      ? 'حذف العنوان'
+                      : 'لا يمكن حذف العنوان الوحيد',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                  color: Colors.red.shade700,
+                  onPressed: canDelete(addresses[i])
+                      ? () {
+                          Navigator.of(context).pop();
+                          onDelete(addresses[i]);
+                        }
+                      : null,
                 ),
               ),
             ),

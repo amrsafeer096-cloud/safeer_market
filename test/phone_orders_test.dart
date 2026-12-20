@@ -191,6 +191,15 @@ class _FakePhoneOrders implements PhoneOrdersRepository {
   }
 
   @override
+  Future<String?> softDeleteCustomerAddress({
+    int? posCustomerId,
+    String? userId,
+    required int addressId,
+    String? deletedBy,
+  }) async =>
+      null;
+
+  @override
   Future<PhoneOrderCustomerAddress> upsertCustomerAddress({
     int? posCustomerId,
     String? userId,
@@ -237,6 +246,7 @@ class _FakePhoneOrders implements PhoneOrdersRepository {
     MainCategory? category,
     ProductSearchFilterMode filter = ProductSearchFilterMode.inStock,
     bool offersOnly = false,
+    double? exactPrice,
   }) async =>
       [_milk, _rice]
           .where((p) => p.name.contains(query) || p.barcode == query)

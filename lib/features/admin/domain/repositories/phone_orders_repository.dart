@@ -79,6 +79,16 @@ abstract class PhoneOrdersRepository {
     bool isPrimary = false,
   });
 
+  /// Soft-deletes a `customer_addresses` row (never the last one). When it
+  /// was the default, the next address becomes the default; returns that
+  /// promoted address id, if any.
+  Future<String?> softDeleteCustomerAddress({
+    int? posCustomerId,
+    String? userId,
+    required int addressId,
+    String? deletedBy,
+  });
+
   /// Active delivery zones (`delivery_zones`), for [city] when given. Empty
   /// when the table has no rows (or doesn't exist yet).
   Future<List<PhoneOrderArea>> fetchAreas({String? city});
@@ -86,11 +96,14 @@ abstract class PhoneOrdersRepository {
   /// Products by name or barcode, optionally within [category].
   /// [filter] defaults to positive stock only («المخزون الفعلي»).
   /// [offersOnly] ANDs the active-offer constraint (تلقي الطلبات chips).
+  /// [exactPrice] keeps retail prices within ±0.01 («سعر البيع»); it also
+  /// works without any text.
   Future<List<Product>> searchProducts(
     String query, {
     MainCategory? category,
     ProductSearchFilterMode filter = ProductSearchFilterMode.inStock,
     bool offersOnly = false,
+    double? exactPrice,
   });
 
   /// Records the order (status pending, «جديد») and returns its id.

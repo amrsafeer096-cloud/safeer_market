@@ -163,6 +163,7 @@ class _ProductInquiryViewState extends ConsumerState<ProductInquiryView> {
               category: null,
               filter: _scope,
               offersOnly: _offersOnly,
+              exactPrice: null,
             )))
             .when(
               loading: () => const Center(child: CircularProgressIndicator()),

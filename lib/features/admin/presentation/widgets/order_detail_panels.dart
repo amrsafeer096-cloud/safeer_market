@@ -19,8 +19,10 @@ import '../../../home/presentation/widgets/product_thumb.dart';
 import '../../../orders/presentation/widgets/cancel_order_dialog.dart';
 import '../../domain/entities/admin_order.dart';
 import '../../domain/entities/order_status.dart';
+import '../../domain/order_prep_timer.dart';
 import '../providers/admin_providers.dart';
 import 'admin_status_chip.dart';
+import 'order_status_widgets.dart';
 import 'admin_transfer_receipt_dialog.dart';
 import 'order_source_badge.dart';
 
@@ -782,7 +784,18 @@ class OrderInfoCard extends ConsumerWidget {
             ),
             DashboardStatusBadge(status: status),
             OrderSourceBadge(orderSource: orderSource, compact: compact),
+            OrderCustomerCode(order: order, compact: compact),
           ],
+        );
+        final durationLabel = orderClosedAt(order) != null
+            ? 'مدة تنفيذ الطلب'
+            : 'الوقت المنقضي حتى الآن';
+        final durationValue = OrderDurationText(
+          order: order,
+          style: TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: compact && !isMobile ? 12.5 : 15,
+          ),
         );
 
         final phoneValue = Row(
@@ -1183,11 +1196,15 @@ class OrderInfoCard extends ConsumerWidget {
                   ),
                   gridCell(
                     title: 'وقت استلام الطيار',
-                    showEndBorder: false,
                     child: valueText(
                       pickedUpLabel,
                       key: const Key('order-picked-up-at'),
                     ),
+                  ),
+                  gridCell(
+                    title: durationLabel,
+                    showEndBorder: false,
+                    child: durationValue,
                   ),
                 ]),
                 if (cancelled)
@@ -1422,6 +1439,12 @@ class OrderInfoCard extends ConsumerWidget {
                   ),
                 ],
               ),
+              const SizedBox(height: 10),
+              miniCell(
+                icon: Icons.timer_outlined,
+                label: durationLabel,
+                value: durationValue,
+              ),
               ...footerExtras,
             ],
           );
@@ -1562,6 +1585,11 @@ class OrderInfoCard extends ConsumerWidget {
                     key: const Key('order-picked-up-at'),
                   ),
                 )),
+                sized(cell(
+                  icon: Icons.timer_outlined,
+                  label: durationLabel,
+                  value: durationValue,
+                )),
                 sized(
                   cell(
                     icon: Icons.payments_outlined,
@@ -1586,6 +1614,139 @@ class OrderInfoCard extends ConsumerWidget {
         final String text => double.tryParse(text) ?? 0,
         _ => 0,
       };
+}
+
+// ------------------------------------------------------ customer code / time
+
+String? _positiveCode(Object? raw) {
+  final n = switch (raw) {
+    final num v => v.toInt(),
+    final String t => int.tryParse(t.trim()),
+    _ => null,
+  };
+  return n != null && n > 0 ? '$n' : null;
+}
+
+/// Fujitsu customer number on the order row, else the cashier receipt.
+String? orderCustomerCode(Map<String, dynamic> order) {
+  final direct = _positiveCode(order['fujitsu_customer_no']);
+  if (direct != null) return direct;
+  final snap = order['pos_receipt_snapshot'];
+  return snap is Map ? _positiveCode(snap['customer_no']) : null;
+}
+
+/// `pos_customers.fujitsu_customer_no` of the linked customer (cloud only).
+final _posCustomerCodeProvider =
+    FutureProvider.autoDispose.family<String?, int>((ref, id) async {
+  if (HubApi.instance.usable && HubApi.instance.cloudKnownOffline) return null;
+  try {
+    final row = await ref
+        .read(supabaseClientProvider)
+        .from('pos_customers')
+        .select('fujitsu_customer_no')
+        .eq('id', id)
+        .maybeSingle();
+    return _positiveCode(row?['fujitsu_customer_no']);
+  } catch (_) {
+    return null;
+  }
+});
+
+/// «كود العميل: 2003083» + one-tap copy.
+class OrderCustomerCode extends ConsumerWidget {
+  const OrderCustomerCode({super.key, required this.order, this.compact = false});
+
+  final Map<String, dynamic> order;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    var code = orderCustomerCode(order);
+    if (code == null) {
+      final posId = int.tryParse('${order['pos_customer_id'] ?? ''}');
+      if (posId != null) {
+        code = ref.watch(_posCustomerCodeProvider(posId)).valueOrNull;
+      }
+    }
+    if (code == null) return const SizedBox.shrink();
+    final value = code;
+    final palette = context.palette;
+    return Material(
+      color: palette.accent.withValues(alpha: 0.08),
+      shape: StadiumBorder(
+        side: BorderSide(color: palette.accent.withValues(alpha: 0.35)),
+      ),
+      child: InkWell(
+        key: const Key('order-customer-code'),
+        customBorder: const StadiumBorder(),
+        onTap: () async {
+          await Clipboard.setData(ClipboardData(text: value));
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(const SnackBar(
+              duration: Duration(seconds: 2),
+              content: Text('تم نسخ كود العميل'),
+            ));
+        },
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 8 : 10,
+            vertical: compact ? 2 : 4,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'كود العميل: ',
+                style: TextStyle(
+                  fontSize: compact ? 11 : 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: palette.muted,
+                ),
+              ),
+              Text(
+                value,
+                style: TextStyle(
+                  fontSize: compact ? 12 : 14,
+                  fontWeight: FontWeight.w900,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(Icons.copy_rounded,
+                  size: compact ? 14 : 16, color: palette.accent),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// «X دقيقة» from `created_at`: live while open, frozen once closed.
+class OrderDurationText extends StatelessWidget {
+  const OrderDurationText({super.key, required this.order, this.style});
+
+  final Map<String, dynamic> order;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) {
+    return LiveClock(
+      active: orderClosedAt(order) == null,
+      builder: (context, now) {
+        final elapsed = orderElapsed(order, now);
+        return Text(
+          elapsed == null ? '—' : orderDurationLabel(elapsed),
+          key: const Key('order-total-duration'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: style,
+        );
+      },
+    );
+  }
 }
 
 class _InfoCell extends StatelessWidget {

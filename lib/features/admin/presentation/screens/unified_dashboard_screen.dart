@@ -544,7 +544,13 @@ PostgrestFilterBuilder _applyAdminProductFilters(
   required Set<String> packs,
 }) {
   if (namePart != null && namePart.isNotEmpty) {
-    request = request.ilike('name', '%$namePart%');
+    final code = productCodeQuery(namePart);
+    request = code != null
+        ? request.or(
+            'barcode.ilike.%$code%,pos_item_ean.ilike.%$code%,'
+            'name.ilike.%$code%',
+          )
+        : request.ilike('name', '%$namePart%');
   }
   if (isActiveFilter == 1) request = request.eq('is_active', true);
   if (isActiveFilter == 2) request = request.eq('is_active', false);
@@ -627,6 +633,17 @@ final adminProductsProvider =
       rethrow;
     }
     allProducts = await fetch(_adminProductColumnsPlain);
+  }
+
+  final code = productCodeQuery(query);
+  if (code != null) {
+    // Exact barcode / item code first, then partial matches.
+    int rank(Map<String, dynamic> row) =>
+        '${row['barcode'] ?? ''}'.trim() == code ||
+                '${row['pos_item_ean'] ?? ''}'.trim() == code
+            ? 0
+            : 1;
+    return [...allProducts]..sort((a, b) => rank(a).compareTo(rank(b)));
   }
 
   if (words.length <= 1) return allProducts;
@@ -2011,6 +2028,7 @@ class _OrdersList extends ConsumerWidget {
       delivery: l10n.adminStatusDeliveryShort,
       completed: l10n.adminStatusCompletedShort,
       cancelled: l10n.adminStatusCancelledShort,
+      active: 'نشط',
     );
 
     final staff = ref.watch(staffSessionProvider);
@@ -2044,13 +2062,8 @@ class _OrdersList extends ConsumerWidget {
     final searching = searchQuery.isNotEmpty;
 
     return LiveClock(
-      active: roleOrders.any(
-        (o) =>
-            OrderStatus.normalize('${o['status'] ?? ''}') ==
-                OrderStatus.pending.value ||
-            (!preparerItemsLocked(staff: staff, order: o) &&
-                orderRunsPrepClock(o)),
-      ),
+      // Any open order keeps its «د X» elapsed badge ticking.
+      active: roleOrders.any((o) => orderClosedAt(o) == null),
       builder: (context, now) {
         final counts = {
           for (final def in defs)
@@ -2445,11 +2458,17 @@ class _OrderCard extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text('#$displayId',
                             style: const TextStyle(
                                 fontWeight: FontWeight.w900, fontSize: 16)),
+                        const Spacer(),
+                        if (orderElapsed(order, now) case final elapsed?)
+                          OrderElapsedMinutesBadge(
+                            minutes: elapsed.inMinutes,
+                            frozen: orderClosedAt(order) != null,
+                          ),
+                        const Spacer(),
                         DashboardStatusBadge(
                             status: '${order['status'] ?? ''}'),
                       ],

@@ -141,7 +141,8 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
       }),
       addresses: [
         for (final row in addrList)
-          if (row is Map) _toAddress(Map<String, dynamic>.from(row)),
+          if (row is Map && row['is_deleted'] != true)
+            _toAddress(Map<String, dynamic>.from(row)),
       ],
     );
   }
@@ -236,6 +237,23 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
   }
 
   @override
+  Future<String?> softDeleteCustomerAddress({
+    int? posCustomerId,
+    String? userId,
+    required int addressId,
+    String? deletedBy,
+  }) async {
+    final raw = await _rpc('soft_delete_customer_address', {
+      'p_address_id': addressId,
+      if (posCustomerId != null) 'p_pos_customer_id': posCustomerId,
+      if (userId != null) 'p_user_id': userId,
+      if (deletedBy != null) 'p_deleted_by': deletedBy,
+    });
+    final promoted = raw is Map ? raw['promoted_id'] : null;
+    return promoted?.toString();
+  }
+
+  @override
   Future<List<PhoneOrderArea>> fetchAreas({String? city}) async {
     try {
       var request = _client
@@ -272,9 +290,12 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
     MainCategory? category,
     ProductSearchFilterMode filter = ProductSearchFilterMode.inStock,
     bool offersOnly = false,
+    double? exactPrice,
   }) async {
     final trimmed = query.trim();
-    if (trimmed.isEmpty && category == null) return const [];
+    if (trimmed.isEmpty && category == null && exactPrice == null) {
+      return const [];
+    }
 
     final cache = productsCache;
     if (cache != null && cache.isReady) {
@@ -285,11 +306,15 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
         category: category,
         filter: filter,
         offersOnly: offersOnly,
+        exactPrice: exactPrice,
         limit: productLimit,
       );
     }
 
     var request = _client.from('products').select(_productColumns);
+    if (exactPrice != null) {
+      request = request.gt('price', exactPrice - 0.01).lt('price', exactPrice + 0.01);
+    }
     final wantOffers =
         offersOnly || filter == ProductSearchFilterMode.offers;
     request = switch (filter) {

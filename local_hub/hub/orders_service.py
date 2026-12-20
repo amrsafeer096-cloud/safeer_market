@@ -49,6 +49,7 @@ PATCHABLE_COLUMNS = frozenset(
         "delivery_instructions",
         "address_details",
         "delivery_area",
+        "fujitsu_address_id",
         "customer_name",
         "customer_phone",
         "delivery_fee",
@@ -394,7 +395,7 @@ class OrdersService:
             "receipt_url": receipt_url if method == "instapay" else None,
             "order_source": "phone",
             "taker_name": staff.get("name"),
-            "taker_staff_id": None,
+            "taker_staff_id": staff.get("id"),
             "fujitsu_address_id": payload.get("fujitsu_address_id"),
             "is_supplemental": supplemental,
             "admin_note": note,
@@ -498,8 +499,14 @@ class OrdersService:
             )
         if not patch:
             raise OrderError(400, "empty_patch", "لا يوجد تعديل")
+        local = dict(patch)
+        closed_key = {"delivered": "delivered_at", "cancelled": "cancelled_at"}.get(
+            str(patch.get("status") or "").strip().lower()
+        )
+        if closed_key:
+            local.setdefault(closed_key, utc_now_iso())
         with self.db.tx() as c:
-            data = self._apply_local_patch(c, order_id, patch)
+            data = self._apply_local_patch(c, order_id, local)
             self.db.enqueue(
                 c,
                 entity="orders",

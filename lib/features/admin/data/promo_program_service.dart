@@ -11,6 +11,25 @@ const promoPriceTolerance = 0.01;
 bool matchesExactPrice(double price, double? target) =>
     target == null || (price - target).abs() < promoPriceTolerance;
 
+/// Arabic-Indic / Persian digits → ASCII («٦٢٢٣» → «6223»).
+String latinDigits(String raw) {
+  const arabic = '٠١٢٣٤٥٦٧٨٩';
+  const persian = '۰۱۲۳۴۵۶۷۸۹';
+  final buffer = StringBuffer();
+  for (final ch in raw.split('')) {
+    final a = arabic.indexOf(ch);
+    final p = persian.indexOf(ch);
+    buffer.write(a >= 0 ? '$a' : (p >= 0 ? '$p' : ch));
+  }
+  return buffer.toString();
+}
+
+/// A barcode / item-code search («6223» or «٦٢٢٣», 3+ digits); null for names.
+String? productCodeQuery(String raw) {
+  final text = latinDigits(raw).trim();
+  return RegExp(r'^\d{3,}$').hasMatch(text) ? text : null;
+}
+
 /// «١٥٫٥» / «15,5» / « 15.50 » → 15.5; null when not a positive number.
 double? parseSellingPrice(String raw) {
   const arabic = '٠١٢٣٤٥٦٧٨٩';

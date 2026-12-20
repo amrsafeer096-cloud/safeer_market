@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 
 import '../../../../core/theme/app_palette.dart';
 import '../../data/order_action_log_service.dart';
@@ -103,6 +103,55 @@ class OrderWaitingBadge extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Compact «12 د» since the order landed; [frozen] once delivered/cancelled.
+class OrderElapsedMinutesBadge extends StatelessWidget {
+  const OrderElapsedMinutesBadge({
+    super.key,
+    required this.minutes,
+    this.frozen = false,
+  });
+
+  final int minutes;
+  final bool frozen;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = frozen
+        ? context.palette.muted
+        : orderWaitingColor(Duration(minutes: minutes));
+    return Tooltip(
+      message: frozen ? 'مدة تنفيذ الطلب' : 'الوقت المنقضي منذ وصول الطلب',
+      child: Container(
+        key: const Key('order-elapsed-minutes'),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(color: color.withValues(alpha: 0.45)),
+        ),
+        child: Text.rich(
+          TextSpan(children: [
+            TextSpan(
+              text: '${minutes < 0 ? 0 : minutes}',
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w900,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+            const TextSpan(
+              text: ' د',
+              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800),
+            ),
+          ]),
+          textDirection: TextDirection.rtl,
+          style: TextStyle(color: color, height: 1.2),
+        ),
       ),
     );
   }

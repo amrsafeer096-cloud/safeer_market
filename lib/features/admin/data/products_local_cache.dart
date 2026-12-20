@@ -117,6 +117,7 @@ class ProductsLocalCache {
     MainCategory? category,
     ProductSearchFilterMode filter = ProductSearchFilterMode.inStock,
     bool offersOnly = false,
+    double? exactPrice,
     int limit = 40,
   }) {
     final trimmed = query.trim();
@@ -136,6 +137,9 @@ class ProductsLocalCache {
         if (!product.isActive) continue;
       }
       if (wantOffers && !product.hasActiveOffer) continue;
+      if (exactPrice != null && (product.price - exactPrice).abs() >= 0.01) {
+        continue;
+      }
       if (category != null) {
         final cat = (product.category ?? '').trim();
         final ok = category.subCategories.any(
@@ -160,7 +164,7 @@ class ProductsLocalCache {
           );
           if (!match) continue;
         }
-      } else if (category == null) {
+      } else if (category == null && exactPrice == null) {
         continue;
       }
       out.add(product);

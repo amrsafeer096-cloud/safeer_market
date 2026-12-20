@@ -6,6 +6,50 @@ import 'prep_time.dart';
 /// prep time ([PrepCountdown.total]).
 const delayedOrderFilter = '__delayed__';
 
+/// Sentinel for «نشط»: جديد + متأخر + تحضير + للطيار combined.
+const activeOrderFilter = '__active__';
+
+bool orderIsActive(Map<String, dynamic> order) {
+  final status = OrderStatus.normalize('${order['status'] ?? ''}');
+  return status == OrderStatus.pending.value ||
+      status == OrderStatus.preparing.value ||
+      status == OrderStatus.readyForDelivery.value;
+}
+
+DateTime? _stamp(Object? raw) =>
+    raw == null ? null : DateTime.tryParse('$raw')?.toLocal();
+
+/// When a delivered / cancelled order closed: the stamped `delivered_at` /
+/// `cancelled_at`, else `updated_at` (orders closed before the stamps
+/// existed). Null while the order is still open.
+DateTime? orderClosedAt(Map<String, dynamic> order) {
+  final status = OrderStatus.normalize('${order['status'] ?? ''}');
+  if (status == OrderStatus.delivered.value) {
+    return _stamp(order['delivered_at']) ?? _stamp(order['updated_at']);
+  }
+  if (status == OrderStatus.cancelled.value) {
+    return _stamp(order['cancelled_at']) ?? _stamp(order['updated_at']);
+  }
+  return null;
+}
+
+/// From `created_at` to the closing time (frozen) or [now] (live); never
+/// negative. Null without a `created_at`.
+Duration? orderElapsed(Map<String, dynamic> order, DateTime now) {
+  final created = _stamp(order['created_at']);
+  if (created == null) return null;
+  final end = orderClosedAt(order) ?? now;
+  final diff = end.difference(created);
+  return diff.isNegative ? Duration.zero : diff;
+}
+
+/// `40 دقيقة` or `1 س 5 د (65 دقيقة)`.
+String orderDurationLabel(Duration d) {
+  final minutes = d.inMinutes;
+  if (minutes < 60) return '$minutes دقيقة';
+  return '${d.inHours} س ${minutes.remainder(60)} د ($minutes دقيقة)';
+}
+
 /// The colour band of the prep countdown bar.
 enum PrepBand {
   /// More than half of the allowed time left.
@@ -122,6 +166,7 @@ bool orderMatchesFilter(
 }) {
   if (filter == null) return true;
   if (filter == delayedOrderFilter) return orderIsDelayed(order, now: now);
+  if (filter == activeOrderFilter) return orderIsActive(order);
   return OrderStatus.normalize('${order['status'] ?? ''}') ==
       OrderStatus.normalize(filter);
 }

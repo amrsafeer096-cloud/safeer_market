@@ -1,9 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/backend/hub_backend.dart';
 import '../../../core/network/postgrest_helpers.dart';
 import '../../../core/network/supabase_providers.dart';
+import '../../admin/data/order_action_log_service.dart';
 import '../../admin/domain/product_search_filter.dart';
+import '../../admin/domain/staff_session.dart';
 import '../../home/data/models/product_model.dart';
 import '../../home/domain/entities/product.dart';
 import '../domain/order_editability.dart';
@@ -218,6 +221,51 @@ class OrderEditService {
     } on PostgrestException catch (e) {
       throw OrderEditFailure(e.message);
     }
+  }
+
+  /// Header fields for «عنوان العميل» in the edit sheet.
+  Future<Map<String, dynamic>?> fetchAddressContext(String orderId) async {
+    final row = await _client
+        .from('orders')
+        .select(
+          'status, address_details, delivery_area, pos_customer_id, user_id, '
+          'fujitsu_address_id, customer_name',
+        )
+        .eq('id', orderId)
+        .maybeSingle();
+    return row == null ? null : Map<String, dynamic>.from(row);
+  }
+
+  /// Saves the delivery address on the order (cloud, or the hub + outbox
+  /// when offline) and logs `edit_address`. The order update re-queues the
+  /// Fujitsu header sync (ShippingAddress / AddressId).
+  Future<void> updateAddress({
+    required String orderId,
+    required String address,
+    required String? previousAddress,
+    required StaffSession? staff,
+    String? area,
+    int? fujitsuAddressId,
+  }) async {
+    final patch = <String, dynamic>{
+      'address_details': address,
+      if (area != null && area.trim().isNotEmpty) 'delivery_area': area.trim(),
+      if (fujitsuAddressId != null && fujitsuAddressId > 0)
+        'fujitsu_address_id': fujitsuAddressId,
+    };
+    try {
+      await updateOrderRow(_client, orderId, patch);
+    } on PostgrestException catch (e) {
+      throw OrderEditFailure(e.message);
+    }
+    await logOrderAction(
+      _client,
+      orderId: orderId,
+      actionType: OrderActionType.editAddress,
+      staff: staff,
+      previousValue: previousAddress,
+      newValue: address,
+    );
   }
 
   static double _num(Object? value) => switch (value) {

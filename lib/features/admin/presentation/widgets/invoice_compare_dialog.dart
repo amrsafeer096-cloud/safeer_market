@@ -5,6 +5,7 @@ import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../domain/entities/admin_order.dart';
 import '../providers/admin_providers.dart';
+import 'fujitsu_system_receipt_view.dart';
 
 /// Status of one compared line in «مقارنة الطلب بالسيستم».
 enum InvoiceCompareKind {
@@ -399,6 +400,7 @@ InvoiceCompareResult buildInvoiceCompare({
   required double deliveryFee,
   required double recordedOrderTotal,
   required double billedTotal,
+  double? billedDeliveryFee,
 }) {
   final ordered = _aggregateOrderItems(orderItems);
   final billableMap = _aggregateLines([
@@ -551,6 +553,43 @@ InvoiceCompareResult buildInvoiceCompare({
     ));
   }
 
+  // «سفير خدمة توصيل» on the receipt vs the order's delivery fee.
+  if (billedDeliveryFee != null &&
+      (billedDeliveryFee.abs() > 0.005 || deliveryFee.abs() > 0.005)) {
+    final delta = billedDeliveryFee - deliveryFee;
+    final InvoiceCompareKind kind;
+    final String? deltaLabel;
+    if (deliveryFee.abs() > 0.005 && billedDeliveryFee.abs() <= 0.005) {
+      missing++;
+      kind = InvoiceCompareKind.missing;
+      deltaLabel = 'التوصيل غير مسجل في الفاتورة';
+    } else if (deliveryFee.abs() <= 0.005) {
+      extra++;
+      kind = InvoiceCompareKind.extra;
+      deltaLabel = 'توصيل في الفاتورة والطلب بدون رسوم';
+    } else if (delta.abs() > _priceTolerance) {
+      priceDiff++;
+      kind = InvoiceCompareKind.priceDiff;
+      deltaLabel =
+          'فرق توصيل (${delta >= 0 ? '+' : ''}${AppCurrency.of(delta)})';
+    } else {
+      matchCount++;
+      kind = InvoiceCompareKind.match;
+      deltaLabel = null;
+    }
+    rows.add(InvoiceCompareRow(
+      kind: kind,
+      title: 'رسوم التوصيل (سفير خدمة توصيل)',
+      orderedLabel: AppCurrency.of(deliveryFee),
+      billedLabel: AppCurrency.of(billedDeliveryFee),
+      deltaLabel: deltaLabel,
+      barcode: deliveryServiceBarcode,
+      orderedPrice: deliveryFee,
+      billedPrice: billedDeliveryFee,
+      priceDelta: delta,
+    ));
+  }
+
   int rank(InvoiceCompareKind k) => switch (k) {
         InvoiceCompareKind.missing => 0,
         InvoiceCompareKind.extra => 1,
@@ -582,6 +621,15 @@ InvoiceCompareResult buildInvoiceCompare({
   );
 }
 
+final _systemReceiptProvider = FutureProvider.autoDispose
+    .family<FujitsuSystemReceipt?, String>((ref, orderId) async {
+  try {
+    return await fetchFujitsuSystemReceipt(orderId);
+  } catch (_) {
+    return null;
+  }
+});
+
 Future<void> showInvoiceCompareDialog(
   BuildContext context, {
   required Map<String, dynamic> order,
@@ -602,12 +650,25 @@ class InvoiceCompareDialog extends ConsumerWidget {
     final palette = context.palette;
     final orderId = '${order['id']}';
     final itemsAsync = ref.watch(adminOrderItemsProvider(orderId));
+    final receiptAsync = ref.watch(_systemReceiptProvider(orderId));
+    if (receiptAsync.isLoading) {
+      return const Dialog(
+        child: SizedBox(
+          height: 220,
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    }
+    // Same finalized receipt as «استخراج فاتورة السيستم» / customer share.
+    final systemReceipt = receiptAsync.valueOrNull;
     final invoiceRaw = order['fujitsu_invoice_items'];
-    final invoiceItems = <Map<String, dynamic>>[
-      if (invoiceRaw is List)
-        for (final e in invoiceRaw)
-          if (e is Map) Map<String, dynamic>.from(e),
-    ];
+    final invoiceItems = systemReceipt != null
+        ? systemReceipt.compareItems
+        : <Map<String, dynamic>>[
+            if (invoiceRaw is List)
+              for (final e in invoiceRaw)
+                if (e is Map) Map<String, dynamic>.from(e),
+          ];
     final recordedOrderTotal = switch (order['total_amount']) {
       final num n => n.toDouble(),
       final String t => double.tryParse(t) ?? 0,
@@ -618,13 +679,15 @@ class InvoiceCompareDialog extends ConsumerWidget {
       final String t => double.tryParse(t) ?? 0,
       _ => 0.0,
     };
-    final billedTotal = switch (order['fujitsu_invoice_total']) {
-      final num n => n.toDouble(),
-      final String t => double.tryParse(t) ?? 0,
-      _ => 0.0,
-    };
-    final invoiceCode =
-        order['fujitsu_invoice_code']?.toString().trim() ?? '—';
+    final billedTotal = systemReceipt?.netTotal ??
+        switch (order['fujitsu_invoice_total']) {
+          final num n => n.toDouble(),
+          final String t => double.tryParse(t) ?? 0,
+          _ => 0.0,
+        };
+    final invoiceCode = systemReceipt?.invoiceCode ??
+        order['fujitsu_invoice_code']?.toString().trim() ??
+        '—';
     final shortId = orderId.length >= 6 ? orderId.substring(0, 6) : orderId;
 
     return Dialog(
@@ -672,6 +735,7 @@ class InvoiceCompareDialog extends ConsumerWidget {
               deliveryFee: deliveryFee,
               recordedOrderTotal: recordedOrderTotal,
               billedTotal: billedTotal,
+              billedDeliveryFee: systemReceipt?.deliveryCharged,
             );
             final moneyDiff = result.itemsMoneyDiff;
             final diffOff = moneyDiff.abs() > 0.009;

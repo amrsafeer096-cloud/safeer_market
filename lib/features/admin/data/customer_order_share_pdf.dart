@@ -9,6 +9,7 @@ import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../home/domain/entities/product.dart';
+import '../domain/customer_share_totals.dart';
 import '../domain/prep_receipt.dart';
 
 /// Customer-facing shareable order card (A4-ish, not thermal).
@@ -110,7 +111,11 @@ abstract final class CustomerOrderSharePdf {
     );
   }
 
-  static Future<Uint8List> buildBytes(PrepReceipt receipt) async {
+  static Future<Uint8List> buildBytes(
+    PrepReceipt receipt, {
+    CustomerShareTotals? totals,
+  }) async {
+    final t = totals ?? CustomerShareTotals.estimate(receipt);
     final font = await PdfGoogleFonts.tajawalRegular();
     final bold = await PdfGoogleFonts.tajawalBold();
     final theme = pw.ThemeData.withFont(base: font, bold: bold);
@@ -302,31 +307,40 @@ abstract final class CustomerOrderSharePdf {
             ),
             child: pw.Column(
               children: [
-                _total(
-                  'إجمالي المنتجات',
-                  '${_money(receipt.itemsTotal)} ج.م',
-                  font,
-                  bold,
+                pw.Text(
+                  t.note,
+                  textAlign: pw.TextAlign.center,
+                  style: pw.TextStyle(
+                    font: bold,
+                    fontSize: 9,
+                    color: t.isFinal ? royal : red,
+                  ),
                 ),
+                pw.SizedBox(height: 6),
                 _total(
                   'رسوم التوصيل',
-                  '${_money(receipt.deliveryFee)} ج.م',
+                  '${_money(t.deliveryFee)} ج.م',
                   font,
                   bold,
                 ),
-                if (receipt.pointsDiscount > 0)
-                  _total(
-                    'خصم نقاط الولاء',
-                    '- ${_money(receipt.pointsDiscount)} ج.م',
-                    font,
-                    bold,
-                  ),
+                _total(
+                  'الإجمالي قبل الخصم',
+                  '${_money(t.grossTotal)} ج.م',
+                  font,
+                  bold,
+                ),
+                _total(
+                  'الخصومات',
+                  t.discounts > 0.005 ? '- ${_money(t.discounts)} ج.م' : '0.00 ج.م',
+                  font,
+                  bold,
+                ),
                 pw.SizedBox(height: 4),
                 pw.Container(height: 0.8, color: blue),
                 pw.SizedBox(height: 4),
                 _total(
-                  'الإجمالي النهائي',
-                  '${_money(receipt.totalAmount)} ج.م',
+                  'الصافي النهائي المطلوب',
+                  '${_money(t.netTotal)} ج.م',
                   bold,
                   bold,
                   large: true,

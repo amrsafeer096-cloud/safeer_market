@@ -93,10 +93,17 @@ List<OrderFilterDef> orderFilterDefs({
   required String delivery,
   required String completed,
   required String cancelled,
+  String? active,
 }) =>
     [
       OrderFilterDef(
           id: 'all', label: all, filter: null, color: _neutralTab),
+      if (active != null)
+        OrderFilterDef(
+            id: 'active',
+            label: active,
+            filter: activeOrderFilter,
+            color: const Color(0xFF0F766E)),
       OrderFilterDef(
           id: 'pending',
           label: fresh,

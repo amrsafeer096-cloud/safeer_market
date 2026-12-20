@@ -17,9 +17,67 @@ import '../../../home/domain/entities/product.dart';
 import '../../../home/presentation/widgets/safeer_watermark.dart';
 import '../../data/customer_order_share_pdf.dart';
 import '../../data/invoice_lookup_service.dart';
+import '../../domain/customer_share_totals.dart';
 import '../../domain/prep_receipt.dart';
+import 'fujitsu_system_receipt_view.dart';
 
 enum _ShareMode { png, pdf }
+
+/// [live] with its lines replaced by the finalized cashier lines (exact
+/// weights, prices and discounts). The delivery service line is left out —
+/// it is shown as «رسوم التوصيل». Photos / sections come from [live].
+PrepReceipt receiptFromFinalInvoice(
+  PrepReceipt live,
+  FujitsuSystemReceipt invoice,
+) {
+  String digits(String? v) => (v ?? '').replaceAll(RegExp(r'\D'), '');
+  final byBarcode = <String, PrepReceiptItem>{
+    for (final item in live.items)
+      if (digits(item.barcode).isNotEmpty) digits(item.barcode): item,
+  };
+  PrepReceiptItem? match(FujitsuReceiptLine line) {
+    final code = digits(line.barcode);
+    if (code.isEmpty) return null;
+    final exact = byBarcode[code];
+    if (exact != null) return exact;
+    // Scale labels carry the PLU in the first 7 digits.
+    if (code.length >= 12 && code.startsWith('2')) {
+      final plu = code.substring(0, 7);
+      for (final entry in byBarcode.entries) {
+        if (entry.key.startsWith(plu)) return entry.value;
+      }
+    }
+    return null;
+  }
+
+  final items = <PrepReceiptItem>[
+    for (final line in invoice.productLines)
+      () {
+        final source = match(line);
+        final weighted = line.isWeight || line.qty != line.qty.roundToDouble();
+        final effective = line.qty == 0 ? line.unitPrice : line.lineTotal / line.qty;
+        return PrepReceiptItem(
+          productName: line.name.isEmpty
+              ? (source?.productName ?? 'صنف')
+              : line.name,
+          barcode: line.barcode,
+          quantity: weighted ? 1 : line.qty.round(),
+          weightInGrams: weighted ? (line.qty * 1000).round() : null,
+          isWeightBased: weighted,
+          unitPrice: effective,
+          lineTotal: line.lineTotal,
+          // Keeps the enrich step from inventing a shelf-price discount.
+          listPrice: line.discount > 0.005 ? line.unitPrice : effective,
+          unit: weighted ? null : source?.unit,
+          pieces: source?.pieces ?? 1,
+          categoryName: source?.categoryName ?? '',
+          imageUrl: source?.imageUrl,
+          stockQuantity: source?.stockQuantity,
+        );
+      }(),
+  ];
+  return live.copyWith(items: items);
+}
 
 /// Share customer order — opens an in-app preview first (no auto download).
 Future<void> showCustomerOrderShareSheet(
@@ -86,6 +144,7 @@ class _CustomerOrderShareDialog extends StatefulWidget {
 class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
   final _cardKey = GlobalKey();
   PrepReceipt? _receipt;
+  CustomerShareTotals? _totals;
   Uint8List? _pdfBytes;
   Object? _error;
   var _loading = true;
@@ -149,15 +208,34 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
       _pdfBytes = null;
     });
     try {
-      final receipt = await loadInvoicePreview(
+      final live = await loadInvoicePreview(
         Supabase.instance.client,
         widget.orderId,
       );
+      FujitsuSystemReceipt? invoice;
+      try {
+        invoice = await fetchFujitsuSystemReceipt(widget.orderId);
+      } catch (_) {
+        invoice = null;
+      }
+      final receipt =
+          invoice == null ? live : receiptFromFinalInvoice(live, invoice);
+      final totals = invoice == null
+          ? CustomerShareTotals.estimate(live)
+          : CustomerShareTotals(
+              isFinal: true,
+              invoiceCode: invoice.invoiceCode,
+              deliveryFee: invoice.deliveryGross,
+              grossTotal: invoice.subtotal,
+              discounts: invoice.discounts,
+              netTotal: invoice.netTotal,
+            );
       if (!mounted) return;
 
       if (_isPng) {
         setState(() {
           _receipt = receipt;
+          _totals = totals;
           _loading = false;
         });
         await _preloadImages(receipt);
@@ -165,10 +243,12 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
         return;
       }
 
-      final pdf = await CustomerOrderSharePdf.buildBytes(receipt);
+      final pdf =
+          await CustomerOrderSharePdf.buildBytes(receipt, totals: totals);
       if (!mounted) return;
       setState(() {
         _receipt = receipt;
+        _totals = totals;
         _pdfBytes = pdf;
         _loading = false;
       });
@@ -475,7 +555,7 @@ class _CustomerOrderShareDialogState extends State<_CustomerOrderShareDialog> {
             padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
             child: RepaintBoundary(
               key: _cardKey,
-              child: _ShareOrderCard(receipt: _receipt!),
+              child: _ShareOrderCard(receipt: _receipt!, totals: _totals!),
             ),
           ),
         ),
@@ -503,9 +583,10 @@ abstract final class ProductImageMemCache {
 }
 
 class _ShareOrderCard extends StatelessWidget {
-  const _ShareOrderCard({required this.receipt});
+  const _ShareOrderCard({required this.receipt, required this.totals});
 
   final PrepReceipt receipt;
+  final CustomerShareTotals totals;
 
   static const royal = Color(0xFF1E3A8A);
   static const blue = Color(0xFF1D4ED8);
@@ -817,20 +898,35 @@ class _ShareOrderCard extends StatelessWidget {
                 ),
                 child: Column(
                   children: [
-                    _sum('إجمالي المنتجات', '${_num(receipt.itemsTotal)} ج.م'),
-                    _sum('رسوم التوصيل', '${_num(receipt.deliveryFee)} ج.م'),
-                    if (receipt.pointsDiscount > 0)
-                      _sum(
-                        'خصم نقاط الولاء (${receipt.pointsRedeemed} نقطة)',
-                        '- ${_num(receipt.pointsDiscount)} ج.م',
+                    Text(
+                      totals.note,
+                      key: const Key('share-order-totals-note'),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: totals.isFinal ? royal : red,
                       ),
+                    ),
+                    const SizedBox(height: 6),
+                    _sum('رسوم التوصيل', '${_num(totals.deliveryFee)} ج.م'),
+                    _sum(
+                      'الإجمالي قبل الخصم',
+                      '${_num(totals.grossTotal)} ج.م',
+                    ),
+                    _sum(
+                      'الخصومات',
+                      totals.discounts > 0.005
+                          ? '- ${_num(totals.discounts)} ج.م'
+                          : '0.00 ج.م',
+                    ),
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 6),
                       child: Divider(height: 1, color: blue),
                     ),
                     _sum(
-                      'الإجمالي النهائي',
-                      '${_num(receipt.totalAmount)} ج.م',
+                      'الصافي النهائي المطلوب',
+                      '${_num(totals.netTotal)} ج.م',
                       strong: true,
                     ),
                   ],

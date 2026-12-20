@@ -15,6 +15,9 @@ import '../../domain/staff_session.dart';
 
 const _staffSessionKey = 'safeer_staff_session_v1';
 
+/// Read by the `orders_apply_active_staff_taker` trigger.
+const staffIdHeader = 'x-staff-id';
+
 /// Currently logged-in dashboard staff member (active shift), or null when
 /// the staff login gate should be shown.
 ///
@@ -67,6 +70,28 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
     } catch (error) {
       debugPrint('staff session restore failed: $error');
     }
+  }
+
+  /// Every PostgREST call carries the active shift's staff id so the
+  /// `orders` insert trigger records *this* employee as the receiver —
+  /// never the shared device email's profile, nor the previous username.
+  void _applyStaffHeader(String? staffId) {
+    try {
+      final headers = _ref.read(supabaseClientProvider).rest.headers;
+      if (staffId == null || staffId.isEmpty) {
+        headers.remove(staffIdHeader);
+      } else {
+        headers[staffIdHeader] = staffId;
+      }
+    } catch (error) {
+      debugPrint('staff header update failed: $error');
+    }
+  }
+
+  @override
+  set state(StaffSession? value) {
+    super.state = value;
+    _applyStaffHeader(value?.id);
   }
 
   Future<void> _persist(StaffSession? session) async {

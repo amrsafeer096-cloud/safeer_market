@@ -2102,7 +2102,7 @@ def fetch_pending_orders() -> list[dict[str, Any]]:
             .limit(20)
             .execute()
         )
-        return [o for o in (res.data or []) if not _in_reception_grace(o)]
+        return list(res.data or [])
 
     return supabase_call(_run)
 
@@ -6619,34 +6619,6 @@ def _apply_fujitsu_driver_reassign(
         conn.close()
 
 
-RECEPTION_UNDO_GRACE_SECONDS = 20
-
-
-class _QueueDeferred(Exception):
-    """Job put back to pending; later jobs of the same order wait too."""
-
-
-def _in_reception_grace(order: dict[str, Any]) -> bool:
-    """A fresh Reception order (`order_source = phone`, still new) waits
-    [RECEPTION_UNDO_GRACE_SECONDS] after `created_at` so «تراجع» can cancel it
-    before a cashier receipt exists."""
-    if str(order.get("order_source") or "").strip().lower() != "phone":
-        return False
-    if str(order.get("status") or "").strip().lower() not in ("pending", "new", ""):
-        return False
-    raw = str(order.get("created_at") or "").strip()
-    if not raw:
-        return False
-    try:
-        created = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=timezone.utc)
-    age = (datetime.now(timezone.utc) - created).total_seconds()
-    return 0 <= age < RECEPTION_UNDO_GRACE_SECONDS
-
-
 def _process_queue_job(job: dict[str, Any]) -> None:
     job_id = int(job["id"])
     order_id = str(job.get("order_id") or "")
@@ -6702,14 +6674,6 @@ def _process_queue_job(job: dict[str, Any]) -> None:
                 # Already linked — idempotent success (Reserved1 / write-back).
                 _mark_queue_job(job_id, status="done", attempts=attempts, processed=True)
                 return
-            if _in_reception_grace(order):
-                _mark_queue_job(
-                    job_id,
-                    status="pending",
-                    attempts=max(0, attempts - 1),
-                    last_error="reception undo grace",
-                )
-                raise _QueueDeferred()
             sync_one_order(order)
             _mark_queue_job(job_id, status="done", attempts=attempts, processed=True)
             return
@@ -6836,8 +6800,6 @@ def _process_queue_job(job: dict[str, Any]) -> None:
             return
 
         raise RuntimeError(f"unknown action: {action}")
-    except _QueueDeferred:
-        raise
     except Exception as exc:
         err = str(exc)[:1800]
         if attempts >= QUEUE_MAX_ATTEMPTS:
@@ -6896,15 +6858,9 @@ def process_fujitsu_sync_queue() -> int:
     # Strict per-order ordering: process jobs sorted by id; within the batch
     # keep order_id groups sequential by not parallelizing.
     log(f"📬 processing {len(jobs)} fujitsu_sync_queue job(s)")
-    deferred: set[str] = set()
     for job in jobs:
-        oid = str(job.get("order_id") or "")
-        if oid and oid in deferred:
-            continue
         try:
             _process_queue_job(job)
-        except _QueueDeferred:
-            deferred.add(oid)
         except Exception:
             traceback.print_exc()
     return len(jobs)

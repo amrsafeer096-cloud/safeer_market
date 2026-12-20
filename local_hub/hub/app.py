@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import VERSION
-from .arabic import build_search_text, phone_digits, search_tokens
+from .arabic import build_search_text, normalize_ar, phone_digits, search_tokens
 from .auth import (
     ADMIN_ALL,
     LoginError,
@@ -470,8 +470,12 @@ def api_search_products(
         params.append(float(exact_price))
     first = tokens[0] if tokens else ""
     sql += "WHERE " + " AND ".join(where)
-    sql += " ORDER BY (p.barcode = ?) DESC, (p.normalized_name LIKE ?) DESC, p.name LIMIT ?"
-    params.extend([q.strip(), f"{first}%", limit])
+    code = normalize_ar(q)
+    sql += (
+        " ORDER BY (p.barcode = ? OR p.item_code = ?) DESC,"
+        " (p.normalized_name LIKE ?) DESC, p.name LIMIT ?"
+    )
+    params.extend([code, code, f"{first}%", limit])
     return [json.loads(r["data_json"]) for r in h.db.query(sql, params)]
 
 

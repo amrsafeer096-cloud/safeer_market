@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:barcode_widget/barcode_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:intl/intl.dart' hide TextDirection;
@@ -64,7 +65,18 @@ class FujitsuReceiptLine {
       : (qty == qty.roundToDouble()
           ? qty.toStringAsFixed(0)
           : qty.toStringAsFixed(3));
+
+  /// «سفير خدمة توصيل» — billed as a service line on the cashier.
+  bool get isDelivery =>
+      isService ||
+      (barcode ?? '').replaceAll(RegExp(r'\D'), '') == deliveryServiceBarcode;
+
+  /// Before any line discount.
+  double get grossTotal => unitPrice * qty;
 }
+
+/// Barcode of the delivery service item on the Fujitsu POS.
+const deliveryServiceBarcode = '2011710000103';
 
 class FujitsuReceiptPayment {
   const FujitsuReceiptPayment({required this.method, required this.paid});
@@ -198,6 +210,40 @@ class FujitsuSystemReceipt {
 
   String get fileStem =>
       'fatora_${receiptNo}_${invoiceCode.replaceAll('/', '-')}';
+
+  List<FujitsuReceiptLine> get productLines =>
+      [for (final l in lines) if (!l.isDelivery) l];
+
+  List<FujitsuReceiptLine> get deliveryLines =>
+      [for (final l in lines) if (l.isDelivery) l];
+
+  /// What the cashier charged for delivery (after any discount on it).
+  double get deliveryCharged =>
+      deliveryLines.fold(0.0, (sum, l) => sum + l.lineTotal);
+
+  /// Delivery before discount, so `subtotal − discounts = net`.
+  double get deliveryGross =>
+      deliveryLines.fold(0.0, (sum, l) => sum + l.grossTotal);
+
+  /// The finalized lines in the `orders.fujitsu_invoice_items` shape used by
+  /// «مقارنة الطلب بالسيستم» (delivery flagged as a service line).
+  List<Map<String, dynamic>> get compareItems => [
+        for (final l in lines)
+          {
+            'name': l.name,
+            'barcode': l.barcode,
+            'item_code': l.itemCode,
+            'qty': l.qty,
+            'unit': l.unit,
+            'is_weight': l.isWeight,
+            'base_unit_price': l.unitPrice,
+            'unit_price': l.qty == 0 ? l.unitPrice : l.lineTotal / l.qty,
+            'line_discount': l.discount,
+            'line_total': l.lineTotal,
+            'is_promo': l.discount > 0.005,
+            'is_service': l.isDelivery || l.isService,
+          },
+      ];
 }
 
 double _num(Object? v) => switch (v) {
@@ -674,6 +720,28 @@ class FujitsuSystemReceiptView extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: base.copyWith(fontSize: 10),
               ),
+              if (r.invoiceCode.trim().isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Center(
+                  child: Container(
+                    key: const Key('system-receipt-barcode'),
+                    color: Colors.white,
+                    // Quiet zones so scanners lock on.
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 4,
+                    ),
+                    child: BarcodeWidget(
+                      barcode: Barcode.code128(),
+                      data: r.invoiceCode.trim(),
+                      width: 230,
+                      height: 46,
+                      drawText: false,
+                      errorBuilder: (context, error) => const SizedBox(),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -828,6 +896,24 @@ abstract final class FujitsuSystemReceiptPdf {
                   textAlign: pw.TextAlign.center,
                   style: base.copyWith(fontSize: 6.5),
                 ),
+                if (r.invoiceCode.trim().isNotEmpty) ...[
+                  pw.SizedBox(height: 2),
+                  pw.Center(
+                    child: pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(
+                        horizontal: 4 * PdfPageFormat.mm,
+                        vertical: 1 * PdfPageFormat.mm,
+                      ),
+                      child: pw.BarcodeWidget(
+                        barcode: Barcode.code128(),
+                        data: r.invoiceCode.trim(),
+                        width: 54 * PdfPageFormat.mm,
+                        height: 11 * PdfPageFormat.mm,
+                        drawText: false,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

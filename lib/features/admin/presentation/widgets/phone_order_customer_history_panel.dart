@@ -172,10 +172,21 @@ class _PastOrdersTab extends ConsumerWidget {
                         children: [
                           Expanded(
                             flex: 3,
-                            child: Text(
-                              o.displayNumber,
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w800, fontSize: 12.5),
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    o.displayNumber,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 12.5),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                _PaymentPill(o.paymentMethod),
+                              ],
                             ),
                           ),
                           Expanded(
@@ -206,6 +217,51 @@ class _PastOrdersTab extends ConsumerWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// «فيزا» / «كاش» (or «إنستا باي») tag on a past-order row.
+class _PaymentPill extends StatelessWidget {
+  const _PaymentPill(this.method);
+
+  final String? method;
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, bg, fg) = switch ((method ?? '').trim().toLowerCase()) {
+      'visa_on_delivery' || 'card' || 'visa' => (
+          'فيزا',
+          const Color(0xFFE0E7FF),
+          const Color(0xFF3730A3),
+        ),
+      'instapay' => (
+          'إنستا باي',
+          const Color(0xFFF3E8FF),
+          const Color(0xFF6B21A8),
+        ),
+      _ => (
+          'كاش',
+          const Color(0xFFDCFCE7),
+          const Color(0xFF166534),
+        ),
+    };
+    return Container(
+      key: const Key('past-order-payment-pill'),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: fg.withValues(alpha: 0.35)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: fg,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w900,
+        ),
+      ),
     );
   }
 }
@@ -297,8 +353,11 @@ class _FrequentItemsTab extends ConsumerWidget {
                   readOnly: readOnly,
                   onAdd: () {
                     if (readOnly) return;
-                    if (product.isWeightBased && line == null) {
-                      openCard();
+                    if (item.isWeightBased && line == null) {
+                      controller.addFromHistory(
+                        product,
+                        lastWeightInGrams: item.lastWeightInGrams,
+                      );
                       return;
                     }
                     controller.add(product);

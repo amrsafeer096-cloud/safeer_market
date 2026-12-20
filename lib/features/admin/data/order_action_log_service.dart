@@ -14,6 +14,7 @@ abstract final class OrderActionType {
   static const holdOrder = 'hold_order';
   static const resumeOrder = 'resume_order';
   static const undoOrder = 'undo_order';
+  static const editAddress = 'edit_address';
 
   static String label(String type) => switch (type) {
         changePreparer => 'تغيير المحضر',
@@ -21,6 +22,7 @@ abstract final class OrderActionType {
         holdOrder => 'تعليق الأوردر',
         resumeOrder => 'استكمال / فك تعليق',
         undoOrder => 'تراجع من متلقي الطلبات',
+        editAddress => 'تعديل عنوان العميل',
         _ => type,
       };
 }

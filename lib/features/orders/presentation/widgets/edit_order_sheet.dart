@@ -7,7 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
+import '../../../admin/domain/phone_order.dart';
 import '../../../admin/domain/product_search_filter.dart';
+import '../../../admin/presentation/providers/phone_order_providers.dart';
+import '../../../admin/presentation/providers/staff_session_providers.dart';
 import '../../../admin/presentation/widgets/product_details_dialog.dart';
 import '../../../admin/presentation/widgets/staff_product_search_tile.dart';
 import '../../../cart/domain/weight_options.dart';
@@ -78,6 +81,23 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
   String? _payment;
   var _itemsSignature = '';
 
+  /// «عنوان العميل» — editable while the order is «جديد» / «تحضير».
+  var _addressEditable = false;
+  String? _originalAddress;
+  PhoneOrderCustomer? _customer;
+  List<PhoneOrderCustomerAddress> _savedAddresses = const [];
+  PhoneOrderCustomerAddress? _pickedAddress;
+  var _addressFieldsEdited = false;
+  var _saveAddressToCustomer = false;
+  var _addressSaved = false;
+  final _addrFull = TextEditingController();
+  final _addrStreet = TextEditingController();
+  final _addrBuilding = TextEditingController();
+  final _addrFloor = TextEditingController();
+  final _addrApartment = TextEditingController();
+  final _addrArea = TextEditingController();
+  final _addrLandmark = TextEditingController();
+
   // Read once: `ref` can't be used in dispose(), where the lock is released.
   late final OrderEditService _service;
 
@@ -92,6 +112,17 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
   void dispose() {
     _debounce?.cancel();
     _search.dispose();
+    for (final c in [
+      _addrFull,
+      _addrStreet,
+      _addrBuilding,
+      _addrFloor,
+      _addrApartment,
+      _addrArea,
+      _addrLandmark,
+    ]) {
+      c.dispose();
+    }
     if (_lockHeld && !_saving) {
       unawaited(_service.cancelEdit(widget.orderId));
     }
@@ -116,6 +147,12 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
           await _service.fetchPaymentMethod(widget.orderId),
         );
       }
+      Map<String, dynamic>? head;
+      try {
+        head = await _service.fetchAddressContext(widget.orderId);
+      } catch (_) {
+        head = null;
+      }
       if (!mounted) return;
       setState(() {
         _lines
@@ -124,8 +161,10 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
         _itemsSignature = _signatureOf(_lines);
         _originalPayment = payment;
         _payment = payment;
+        _applyAddressContext(head);
         _loading = false;
       });
+      unawaited(_loadSavedAddresses());
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -134,6 +173,89 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
       });
     }
   }
+
+  void _applyAddressContext(Map<String, dynamic>? head) {
+    if (head == null) return;
+    final status = '${head['status'] ?? ''}'.trim().toLowerCase();
+    _addressEditable =
+        const {'pending', 'new', 'preparing', 'processing'}.contains(status);
+    _originalAddress = _text(head['address_details']);
+    _addrFull.text = _originalAddress ?? '';
+    _addrArea.text = _text(head['delivery_area']) ?? '';
+    final posId = switch (head['pos_customer_id']) {
+      final num n => n.toInt(),
+      final String t => int.tryParse(t),
+      _ => null,
+    };
+    final userId = _text(head['user_id']);
+    if (posId != null || userId != null) {
+      _customer = PhoneOrderCustomer(
+        source: posId != null
+            ? PhoneOrderCustomerSource.pos
+            : PhoneOrderCustomerSource.app,
+        posCustomerId: posId,
+        userId: userId,
+        fullName: _text(head['customer_name']),
+      );
+    }
+  }
+
+  static String? _text(Object? value) {
+    final t = value?.toString().trim();
+    return (t == null || t.isEmpty) ? null : t;
+  }
+
+  Future<void> _loadSavedAddresses() async {
+    final customer = _customer;
+    if (customer == null || !_addressEditable) return;
+    try {
+      final details = await ref
+          .read(phoneOrdersRepositoryProvider)
+          .fetchCustomerDetails(customer);
+      if (!mounted) return;
+      setState(() => _savedAddresses = details.addresses);
+    } catch (_) {}
+  }
+
+  void _pickSavedAddress(PhoneOrderCustomerAddress addr) {
+    setState(() {
+      _pickedAddress = addr;
+      _addressFieldsEdited = false;
+      _addrFull.text = addr.address;
+      _addrStreet.text = addr.street ?? '';
+      _addrBuilding.text = addr.building ?? '';
+      _addrFloor.text = addr.floor ?? '';
+      _addrApartment.text = addr.apartment ?? '';
+      _addrArea.text = addr.zone ?? _addrArea.text;
+      _addrLandmark.text = addr.landmark ?? '';
+    });
+  }
+
+  /// Rebuilds the full line from the parts after a part was edited.
+  void _onAddressPartChanged(String _) {
+    final parts = [
+      _addrStreet.text.trim(),
+      if (_addrBuilding.text.trim().isNotEmpty)
+        'عمارة ${_addrBuilding.text.trim()}',
+      if (_addrFloor.text.trim().isNotEmpty) 'الدور ${_addrFloor.text.trim()}',
+      if (_addrApartment.text.trim().isNotEmpty)
+        'شقة ${_addrApartment.text.trim()}',
+      _addrArea.text.trim(),
+      if (_addrLandmark.text.trim().isNotEmpty)
+        'بجوار ${_addrLandmark.text.trim()}',
+    ].where((p) => p.isNotEmpty);
+    setState(() {
+      _addressFieldsEdited = true;
+      _addrFull.text = parts.join('، ');
+    });
+  }
+
+  String get _newAddress => _addrFull.text.trim();
+
+  bool get _addressChanged =>
+      _addressEditable &&
+      _newAddress.isNotEmpty &&
+      _newAddress != (_originalAddress ?? '').trim();
 
   static String _signatureOf(List<OrderEditLine> lines) => [
         for (final l in lines)
@@ -326,6 +448,156 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
     );
   }
 
+  Future<void> _saveAddress() async {
+    final picked = _pickedAddress;
+    await _service.updateAddress(
+      orderId: widget.orderId,
+      address: _newAddress,
+      previousAddress: _originalAddress,
+      staff: ref.read(staffSessionProvider),
+      area: _addrArea.text,
+      fujitsuAddressId: _addressFieldsEdited ? null : picked?.fujitsuAddressId,
+    );
+    final customer = _customer;
+    final updatesSaved = picked != null && !_addressFieldsEdited;
+    if (!_saveAddressToCustomer || customer == null || updatesSaved) return;
+    String? blank(TextEditingController c) =>
+        c.text.trim().isEmpty ? null : c.text.trim();
+    try {
+      await ref.read(phoneOrdersRepositoryProvider).upsertCustomerAddress(
+            posCustomerId: customer.posCustomerId,
+            userId: customer.userId,
+            addressId: picked?.customerAddressId,
+            address: _newAddress,
+            zone: blank(_addrArea),
+            building: blank(_addrBuilding),
+            street: blank(_addrStreet),
+            landmark: blank(_addrLandmark),
+            floor: blank(_addrFloor),
+            apartment: blank(_addrApartment),
+          );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        backgroundColor: AppColors.secondary,
+        content: Text('تم تعديل عنوان الطلب، وتعذّر حفظه في بيانات العميل: $error'),
+      ));
+    }
+  }
+
+  Widget _addressSection(AppPalette palette) {
+    InputDecoration deco(String label) => InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
+          isDense: true,
+        );
+    Widget part(TextEditingController c, String label, String key) => SizedBox(
+          width: 150,
+          child: TextField(
+            key: Key('edit-order-address-$key'),
+            controller: c,
+            decoration: deco(label),
+            onChanged: _onAddressPartChanged,
+          ),
+        );
+    return Container(
+      key: const Key('edit-order-address-section'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: palette.card,
+        border: Border.all(color: palette.border),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.location_on_outlined,
+                  size: 18, color: palette.accent),
+              const SizedBox(width: 6),
+              const Text(
+                'عنوان العميل',
+                style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
+              ),
+            ],
+          ),
+          if (_savedAddresses.length > 1 ||
+              (_savedAddresses.length == 1 &&
+                  _savedAddresses.first.address.trim() !=
+                      (_originalAddress ?? '').trim())) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (var i = 0; i < _savedAddresses.length; i++)
+                  ChoiceChip(
+                    key: Key('edit-order-saved-address-$i'),
+                    label: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 260),
+                      child: Text(
+                        _savedAddresses[i].address,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    selected: _pickedAddress?.id == _savedAddresses[i].id,
+                    onSelected: (_) => _pickSavedAddress(_savedAddresses[i]),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              part(_addrStreet, 'الشارع', 'street'),
+              part(_addrBuilding, 'العمارة', 'building'),
+              part(_addrFloor, 'الدور', 'floor'),
+              part(_addrApartment, 'الشقة', 'apartment'),
+              part(_addrArea, 'المنطقة', 'area'),
+              part(_addrLandmark, 'علامة مميزة', 'landmark'),
+            ],
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            key: const Key('edit-order-address-full'),
+            controller: _addrFull,
+            minLines: 1,
+            maxLines: 3,
+            decoration: deco('العنوان بالكامل'),
+            onChanged: (_) => setState(() => _addressFieldsEdited = true),
+          ),
+          if (_addressChanged) ...[
+            const SizedBox(height: 6),
+            Text(
+              'سيتم تغيير العنوان من «${_originalAddress ?? '—'}»',
+              key: const Key('edit-order-address-change-note'),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+                color: palette.accent,
+              ),
+            ),
+          ],
+          if (_customer != null)
+            CheckboxListTile(
+              key: const Key('edit-order-address-save-to-customer'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              controlAffinity: ListTileControlAffinity.leading,
+              value: _saveAddressToCustomer,
+              onChanged: (v) =>
+                  setState(() => _saveAddressToCustomer = v ?? false),
+              title: const Text('حفظ هذا العنوان أيضاً في بيانات العميل'),
+            ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _closeWithoutSave() async {
     if (_saving) return;
     try {
@@ -350,7 +622,17 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
     }
     setState(() => _saving = true);
     try {
-      if (_paymentChanged && !_itemsChanged) {
+      final addressOnly = !_paymentChanged && !_itemsChanged &&
+          (_addressChanged || _addressSaved);
+      if (_addressChanged) {
+        await _saveAddress();
+        _addressSaved = true;
+        _originalAddress = _newAddress;
+      }
+      if (addressOnly) {
+        // Address only: release the edit lock, items stay untouched.
+        await _service.cancelEdit(widget.orderId);
+      } else if (_paymentChanged && !_itemsChanged) {
         // Only the payment method changed: leave the items (and their
         // Fujitsu item sync) alone; the lock is released by the RPC.
         await _service.updatePaymentMethod(
@@ -509,6 +791,10 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
             selected: _payment,
             onChanged: (value) => setState(() => _payment = value),
           ),
+          const SizedBox(height: 14),
+        ],
+        if (_addressEditable) ...[
+          _addressSection(palette),
           const SizedBox(height: 14),
         ],
         TextField(
