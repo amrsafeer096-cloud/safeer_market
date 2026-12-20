@@ -364,7 +364,7 @@ class _ProductDetailsDialogState extends ConsumerState<ProductDetailsDialog> {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
         duration: const Duration(seconds: 2),
-        content: Text('تمت إضافة $quantity × ${_product.name} للتأكيد'),
+        content: Text('تمت إضافة $quantity × ${_product.name} للسلة'),
       ));
   }
 

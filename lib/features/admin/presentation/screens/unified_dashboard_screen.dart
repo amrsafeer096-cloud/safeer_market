@@ -60,6 +60,7 @@ import '../widgets/invoice_compare_dialog.dart';
 import '../widgets/prep_receipt_sheet.dart';
 import '../../data/promo_program_service.dart';
 import '../widgets/promotional_magazine_generator.dart';
+import '../widgets/item_promo_program_dialog.dart';
 import '../widgets/promo_program_type_dialog.dart';
 import '../widgets/send_alternatives_sheet.dart';
 import '../../../catalog/domain/main_categories.dart';
@@ -93,6 +94,7 @@ abstract final class AdminMenu {
   static const notifications = 7;
   static const pendingSubscriptions = 8;
   static const search = 9;
+  static const promotions = 10;
 
   /// The five main sections, shown as tabs under the AppBar. Everything
   /// else lives in the side menu ([secondary]).
@@ -101,6 +103,7 @@ abstract final class AdminMenu {
   /// Secondary sections, reachable from the side menu / drawer.
   static const secondary = [
     products,
+    promotions,
     magazines,
     support,
     notifications,
@@ -1163,10 +1166,14 @@ class _UnifiedDashboardScreenState
     );
   }
 
+  /// Staff id whose landing section was already chosen this shift.
+  String? _landedStaffId;
+
   @override
   Widget build(BuildContext context) {
     final staffSession = ref.watch(staffSessionProvider);
     if (staffSession == null) {
+      _landedStaffId = null;
       return const StaffLoginScreen();
     }
 
@@ -1188,21 +1195,42 @@ class _UnifiedDashboardScreenState
     // Same blue management chrome for takers/admins and preparers.
     final bool useManagementChrome =
         showAdminFeatures || staffSession.isPreparer;
-    // System sidebar (products / magazines / notifications / …) is admin-only.
-    final bool showSystemSidebar = staffSession.isAdmin;
     final palette = context.palette;
 
-    // Role tabs ∩ granted menu permissions (see staffAllowedMenusProvider).
+    // Every section the staff member's own flags unlock, in landing order
+    // (see staffAllowedMenusProvider). Nothing here depends on `admin` or
+    // «فتح إدارة النظام» except the «إدارة النظام» tab itself.
     final allowed = ref.watch(staffAllowedMenusProvider);
-    final canOpenActive = allowed.contains(activeMenu) ||
-        (showSystemSidebar &&
-            StaffSession.systemSidebarMenus.contains(activeMenu));
-    if (!canOpenActive) {
-      final fallback =
-          allowed.isNotEmpty ? allowed.first : AdminMenu.orderStatus;
+    final permissionsPending =
+        !staffSession.isAdmin && !staffSession.permissionsLoaded;
+    final sidebarMenus = [
+      for (final menu in allowed)
+        if (AdminMenu.secondary.contains(menu)) menu,
+    ];
+    final bool showSystemSidebar = sidebarMenus.isNotEmpty;
+    final hasTopTabs = allowed.any(AdminMenu.tabs.contains);
+
+    // Land on the first enabled section once per shift, as soon as its
+    // permissions are known.
+    if (!permissionsPending && _landedStaffId != staffSession.id) {
+      _landedStaffId = staffSession.id;
+      if (allowed.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final menus = ref.read(staffAllowedMenusProvider);
+          if (menus.isEmpty) return;
+          ref.read(adminMenuProvider.notifier).state = menus.first;
+          ref.read(selectedOrderIdProvider.notifier).state = null;
+        });
+      }
+    } else if (allowed.isNotEmpty && !allowed.contains(activeMenu)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        ref.read(adminMenuProvider.notifier).state = fallback;
+        final menus = ref.read(staffAllowedMenusProvider);
+        if (menus.isEmpty) return;
+        if (!menus.contains(ref.read(adminMenuProvider))) {
+          ref.read(adminMenuProvider.notifier).state = menus.first;
+        }
       });
     }
 
@@ -1350,9 +1378,19 @@ class _UnifiedDashboardScreenState
 
       final canReceive =
           allowed.contains(AdminMenu.receiveOrders) && showAdminFeatures;
+      final canStatus = allowed.contains(AdminMenu.orderStatus);
       final canSearch = allowed.contains(AdminMenu.search);
       final canReports = allowed.contains(AdminMenu.reports);
       final canSystem = allowed.contains(AdminMenu.staff);
+      bool can(int menu) => allowed.contains(menu);
+
+      // Never fall through to the orders list: a section that is not granted
+      // shows a spinner (redirecting / loading) or the no-permissions state.
+      final Widget lockedBody = permissionsPending
+          ? const Center(child: CircularProgressIndicator())
+          : allowed.isEmpty
+              ? const _NoPermissionsView()
+              : const Center(child: CircularProgressIndicator());
 
       final Widget menuBody = switch (activeMenu) {
         AdminMenu.receiveOrders when canReceive => PhoneOrderColumn(
@@ -1364,19 +1402,24 @@ class _UnifiedDashboardScreenState
                   AdminMenu.orderStatus;
             },
           ),
-        AdminMenu.orderStatus => orderStatusBody(),
-        AdminMenu.products when showSystemSidebar => const _ProductsGridView(),
+        AdminMenu.orderStatus when canStatus => orderStatusBody(),
+        AdminMenu.products when can(AdminMenu.products) =>
+          const _ProductsGridView(),
+        AdminMenu.promotions when can(AdminMenu.promotions) =>
+          const _PromoProgramsView(),
         AdminMenu.staff when canSystem => const AdminSystemView(),
         AdminMenu.search when canSearch => const AdminOrderSearchView(),
         AdminMenu.reports when canReports => const AdminReportsView(),
-        AdminMenu.magazines when showSystemSidebar =>
+        AdminMenu.magazines when can(AdminMenu.magazines) =>
           const AdminMagazinesView(),
-        AdminMenu.support when showSystemSidebar => const AdminSupportView(),
-        AdminMenu.notifications when showSystemSidebar =>
+        AdminMenu.support when can(AdminMenu.support) =>
+          const AdminSupportView(),
+        AdminMenu.notifications when can(AdminMenu.notifications) =>
           const AdminNotificationsView(),
-        AdminMenu.pendingSubscriptions when showSystemSidebar =>
+        AdminMenu.pendingSubscriptions
+            when can(AdminMenu.pendingSubscriptions) =>
           const AdminPendingSubscriptionsView(),
-        _ => orderStatusBody(),
+        _ => lockedBody,
       };
 
       return Focus(
@@ -1397,7 +1440,8 @@ class _UnifiedDashboardScreenState
         backgroundColor:
             palette.isDark ? palette.background : const Color(0xFFF4F6F8),
         drawer: (!isDesktop && showSystemSidebar)
-            ? Drawer(child: SafeArea(child: _SidebarMenu(isDesktop: false)))
+            ? const Drawer(
+                child: SafeArea(child: _SidebarMenu(isDesktop: false)))
             : null,
         appBar: AppBar(
           title: Column(
@@ -1451,7 +1495,7 @@ class _UnifiedDashboardScreenState
           foregroundColor: Colors.white,
           elevation: 0,
           automaticallyImplyLeading: false,
-          bottom: _AdminTopTabs(allowedMenus: allowed),
+          bottom: hasTopTabs ? _AdminTopTabs(allowedMenus: allowed) : null,
           leadingWidth: leading.length * 48.0 + 8,
           leading: leading.isEmpty
               ? null
@@ -1485,7 +1529,7 @@ class _UnifiedDashboardScreenState
                   onPressed: _onBellPressed,
                 );
               }),
-              if (showSystemSidebar)
+              if (allowed.contains(AdminMenu.support))
                 IconButton(
                   key: const Key('support-inbox'),
                   tooltip: l10n.supportCenterTitle,
@@ -1622,38 +1666,43 @@ class _SidebarMenu extends ConsumerWidget {
     final palette = context.palette;
     final supportUnread = ref.watch(supportUnreadTotalProvider);
     // Only the secondary sections live here; the five main ones are the
-    // tabs under the AppBar ([_AdminTopTabs]).
-    final isAdmin = ref.watch(isRealAdminProvider) ||
-        (ref.watch(staffSessionProvider)?.isAdmin ?? false);
-    bool can(AdminPermission permission) =>
-        isAdmin || ref.watch(adminCanProvider(permission));
+    // tabs under the AppBar ([_AdminTopTabs]). Each entry follows the active
+    // staff member's own flag — never the device's Auth profile.
+    final allowed = ref.watch(staffAllowedMenusProvider);
+    bool can(int menu) => allowed.contains(menu);
 
     final entries = <({int menu, String label, IconData icon})>[
-      if (can(AdminPermission.manageProducts))
+      if (can(AdminMenu.products))
         (
           menu: AdminMenu.products,
           label: l10n.adminMenuProducts,
           icon: Icons.inventory_2
         ),
-      if (can(AdminPermission.manageMagazines))
+      if (can(AdminMenu.promotions))
+        (
+          menu: AdminMenu.promotions,
+          label: 'برامج الترويج',
+          icon: Icons.local_offer_rounded
+        ),
+      if (can(AdminMenu.magazines))
         (
           menu: AdminMenu.magazines,
           label: l10n.magazines,
           icon: Icons.menu_book_rounded
         ),
-      if (can(AdminPermission.manageSupport))
+      if (can(AdminMenu.support))
         (
           menu: AdminMenu.support,
           label: l10n.supportCenterTitle,
           icon: Icons.forum_rounded
         ),
-      if (can(AdminPermission.sendNotifications))
+      if (can(AdminMenu.notifications))
         (
           menu: AdminMenu.notifications,
           label: l10n.adminSendNotifications,
           icon: Icons.campaign_rounded
         ),
-      if (can(AdminPermission.approveSubscriptions))
+      if (can(AdminMenu.pendingSubscriptions))
         (
           menu: AdminMenu.pendingSubscriptions,
           label: l10n.adminMenuPendingSubscriptions,
@@ -1708,6 +1757,83 @@ class _SidebarMenu extends ConsumerWidget {
               },
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+/// «برامج الترويج» for staff with `can_manage_promotions`, reachable without
+/// «إدارة المنتجات» — the item dialog has its own product search.
+class _PromoProgramsView extends StatelessWidget {
+  const _PromoProgramsView();
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Container(
+      key: const Key('admin-promo-programs'),
+      color: palette.isDark ? palette.background : const Color(0xFFF4F6F8),
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'برامج الترويج',
+            style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'إنشاء عروض أسعار مؤقتة تُرسل إلى فوجيتسو.',
+            style: TextStyle(color: palette.muted),
+          ),
+          const SizedBox(height: 20),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              FilledButton.icon(
+                key: const Key('promo-programs-create'),
+                onPressed: () => showPromoProgramTypeDialog(context),
+                icon: const Icon(Icons.local_offer_rounded),
+                label: const Text('إنشاء برنامج ترويج'),
+              ),
+              FilledButton.tonalIcon(
+                key: const Key('promo-programs-item'),
+                onPressed: () => showItemPromoProgramDialog(context),
+                icon: const Icon(Icons.qr_code_2_rounded),
+                label: const Text('ترويج صنف'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Non-admin staff with no enabled section: never fall back to orders.
+class _NoPermissionsView extends StatelessWidget {
+  const _NoPermissionsView();
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Center(
+      key: const Key('admin-no-permissions'),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.lock_outline_rounded, size: 56, color: palette.muted),
+            const SizedBox(height: 12),
+            const Text(
+              'لا توجد صلاحيات مفعّلة لهذا الحساب — يرجى مراجعة المدير',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+            ),
+          ],
         ),
       ),
     );
@@ -5492,7 +5618,10 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                     style: const TextStyle(
                         fontSize: 24, fontWeight: FontWeight.w900)),
               ),
-              FilledButton.tonalIcon(
+              if (ref
+                  .watch(staffAllowedMenusProvider)
+                  .contains(AdminMenu.promotions))
+                FilledButton.tonalIcon(
                 key: const Key('admin-create-promo-program'),
                 onPressed: () => showPromoProgramTypeDialog(
                   context,

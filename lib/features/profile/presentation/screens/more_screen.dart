@@ -49,6 +49,8 @@ class MoreScreen extends ConsumerWidget {
         userRole == UserRole.warehouse ||
         userRole == UserRole.driver ||
         userRole == UserRole.cashier;
+    // Username/password staff shift (often over an anonymous Auth session).
+    final activeStaff = ref.watch(staffSessionProvider);
 
     return Column(
       children: [
@@ -105,7 +107,16 @@ class MoreScreen extends ConsumerWidget {
               // ==========================================
               // زر الإدارة: يظهر فقط إذا كان الحساب (أدمن، محضر، طيار)
               // ==========================================
-              if (isStaff) ...[
+              if (activeStaff != null) ...[
+                const SizedBox(height: 14),
+                _AdminEntry(
+                  key: const Key('return-to-dashboard'),
+                  title: 'العودة إلى لوحة التحكم',
+                  subtitle: activeStaff.name,
+                  badge: activeStaff.roleLabel,
+                  onTap: () => context.push(AppRoutes.adminOrders),
+                ),
+              ] else if (isStaff) ...[
                 const SizedBox(height: 14),
                 _AdminEntry(onTap: () => context.push(AppRoutes.adminOrders)),
               ],
@@ -181,9 +192,20 @@ class MoreScreen extends ConsumerWidget {
 }
 
 class _AdminEntry extends StatelessWidget {
-  const _AdminEntry({required this.onTap});
+  const _AdminEntry({
+    super.key,
+    required this.onTap,
+    this.title,
+    this.subtitle,
+    this.badge,
+  });
 
   final VoidCallback onTap;
+  final String? title;
+  final String? subtitle;
+
+  /// Role pill (e.g. «متلقي طلبات») next to the title.
+  final String? badge;
 
   @override
   Widget build(BuildContext context) {
@@ -215,16 +237,41 @@ class _AdminEntry extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      l10n.adminDashboard,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
-                      ),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            title ?? l10n.adminDashboard,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        if (badge != null) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AppColors.secondary,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              badge!,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                     Text(
-                      l10n.adminDashboardSubtitle,
+                      subtitle ?? l10n.adminDashboardSubtitle,
                       style: const TextStyle(
                           fontSize: 12, color: Color(0xB3FFFFFF)),
                     ),

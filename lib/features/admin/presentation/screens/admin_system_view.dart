@@ -34,6 +34,13 @@ enum _SystemSection {
   final String label;
   final IconData icon;
   final AdminPermission permission;
+
+  /// Staff / permissions lists — gated on «إدارة الصلاحيات والموظفين».
+  bool get isStaffSection =>
+      this == preparers ||
+      this == drivers ||
+      this == reception ||
+      this == managers;
 }
 
 class _AdminSystemViewState extends ConsumerState<AdminSystemView> {
@@ -41,12 +48,24 @@ class _AdminSystemViewState extends ConsumerState<AdminSystemView> {
 
   @override
   Widget build(BuildContext context) {
-    final isAdmin = ref.watch(isRealAdminProvider) ||
-        (ref.watch(staffSessionProvider)?.isAdmin ?? false);
+    // The active staff member decides; the device's Auth profile only
+    // counts when no staff shift is open.
+    final staff = ref.watch(staffSessionProvider);
+    final bool isAdmin =
+        staff != null ? staff.isAdmin : ref.watch(isRealAdminProvider) == true;
+    final canManageStaff =
+        staffAllowsKey(staff, 'can_manage_staff_permissions');
+    bool allows(_SystemSection section) {
+      if (isAdmin) return true;
+      if (section.isStaffSection) {
+        return canManageStaff || ref.watch(adminCanProvider(section.permission));
+      }
+      return ref.watch(adminCanProvider(section.permission));
+    }
+
     final sections = [
       for (final section in _SystemSection.values)
-        if (isAdmin || ref.watch(adminCanProvider(section.permission)))
-          section,
+        if (allows(section)) section,
     ];
 
     if (sections.isEmpty) {

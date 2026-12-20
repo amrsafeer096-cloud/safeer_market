@@ -1376,6 +1376,9 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   /// Blocks a leaked Enter from the weight dialog from also submitting search.
   var _suppressSearchSubmit = false;
 
+  /// «مراجعة وتأكيد» is on screen (one at a time).
+  var _reviewOpen = false;
+
   /// The cart and delivery fee panel; closed, it is one summary line so the
   /// product results keep the height.
   bool _cartOpen = false;
@@ -1411,9 +1414,22 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   }
 
   /// Search-list arrows/Enter while the popup is open; cart nav when closed.
+  ///
+  /// Global handler: ignored whenever a dialog (كارتة الصنف, review, …) sits
+  /// above Reception, so their Enter never reaches the staging review.
   bool _handleCartKey(KeyEvent event) {
     if (!mounted || event is! KeyDownEvent) return false;
+    if (ModalRoute.of(context)?.isCurrent != true) return false;
     final key = event.logicalKey;
+    final isEnter = key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter;
+    if (isEnter && _staged.isNotEmpty) {
+      // `+` cache waiting: Enter always reviews it (even a single item).
+      if (_suppressSearchSubmit) return true;
+      _suppressEnterBriefly();
+      unawaited(_barcodeOrReview(_search.text.trim()));
+      return true;
+    }
     if (_popupOpen) return _handleSearchListKey(key);
     final lines = ref.read(phoneOrderControllerProvider).lines;
     if (lines.isEmpty) return false;
@@ -1579,11 +1595,49 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
     });
   }
 
+  /// Blocks the TextField's own submit for the Enter the global handler
+  /// already acted on (web delivers both).
+  void _suppressEnterBriefly() {
+    _suppressSearchSubmit = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_reviewOpen) _suppressSearchSubmit = false;
+      });
+    });
+  }
+
+  static final _barcodePattern = RegExp(r'^\d{6,}$');
+
+  /// Enter with a non-empty `+` cache: a scanned barcode still goes straight
+  /// to the cart; anything else opens «مراجعة وتأكيد الأصناف المحددة».
+  Future<void> _barcodeOrReview(String code) async {
+    if (_barcodePattern.hasMatch(code)) {
+      try {
+        final products = await ref.read(phoneOrderProductsProvider((
+          text: code,
+          category: null,
+          filter: _stockScope,
+          offersOnly: _offersOnly,
+        )).future);
+        final match =
+            products.where((product) => product.barcode?.trim() == code);
+        if (match.length == 1 && mounted) {
+          await _pickProduct(match.single);
+          return;
+        }
+      } catch (_) {
+        // Fall through to the review.
+      }
+      if (!mounted) return;
+    }
+    await _openStagedReview();
+  }
+
   /// Enter: staged review first; otherwise barcode → cart.
   Future<void> _onSubmitted(String text) async {
     if (_suppressSearchSubmit) return;
     if (_staged.isNotEmpty) {
-      await _openStagedReview();
+      await _barcodeOrReview(text.trim());
       return;
     }
     final code = text.trim();
@@ -1609,7 +1663,17 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   }
 
   Future<void> _openStagedReview() async {
-    if (_staged.isEmpty) return;
+    if (_staged.isEmpty || _reviewOpen) return;
+    _reviewOpen = true;
+    try {
+      await _runStagedReview();
+    } finally {
+      _reviewOpen = false;
+      if (mounted) _restoreSearchFocusAfterDialog();
+    }
+  }
+
+  Future<void> _runStagedReview() async {
     final snapshot = {
       for (final e in _staged.entries)
         e.key: StagedCartItem(
@@ -1646,67 +1710,6 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
     _dismissSearch(clearStaged: true);
   }
 
-  /// Upsert into the persistent staging buffer (does not touch the cart).
-  void _stageItem(
-    Product product, {
-    int? quantity,
-    int? weightInGrams,
-    String? notes,
-  }) {
-    setState(() {
-      final existing = _staged[product.id];
-      final mergedNotes = notes ?? existing?.notes;
-      if (product.isWeightBased || weightInGrams != null) {
-        final grams = weightInGrams ?? existing?.weightInGrams;
-        if (grams == null || grams <= 0) {
-          _staged.remove(product.id);
-          return;
-        }
-        _staged[product.id] = StagedCartItem(
-          product: product,
-          weightInGrams: grams,
-          notes: mergedNotes,
-        );
-      } else {
-        final qty = quantity ?? existing?.quantity ?? 1;
-        if (qty < 1) {
-          _staged.remove(product.id);
-          return;
-        }
-        _staged[product.id] = StagedCartItem(
-          product: product,
-          quantity: qty.clamp(1, PhoneOrderState.maxQuantity),
-          notes: mergedNotes,
-        );
-      }
-    });
-  }
-
-  /// After a product-card confirm: stage the item, keep other staged lines,
-  /// clear the search field for the next query, restore focus.
-  void _stageFromCard(
-    Product product, {
-    int? quantity,
-    int? weightInGrams,
-    String? notes,
-  }) {
-    _stageItem(
-      product,
-      quantity: quantity,
-      weightInGrams: weightInGrams,
-      notes: notes,
-    );
-    _debounce?.cancel();
-    _search.clear();
-    if (!mounted) return;
-    setState(() {
-      _query = '';
-      _popupOpen = false;
-    });
-    ref.read(phoneOrderSearchOpenProvider.notifier).state = false;
-    WidgetsBinding.instance.addPostFrameCallback((_) => _restoreSearchFocus());
-  }
-
   /// `+` in the search list: stage only — keep popup open.
   void _stageInc(Product product) {
     setState(() {
@@ -1732,6 +1735,13 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
         );
       }
     });
+    _restoreSearchFocus();
+  }
+
+  /// «إلغاء وحذف المنتجات المعلّقة» — drop the `+` cache, cart untouched.
+  void _clearStaged() {
+    if (_staged.isEmpty) return;
+    setState(_staged.clear);
     _restoreSearchFocus();
   }
 
@@ -1770,11 +1780,9 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
     });
   }
 
-  /// Single tap opens the detail card.
-  /// Unit confirm → stage into [_staged]. Weight confirm → cart directly
-  /// without touching any other pending staged items.
+  /// Single tap opens the detail card. Unit and weight confirms both go
+  /// straight into the cart (no review) and leave the `+` cache untouched.
   Future<void> _openDetails(Product product) async {
-    final staged = _staged[product.id];
     String? cartNotes;
     int? cartGrams;
     int? cartQty;
@@ -1786,30 +1794,32 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
         break;
       }
     }
+    void clearSearchAfterAdd() {
+      _debounce?.cancel();
+      _search.clear();
+      if (!mounted) return;
+      setState(() {
+        _query = '';
+        _popupOpen = false;
+      });
+      ref.read(phoneOrderSearchOpenProvider.notifier).state = false;
+    }
+
+    final controller = ref.read(phoneOrderControllerProvider.notifier);
     await showProductDetailsDialog(
       context,
       product: product,
-      initialNotes: staged?.notes ?? cartNotes,
-      initialGrams: staged?.weightInGrams ?? cartGrams,
-      initialQuantity: staged?.quantity ?? cartQty,
+      initialNotes: cartNotes,
+      initialGrams: cartGrams,
+      initialQuantity: cartQty,
+      // The card edits the cart line's absolute amount, like the cart editor.
       onAddQuantity: (quantity, notes) {
-        _stageFromCard(product, quantity: quantity, notes: notes);
+        controller.setQuantity(product, quantity, notes: notes);
+        clearSearchAfterAdd();
       },
       onConfirmWeight: (grams, notes) {
-        // Straight into the active order cart — leave [_staged] intact.
-        ref.read(phoneOrderControllerProvider.notifier).setWeight(
-              product,
-              grams,
-              notes: notes,
-            );
-        _debounce?.cancel();
-        _search.clear();
-        if (!mounted) return;
-        setState(() {
-          _query = '';
-          _popupOpen = false;
-        });
-        ref.read(phoneOrderSearchOpenProvider.notifier).state = false;
+        controller.setWeight(product, grams, notes: notes);
+        clearSearchAfterAdd();
       },
     );
     if (!mounted) return;
@@ -2225,6 +2235,9 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
                   keyboardNavEnabled: !_popupOpen,
                   onSelectedIndexChanged: (i) =>
                       setState(() => _cartSelectedIndex = i),
+                  stagedItems: _staged.values.toList(growable: false),
+                  onReviewStaged: _openStagedReview,
+                  onClearStaged: _clearStaged,
                 ),
                 if (_popupOpen)
                   Positioned.fill(
@@ -2263,10 +2276,111 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
           selectedIndex: _cartSelectedIndex,
           keyboardNavEnabled: !_popupOpen,
           onSelectedIndexChanged: (i) => setState(() => _cartSelectedIndex = i),
+          stagedItems: _staged.values.toList(growable: false),
+          onReviewStaged: _openStagedReview,
+          onClearStaged: _clearStaged,
         ),
       ],
     );
   }
+}
+
+enum _PendingStagedAction { review, discard, back }
+
+/// «إتمام الطلب» while the `+` cache still holds items not in the cart.
+Future<_PendingStagedAction?> _showPendingStagedDialog(
+  BuildContext context,
+  List<StagedCartItem> staged,
+) {
+  const maxListed = 6;
+  return showDialog<_PendingStagedAction>(
+    context: context,
+    builder: (dialogContext) {
+      final palette = dialogContext.palette;
+      return Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          key: const Key('phone-order-pending-staged-dialog'),
+          icon: Icon(Icons.warning_amber_rounded,
+              color: Colors.orange.shade700, size: 34),
+          title: const Text(
+            'يوجد منتجات في الكاش لم تُضف للسلة بعد',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17),
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'لديك (${staged.length}) صنف معلّق لم يتم إنزاله في السلة. '
+                  'راجعها وأنزلها في السلة أو احذفها قبل إتمام الطلب.',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 10),
+                for (final item in staged.take(maxListed))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(children: [
+                      Icon(Icons.circle, size: 6, color: palette.muted),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          item.product.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        item.quantityLabel,
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ]),
+                  ),
+                if (staged.length > maxListed)
+                  Text(
+                    '… و${staged.length - maxListed} أصناف أخرى',
+                    style: TextStyle(color: palette.muted, fontSize: 12),
+                  ),
+              ],
+            ),
+          ),
+          actionsAlignment: MainAxisAlignment.center,
+          actionsOverflowButtonSpacing: 6,
+          actions: [
+            FilledButton.icon(
+              key: const Key('phone-order-pending-review'),
+              autofocus: true,
+              onPressed: () =>
+                  Navigator.of(dialogContext).pop(_PendingStagedAction.review),
+              icon: const Icon(Icons.playlist_add_check_rounded),
+              label: const Text('مراجعة وإنزال في السلة'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('phone-order-pending-discard'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.red.shade700,
+                side: BorderSide(color: Colors.red.shade300),
+              ),
+              onPressed: () =>
+                  Navigator.of(dialogContext).pop(_PendingStagedAction.discard),
+              icon: const Icon(Icons.delete_sweep_rounded),
+              label: const Text('إلغاء وحذف المنتجات المعلّقة'),
+            ),
+            TextButton(
+              key: const Key('phone-order-pending-back'),
+              onPressed: () =>
+                  Navigator.of(dialogContext).pop(_PendingStagedAction.back),
+              child: const Text('رجوع'),
+            ),
+          ],
+        ),
+      );
+    },
+  );
 }
 
 /// Empty customer slot after detach — cart stays below.
@@ -2742,6 +2856,9 @@ class _CartPanel extends ConsumerStatefulWidget {
     this.selectedIndex = 0,
     this.keyboardNavEnabled = false,
     this.onSelectedIndexChanged,
+    this.stagedItems = const [],
+    this.onReviewStaged,
+    this.onClearStaged,
   });
 
   /// Cart lines shown before the list scrolls (collapsible bar mode).
@@ -2764,6 +2881,11 @@ class _CartPanel extends ConsumerStatefulWidget {
   final int selectedIndex;
   final bool keyboardNavEnabled;
   final ValueChanged<int>? onSelectedIndexChanged;
+
+  /// `+` cache not yet in the cart — blocks «إتمام الطلب» until resolved.
+  final List<StagedCartItem> stagedItems;
+  final Future<void> Function()? onReviewStaged;
+  final VoidCallback? onClearStaged;
 
   @override
   ConsumerState<_CartPanel> createState() => _CartPanelState();
@@ -2791,7 +2913,25 @@ class _CartPanelState extends ConsumerState<_CartPanel> {
     }
 
     void onFee(double fee) => controller.setDeliveryFee(fee);
-    void onConfirm() => _confirmOrder(context, ref, widget.onPlaced);
+    final staged = widget.stagedItems;
+    final hasStaged = staged.isNotEmpty;
+    Future<void> onConfirm() async {
+      if (widget.stagedItems.isNotEmpty) {
+        final action = await _showPendingStagedDialog(context, staged);
+        if (!mounted) return;
+        switch (action) {
+          case _PendingStagedAction.review:
+            await widget.onReviewStaged?.call();
+          case _PendingStagedAction.discard:
+            widget.onClearStaged?.call();
+          case _PendingStagedAction.back:
+          case null:
+            break;
+        }
+        return;
+      }
+      await _confirmOrder(context, ref, widget.onPlaced);
+    }
     Future<void> onEditLine(PhoneOrderLine line) async {
       // Full «كارتة الصنف» (image / barcode / stock / weight↔price chips).
       await showProductDetailsDialog(
@@ -3014,9 +3154,14 @@ class _CartPanelState extends ConsumerState<_CartPanel> {
             width: double.infinity,
             child: FilledButton.icon(
               key: const Key('phone-order-confirm'),
-              onPressed: state.canSubmit ? onConfirm : null,
+              // Pending `+` cache: muted but tappable → explains the block.
+              onPressed: hasStaged && !state.submitting && !state.isReadOnly
+                  ? onConfirm
+                  : (state.canSubmit ? onConfirm : null),
               style: FilledButton.styleFrom(
-                backgroundColor: AppColors.success,
+                backgroundColor: hasStaged
+                    ? AppColors.success.withValues(alpha: 0.4)
+                    : AppColors.success,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
@@ -3031,11 +3176,33 @@ class _CartPanelState extends ConsumerState<_CartPanel> {
                   : const Icon(Icons.check_circle_rounded),
               label: FittedBox(
                 fit: BoxFit.scaleDown,
-                child: Text(
-                  l10n.phoneOrderConfirm,
-                  style: const TextStyle(
-                      fontSize: 15, fontWeight: FontWeight.w900),
-                ),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Text(
+                    l10n.phoneOrderConfirm,
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w900),
+                  ),
+                  if (hasStaged) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      key: const Key('phone-order-confirm-pending'),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.orange.shade700,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        'معلّق: ${staged.length}',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ]),
               ),
             ),
           ),

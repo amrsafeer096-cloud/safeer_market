@@ -122,7 +122,7 @@ class _StagedReviewDialogState extends State<_StagedReviewDialog> {
         child: AlertDialog(
           key: const Key('phone-order-staged-review'),
           title: const Text(
-            'مراجعة الأصناف',
+            'مراجعة وتأكيد الأصناف المحددة',
             style: TextStyle(fontWeight: FontWeight.w900),
           ),
           content: SizedBox(

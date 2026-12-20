@@ -269,6 +269,23 @@ bool staffGrants(Set<String> keys, AdminPermission permission) {
   return false;
 }
 
+/// Like [staffAllows] for a canonical `staff.permissions` key (e.g.
+/// `can_manage_promotions`), also honouring its legacy alias.
+bool staffAllowsKey(StaffSession? staff, String key) {
+  if (staff == null) return false;
+  if (staff.isAdmin) return true;
+  if (!staff.permissionsLoaded) return false;
+  final keys = staff.permissionKeys;
+  if (keys.contains(key)) return true;
+  for (final item in StaffPermissionCatalog.items) {
+    if (item.key == key && item.legacy != null) {
+      return keys.contains(item.legacy!.key);
+    }
+  }
+  final legacy = AdminPermission.fromKey(key);
+  return legacy != null && staffGrants(keys, legacy);
+}
+
 /// Admin always; every other role only when the flag was loaded and is on.
 bool staffAllows(StaffSession? staff, AdminPermission permission) {
   if (staff == null) return false;

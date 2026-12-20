@@ -83,8 +83,9 @@ class StaffSession {
   }
 
   /// Secondary sidebar entries — must match `AdminMenu.secondary`
-  /// (products=2, magazines=5, support=6, notifications=7, pending=8).
-  static const systemSidebarMenus = <int>[2, 5, 6, 7, 8];
+  /// (products=2, promotions=10, magazines=5, support=6, notifications=7,
+  /// pending=8).
+  static const systemSidebarMenus = <int>[2, 10, 5, 6, 7, 8];
 
   bool get canOpenSystemMenu => isAdmin;
 

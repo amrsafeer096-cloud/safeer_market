@@ -83,32 +83,39 @@ AdminPermission? topTabPermission(int menu) => switch (menu) {
       _ => null,
     };
 
-/// Role tabs intersected with granted menu permissions.
+/// Dashboard sections in landing priority, each with the `staff.permissions`
+/// key that unlocks it. Indexes match `AdminMenu`.
+const staffMenuPriority = <({int menu, String key})>[
+  (menu: 0, key: 'can_receive_orders'), // تلقي الطلبات
+  (menu: 1, key: 'can_view_order_status'), // حالة الطلب
+  (menu: 9, key: 'can_search_orders'), // بحث
+  (menu: 4, key: 'can_view_reports'), // التقارير واليومية
+  (menu: 2, key: 'can_manage_products'), // المنتجات
+  (menu: 10, key: 'can_manage_promotions'), // برامج الترويج
+  (menu: 5, key: 'can_manage_magazines'), // المجلات
+  (menu: 6, key: 'can_manage_support'), // الشكاوى والمحادثات
+  (menu: 7, key: 'can_send_notifications'), // إرسال الإشعارات
+  (menu: 3, key: 'can_access_system_admin'), // إدارة النظام
+  (menu: 8, key: 'approve_subscriptions'), // طلبات الترقية
+];
+
+/// Sections the active staff member may open, in landing priority — the
+/// first entry is where the dashboard lands after login.
 ///
-/// Preparers / drivers keep their role tabs except «بحث», which needs
-/// `can_search_orders` on their staff row. Takers must have each menu key
-/// enabled.
+/// Every section follows its own flag only (never `admin` / system access).
+/// The one role exception: preparers and drivers always keep «حالة الطلب»,
+/// their only work screen. Empty while permissions are still loading.
 final staffAllowedMenusProvider = Provider<List<int>>((ref) {
   final staff = ref.watch(staffSessionProvider);
   if (staff == null) return const [];
-  final roleTabs = staff.allowedTabs;
-  if (staff.isAdmin) return roleTabs;
-  if (staff.isPreparer || staff.isDriver) {
-    return [
-      for (final menu in roleTabs)
-        if (menu != 9 || staffAllows(staff, AdminPermission.searchOrders))
-          menu,
-    ];
-  }
-
-  final allowed = <int>[];
-  for (final menu in roleTabs) {
-    final perm = topTabPermission(menu);
-    if (perm == null || ref.watch(adminCanProvider(perm))) {
-      allowed.add(menu);
-    }
-  }
-  return allowed;
+  if (staff.isAdmin) return [for (final e in staffMenuPriority) e.menu];
+  if (!staff.permissionsLoaded) return const [];
+  final roleWorkspace = staff.isPreparer || staff.isDriver;
+  return [
+    for (final e in staffMenuPriority)
+      if (staffAllowsKey(staff, e.key) || (roleWorkspace && e.menu == 1))
+        e.menu,
+  ];
 });
 
 final adminCustomersProvider = FutureProvider.autoDispose
