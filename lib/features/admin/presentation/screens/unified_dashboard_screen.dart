@@ -56,6 +56,7 @@ import '../widgets/order_source_badge.dart';
 import '../widgets/order_status_widgets.dart';
 import '../widgets/phone_order_column.dart';
 import '../widgets/customer_order_share_sheet.dart';
+import '../widgets/fujitsu_system_receipt_view.dart';
 import '../widgets/invoice_compare_dialog.dart';
 import '../widgets/prep_receipt_sheet.dart';
 import '../../data/promo_program_service.dart';
@@ -3014,6 +3015,116 @@ class _OrderDetailsView extends ConsumerWidget {
       _ => 0,
     };
 
+    // Share / print / system invoice stay hidden while a preparer's items
+    // are locked on «جديد» (before «بدء التجهيز»).
+    final showOrderDocs = !isDriver && !isStaffDriver && !itemsLocked;
+    final primaryTiles = <Widget>[
+      if (showOrderDocs)
+        _ActionTile(
+          key: const Key('action-share-customer-order'),
+          title: 'مشاركة طلب العميل',
+          subtitle: 'PNG / PDF',
+          icon: Icons.share_rounded,
+          color: const Color(0xFF1D4ED8),
+          onTap: () => showCustomerOrderShareSheet(context, orderId: orderId),
+        ),
+      if (showOrderDocs)
+        Builder(builder: (context) {
+          final isAdminLike = isStaffAdmin || ref.watch(isRealAdminProvider);
+          final checkedIds = ref.watch(orderPrepChecklistProvider);
+          final itemsAsync = ref.watch(adminOrderItemsProvider(orderId));
+          final prepItems =
+              itemsAsync.valueOrNull ?? const <AdminOrderItem>[];
+          final totalItems = prepItems.length;
+          final preparedCount = prepItems
+              .where((i) => i.isPrepared || checkedIds.contains(i.id))
+              .length;
+          final allItemsPrepared =
+              prepDone || (totalItems > 0 && preparedCount == totalItems);
+          final lockPrint = isStaffPreparer && !allItemsPrepared;
+          // Non-admin staff still need a preparer before printing.
+          if (!hasPreparer && !isAdminLike) {
+            return const _ActionTile(
+              key: Key('prep-receipt-need-preparer'),
+              title: 'طباعة إيصال التحضير',
+              subtitle: 'اختر المحضر أولاً',
+              icon: Icons.receipt_long_rounded,
+              color: Color(0xFF334155),
+              enabled: false,
+            );
+          }
+          return _ActionTile(
+            key: const Key('action-print-prep-receipt'),
+            title: 'طباعة إيصال التحضير',
+            subtitle: lockPrint ? 'أكمل تجهيز الأصناف أولاً' : 'QR للكاشير',
+            icon: Icons.receipt_long_rounded,
+            color: const Color(0xFF334155),
+            enabled: !lockPrint,
+            onTap: () => showPrepReceiptSheet(context, orderId: orderId),
+          );
+        }),
+      if (canEdit)
+        _ActionTile(
+          key: const Key('action-edit-order'),
+          title: 'تعديل الطلب',
+          subtitle: beingEdited ? 'جاري التعديل الآن' : 'أصناف / كميات / دفع',
+          icon: Icons.edit_note_rounded,
+          color: const Color(0xFF0F766E),
+          active: beingEdited,
+          onTap: () async {
+            final saved = await showEditOrderSheet(
+              context,
+              orderId: orderId,
+              startedBy: isStaffAdmin || ref.read(isRealAdminProvider)
+                  ? 'admin'
+                  : 'taker',
+              deliveryFee: deliveryFee,
+              allowPaymentChange: true,
+            );
+            ref.invalidate(adminOrderItemsProvider(orderId));
+            // New payment method / total show on the card and panel now.
+            if (saved) {
+              unawaited(ref.read(liveOrdersProvider.notifier).refresh());
+            }
+            if (saved && context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  backgroundColor: AppColors.success,
+                  content: Text('تم حفظ تعديلات الطلب'),
+                ),
+              );
+            }
+          },
+        ),
+      if (showOrderDocs)
+        _ActionTile(
+          key: const Key('action-system-invoice'),
+          title: 'استخراج فاتورة السيستم',
+          subtitle: hasInvoiceCode
+              ? 'فاتورة #${invoiceCode.split('/').first}'
+              : 'في انتظار الفاتورة',
+          icon: Icons.point_of_sale_rounded,
+          color: const Color(0xFF4338CA),
+          muted: !hasInvoiceCode,
+          onTap: () {
+            if (!hasInvoiceCode) {
+              ScaffoldMessenger.of(context)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'لم تُسجَّل الفاتورة على الكاشير بعد — '
+                      'ستظهر هنا فور تحصيلها',
+                    ),
+                  ),
+                );
+              return;
+            }
+            showFujitsuSystemReceiptDialog(context, order: order);
+          },
+        ),
+    ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -3043,101 +3154,9 @@ class _OrderDetailsView extends ConsumerWidget {
             ),
             gap(),
           ],
-          _ActionCard(
-            key: const Key('action-share-customer-order'),
-            title: 'مشاركة طلب العميل',
-            desc: 'صورة PNG أو ملف PDF أنيق لإرساله للعميل',
-            icon: Icons.share_rounded,
-            color: const Color(0xFF1D4ED8),
-            onTap: () =>
-                showCustomerOrderShareSheet(context, orderId: orderId),
-          ),
-          gap(),
-          Builder(builder: (context) {
-            final isAdminLike =
-                isStaffAdmin || ref.watch(isRealAdminProvider);
-            final checkedIds = ref.watch(orderPrepChecklistProvider);
-            final itemsAsync = ref.watch(adminOrderItemsProvider(orderId));
-            final prepItems = itemsAsync.valueOrNull ?? const <AdminOrderItem>[];
-            final totalItems = prepItems.length;
-            final preparedCount = prepItems
-                .where((i) => i.isPrepared || checkedIds.contains(i.id))
-                .length;
-            final allItemsPrepared = prepDone ||
-                (totalItems > 0 && preparedCount == totalItems);
-            final lockPrint = isStaffPreparer && !allItemsPrepared;
-            final canShowPrint = hasPreparer || isAdminLike;
-
-            if (!canShowPrint) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _StatusBanner(
-                    key: const Key('prep-receipt-need-preparer'),
-                    color: Colors.blueGrey,
-                    icon: Icons.receipt_long_rounded,
-                    text: 'اختر المحضر أولاً ثم اطبع إيصال التحضير',
-                  ),
-                  gap(),
-                ],
-              );
-            }
-
-            final desc = lockPrint
-                ? 'أكمل تجهيز جميع الأصناف أولاً'
-                : hasPreparer
-                    ? 'QR للكاشير • $preparerName'
-                    : 'QR للكاشير (قبل تعيين المحضر)';
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _ActionCard(
-                  key: const Key('action-print-prep-receipt'),
-                  title: 'طباعة إيصال التحضير',
-                  desc: desc,
-                  icon: Icons.receipt_long_rounded,
-                  color: const Color(0xFF1565C0),
-                  enabled: !lockPrint,
-                  onTap: () =>
-                      showPrepReceiptSheet(context, orderId: orderId),
-                ),
-                gap(),
-              ],
-            );
-          }),
         ],
-        if (canEdit) ...[
-          _ActionCard(
-            key: const Key('action-edit-order'),
-            title: 'تعديل الطلب',
-            desc: beingEdited
-                ? 'جاري التعديل الآن'
-                : 'إضافة / حذف أصناف أو تغيير الكميات أو طريقة الدفع',
-            icon: Icons.edit_note_rounded,
-            color: const Color(0xFF00897B),
-            onTap: () async {
-              final saved = await showEditOrderSheet(
-                context,
-                orderId: orderId,
-                startedBy: isStaffAdmin || ref.read(isRealAdminProvider)
-                    ? 'admin'
-                    : 'taker',
-                deliveryFee: deliveryFee,
-                allowPaymentChange: true,
-              );
-              ref.invalidate(adminOrderItemsProvider(orderId));
-              // New payment method / total show on the card and panel now.
-              if (saved) unawaited(ref.read(liveOrdersProvider.notifier).refresh());
-              if (saved && context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    backgroundColor: AppColors.success,
-                    content: Text('تم حفظ تعديلات الطلب'),
-                  ),
-                );
-              }
-            },
-          ),
+        if (primaryTiles.isNotEmpty) ...[
+          _ActionTileGrid(children: primaryTiles),
           gap(),
         ],
         if (status == OrderStatus.pending.value &&
@@ -5104,7 +5123,6 @@ class _ActionCard extends StatelessWidget {
   final IconData icon;
   final Color color;
   final VoidCallback onTap;
-  final bool enabled;
   final String? badge;
   final Color? badgeColor;
   const _ActionCard(
@@ -5114,17 +5132,14 @@ class _ActionCard extends StatelessWidget {
       required this.icon,
       required this.color,
       required this.onTap,
-      this.enabled = true,
       this.badge,
       this.badgeColor});
   @override
   Widget build(BuildContext context) {
-    final effective = enabled ? color : Colors.blueGrey;
+    final effective = color;
     final chipColor = badgeColor ?? Colors.red.shade700;
-    return Opacity(
-      opacity: enabled ? 1 : 0.55,
-      child: InkWell(
-        onTap: enabled ? onTap : null,
+    return InkWell(
+        onTap: onTap,
         borderRadius: BorderRadius.circular(16),
         child: Container(
           padding: const EdgeInsets.all(20),
@@ -5133,11 +5148,7 @@ class _ActionCard extends StatelessWidget {
               border: Border.all(color: effective.withValues(alpha: 0.3)),
               borderRadius: BorderRadius.circular(16)),
           child: Row(children: [
-            Icon(
-              enabled ? icon : Icons.lock_rounded,
-              color: effective,
-              size: 40,
-            ),
+            Icon(icon, color: effective, size: 40),
             const SizedBox(width: 16),
             Expanded(
                 child: Column(
@@ -5178,6 +5189,139 @@ class _ActionCard extends StatelessWidget {
                   Text(desc, style: TextStyle(color: context.palette.muted))
                 ]))
           ]),
+        ),
+    );
+  }
+}
+
+/// 2-column grid of equal square-ish [_ActionTile]s.
+class _ActionTileGrid extends StatelessWidget {
+  const _ActionTileGrid({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, constraints) {
+      const spacing = 10.0;
+      final tileWidth = (constraints.maxWidth - spacing) / 2;
+      // Keep ≥ ~132px of height on narrow panels; 1.05–1.20 otherwise.
+      final ratio = (tileWidth / 132).clamp(0.8, 1.2).toDouble();
+      return GridView.count(
+        crossAxisCount: 2,
+        mainAxisSpacing: spacing,
+        crossAxisSpacing: spacing,
+        childAspectRatio: ratio,
+        shrinkWrap: true,
+        padding: EdgeInsets.zero,
+        physics: const NeverScrollableScrollPhysics(),
+        children: children,
+      );
+    });
+  }
+}
+
+class _ActionTile extends StatelessWidget {
+  const _ActionTile({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.color,
+    this.onTap,
+    this.enabled = true,
+    this.muted = false,
+    this.active = false,
+  });
+
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final Color color;
+  final VoidCallback? onTap;
+  final bool enabled;
+
+  /// Tappable but greyed (e.g. invoice not posted yet).
+  final bool muted;
+
+  /// Highlights the subtitle (e.g. «جاري التعديل الآن»).
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final effective = enabled && !muted ? color : Colors.blueGrey;
+    return Opacity(
+      opacity: enabled ? 1 : 0.55,
+      child: Material(
+        color: effective.withValues(alpha: 0.08),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: effective.withValues(alpha: 0.32)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: enabled ? onTap : null,
+          hoverColor: effective.withValues(alpha: 0.10),
+          splashColor: effective.withValues(alpha: 0.16),
+          child: LayoutBuilder(builder: (context, c) {
+            // Scale down (never overflow) when the panel is very narrow.
+            return FittedBox(
+              fit: BoxFit.scaleDown,
+              child: SizedBox(
+                width: c.maxWidth,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 12,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: effective.withValues(alpha: 0.14),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          enabled ? icon : Icons.lock_rounded,
+                          color: effective,
+                          size: 28,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        title,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 15,
+                          height: 1.25,
+                          color: effective,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        subtitle,
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: active ? FontWeight.w900 : FontWeight.w600,
+                          color: active ? color : palette.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
         ),
       ),
     );

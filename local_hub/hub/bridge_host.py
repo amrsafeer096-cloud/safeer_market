@@ -420,3 +420,19 @@ class BridgeHost:
             "invoice_total": round(float(head[1] or 0), 3),
             "items": goods,
         }
+
+    def live_system_receipt(self, order: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Read-only: the finalized cashier receipt for the order's invoice."""
+        code = str(order.get("fujitsu_invoice_code") or "").strip()
+        if not code or self.fujitsu_online is False:
+            return None
+        s = self.bridge_module()
+        conn = s.connect_sql()
+        try:
+            return s.fetch_system_receipt(conn.cursor(), code)
+        finally:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            conn.close()

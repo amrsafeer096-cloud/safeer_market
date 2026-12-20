@@ -3978,7 +3978,9 @@ def _fetch_sal_invoice_items(
             LTRIM(RTRIM(ISNULL(u.a_name, N''))) AS unit_name,
             CASE WHEN i.is_gift IS NOT NULL OR i.discount_no IS NOT NULL
                  THEN 1 ELSE 0 END AS finalized,
-            ISNULL(i.discountvalue, 0) AS discountvalue
+            ISNULL(i.discountvalue, 0) AS discountvalue,
+            i.transno,
+            ISNULL(i.tax_value, 0) AS tax_value
         FROM sal_invoices_items i WITH (NOLOCK)
         LEFT JOIN v_hd_items v WITH (NOLOCK)
           ON LTRIM(RTRIM(CAST(v.Barcode AS NVARCHAR(50))))
@@ -4064,6 +4066,8 @@ def _fetch_sal_invoice_items(
                 "is_promo": bool(is_promo),
                 "line_total": round(line_total, 4),
                 "is_service": bool(is_service),
+                "seq": int(row[12] or 0),
+                "tax_value": round(float(row[13] or 0), 4),
             }
         )
     return out
@@ -4395,6 +4399,320 @@ def _parse_invoice_code_parts(
         return invoiceno, pos_id, branch, datetime(year, month, day)
     except (TypeError, ValueError):
         return None
+
+
+# ==========================================
+# «استخراج فاتورة السيستم» — exact finalized cashier receipt (read-only)
+# ==========================================
+_POS_RECEIPT_SNAPSHOT_DISABLED = False
+_RECEIPT_TEXT_CACHE: dict[str, Any] = {"at": 0.0, "header": [], "footer": []}
+# order_id -> monotonic time of the last attempt that found no invoice yet.
+_RECEIPT_SNAPSHOT_MISSES: dict[str, float] = {}
+_RECEIPT_SNAPSHOT_RETRY_SECONDS = 600
+RECEIPT_SNAPSHOT_POLL_SECONDS = 20
+STORE_NAME_FALLBACK = "سفير ماركت"
+
+
+def _receipt_header_footer(cursor) -> tuple[list[str], list[str]]:
+    """POS header / footer lines (pos_header_footer, Arabic), cached 10 min."""
+    if time.monotonic() - float(_RECEIPT_TEXT_CACHE["at"]) < 600:
+        return _RECEIPT_TEXT_CACHE["header"], _RECEIPT_TEXT_CACHE["footer"]
+    header: list[str] = []
+    footer: list[str] = []
+    try:
+        cursor.execute(
+            """
+            SELECT line_type, LTRIM(RTRIM(ISNULL(line_text, '')))
+            FROM pos_header_footer WITH (NOLOCK)
+            WHERE language = 1
+            ORDER BY line_type, line_number
+            """
+        )
+        for line_type, text in cursor.fetchall() or []:
+            text = str(text or "").strip()
+            if not text:
+                continue
+            (header if int(line_type or 0) == 0 else footer).append(text)
+    except Exception as exc:
+        log(f"⚠️ pos_header_footer read failed: {exc}")
+    _RECEIPT_TEXT_CACHE.update(at=time.monotonic(), header=header, footer=footer)
+    return header, footer
+
+
+def _net_receipt_reversals(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fold finalized negative (reversal) lines into the earlier sale line.
+
+    A reversal with no matching earlier line stays as-is (a real return).
+    """
+    out: list[dict[str, Any]] = []
+    for ln in lines:
+        qty = float(ln.get("qty") or 0)
+        if qty < 0:
+            target = next(
+                (
+                    o
+                    for o in reversed(out)
+                    if o.get("barcode") == ln.get("barcode")
+                    and float(o.get("qty") or 0) > 0
+                ),
+                None,
+            )
+            if target is not None:
+                target["qty"] = round(float(target["qty"]) + qty, 4)
+                target["line_total"] = round(
+                    float(target.get("line_total") or 0)
+                    + float(ln.get("line_total") or 0),
+                    4,
+                )
+                target["line_discount"] = round(
+                    float(target.get("line_discount") or 0)
+                    + float(ln.get("line_discount") or 0),
+                    4,
+                )
+                target["tax_value"] = round(
+                    float(target.get("tax_value") or 0)
+                    + float(ln.get("tax_value") or 0),
+                    4,
+                )
+                continue
+        out.append(dict(ln))
+    return [o for o in out if abs(float(o.get("qty") or 0)) > 1e-6]
+
+
+def _iso_local(raw: Any) -> Optional[str]:
+    if isinstance(raw, datetime):
+        return raw.replace(microsecond=0).isoformat()
+    return None
+
+
+def fetch_system_receipt(cursor, invoice_code: str) -> Optional[dict[str, Any]]:
+    """Exact finalized cashier receipt for [invoice_code] (SELECT only).
+
+    Returns None when the invoice is not on the POS (yet). Times are Egypt
+    local (as printed on the receipt), ISO without offset.
+    """
+    code = _normalize_invoice_code(invoice_code)
+    parsed = _parse_invoice_code_parts(code)
+    if not parsed:
+        return None
+    invoiceno, pos_id, branch, idate = parsed
+    cursor.execute(
+        """
+        SELECT TOP 1
+            h.branch, h.pos_id, h.invoiceno, h.invoicedate, h.transdate,
+            LTRIM(RTRIM(ISNULL(h.transtime, ''))) AS transtime,
+            h.end_time, h.cashierno, h.customerno,
+            LTRIM(RTRIM(ISNULL(h.a_customername, ''))) AS a_customername,
+            ISNULL(h.totalvalue, 0), ISNULL(h.payedvalue, 0),
+            ISNULL(h.remainder, 0), ISNULL(h.discounts, 0),
+            ISNULL(h.rounding_value, 0),
+            LTRIM(RTRIM(ISNULL(h.salesdoc, ''))) AS salesdoc,
+            LTRIM(RTRIM(ISNULL(c.a_name, ''))) AS cashier_name,
+            LTRIM(RTRIM(ISNULL(b.a_name, ''))) AS branch_name
+        FROM sal_invoices h WITH (NOLOCK)
+        LEFT JOIN sal_cashier c WITH (NOLOCK) ON c.cashier = h.cashierno
+        LEFT JOIN sys_branch b WITH (NOLOCK) ON b.branch = h.branch
+        WHERE h.branch = ? AND h.pos_id = ? AND h.invoiceno = ?
+          AND CONVERT(date, h.invoicedate) = CONVERT(date, ?)
+        ORDER BY h.transdate DESC
+        """,
+        (branch, pos_id, invoiceno, idate),
+    )
+    head = cursor.fetchone()
+    if not head:
+        return None
+    inv = {
+        "branch": int(head[0] or branch),
+        "pos_id": int(head[1] or pos_id),
+        "invoiceno": int(head[2] or invoiceno),
+        "invoicedate": head[3] or idate,
+    }
+    raw_lines = _fetch_sal_invoice_items(cursor, inv)
+    lines = _net_receipt_reversals(raw_lines)
+
+    cursor.execute(
+        """
+        SELECT p.tender_type, ISNULL(p.tender_amount, 0), ISNULL(p.paid, 0),
+               ISNULL(p.change, 0),
+               LTRIM(RTRIM(ISNULL(s.a_name, ''))) AS method_name
+        FROM sal_invoice_payments p WITH (NOLOCK)
+        LEFT JOIN sys_payment s WITH (NOLOCK) ON s.payment = p.tender_type
+        WHERE p.branch = ? AND p.pos_id = ? AND p.invoiceno = ?
+          AND CONVERT(date, p.invoicedate) = CONVERT(date, ?)
+        """,
+        (inv["branch"], inv["pos_id"], inv["invoiceno"], inv["invoicedate"]),
+    )
+    payments: list[dict[str, Any]] = []
+    tendered = 0.0
+    change = 0.0
+    for tender_type, amount, paid, chg, method_name in cursor.fetchall() or []:
+        ttype = int(tender_type or 0)
+        change += float(chg or 0)
+        if ttype == 0:
+            # «الباقى» row: the change handed back.
+            change = max(change, abs(float(amount or 0)))
+            continue
+        paid_f = float(paid or 0) or float(amount or 0)
+        tendered += paid_f
+        payments.append(
+            {
+                "method_code": ttype,
+                "method": str(method_name or "").strip() or f"دفع {ttype}",
+                "amount": round(float(amount or 0), 3),
+                "paid": round(paid_f, 3),
+            }
+        )
+
+    header_lines, footer_lines = _receipt_header_footer(cursor)
+
+    receipt_lines: list[dict[str, Any]] = []
+    subtotal = 0.0
+    lines_total = 0.0
+    qty_total = 0.0
+    vat_total = 0.0
+    for idx, ln in enumerate(lines, start=1):
+        qty = float(ln.get("qty") or 0)
+        base = float(ln.get("base_unit_price") or 0)
+        total = float(ln.get("line_total") or 0)
+        gross = base * qty
+        discount = max(0.0, round(gross - total, 4))
+        subtotal += gross
+        lines_total += total
+        qty_total += qty
+        vat_total += float(ln.get("tax_value") or 0)
+        receipt_lines.append(
+            {
+                "seq": idx,
+                "barcode": ln.get("barcode"),
+                "item_code": ln.get("item_code"),
+                "name": ln.get("name"),
+                "qty": round(qty, 3),
+                "unit": ln.get("unit"),
+                "is_weight": bool(ln.get("is_weight")),
+                "unit_price": round(base, 3),
+                "discount": round(discount, 3),
+                "is_promo": bool(ln.get("is_promo")),
+                "line_total": round(total, 3),
+                "is_service": bool(ln.get("is_service")),
+            }
+        )
+
+    when = head[6] if isinstance(head[6], datetime) else None
+    if when is None and isinstance(head[4], datetime):
+        when = head[4]
+    invoice_day = head[3] if isinstance(head[3], datetime) else None
+    if when is None and invoice_day is not None:
+        when = invoice_day
+        tt = str(head[5] or "").strip()
+        m = re.match(r"^(\d{1,2}):(\d{2})", tt)
+        if m:
+            when = invoice_day.replace(hour=int(m.group(1)), minute=int(m.group(2)))
+
+    net_total = float(head[10] or 0)
+    header_discount = float(head[13] or 0)
+    return {
+        "ready": True,
+        "invoice_code": code,
+        "store_name": STORE_NAME_FALLBACK,
+        "branch_name": str(head[17] or "").strip() or None,
+        "branch": inv["branch"],
+        "terminal": inv["pos_id"],
+        "receipt_no": inv["invoiceno"],
+        "issued_at": _iso_local(when),
+        "transtime": str(head[5] or "").strip() or None,
+        "cashier_no": int(head[7] or 0) or None,
+        "cashier_name": str(head[16] or "").strip() or None,
+        "customer_no": int(head[8] or 0) or None,
+        "customer_name": str(head[9] or "").strip() or None,
+        "salesdoc": str(head[15] or "").strip() or None,
+        "header_lines": header_lines,
+        "footer_lines": footer_lines,
+        "lines": receipt_lines,
+        "totals": {
+            "line_count": len(receipt_lines),
+            "qty_total": round(qty_total, 3),
+            "subtotal": round(subtotal, 3),
+            "line_discounts": round(max(0.0, subtotal - lines_total), 3),
+            "invoice_discount": round(header_discount, 3),
+            "vat": round(vat_total, 3) if vat_total > 0.0005 else None,
+            "rounding": round(float(head[14] or 0), 3),
+            "net_total": round(net_total, 3),
+            "paid": round(float(head[11] or 0), 3),
+            "remainder": round(float(head[12] or 0), 3),
+        },
+        "payments": payments,
+        "tendered": round(tendered, 3),
+        "change": round(change, 3),
+        "fetched_at": utc_now_iso(),
+    }
+
+
+def backfill_pos_receipt_snapshots(cursor, *, limit: int = 10) -> int:
+    """Cache the finalized receipt once in orders.pos_receipt_snapshot.
+
+    Only orders from the last 3 days that have an invoice code and no
+    snapshot are considered; an invoice not found on the POS is retried at
+    most every 10 minutes, and a stored snapshot is never re-read.
+    """
+    global _POS_RECEIPT_SNAPSHOT_DISABLED
+    if _POS_RECEIPT_SNAPSHOT_DISABLED:
+        return 0
+    cutoff = datetime.now(timezone.utc) - timedelta(days=3)
+    try:
+        res = (
+            supabase.table("orders")
+            .select("id, fujitsu_invoice_code")
+            .not_.is_("fujitsu_invoice_code", "null")
+            .is_("pos_receipt_snapshot", "null")
+            .gte("created_at", cutoff.isoformat())
+            .order("created_at", desc=True)
+            .limit(limit * 3)
+            .execute()
+        )
+    except Exception as exc:
+        if "pos_receipt_snapshot" in str(exc).lower():
+            _POS_RECEIPT_SNAPSHOT_DISABLED = True
+            log(
+                "⚠️ orders.pos_receipt_snapshot missing — apply migration "
+                "20261220230000_orders_pos_receipt_snapshot.sql"
+            )
+        else:
+            log(f"⚠️ receipt snapshot poll failed: {exc}")
+        return 0
+
+    now = time.monotonic()
+    stored = 0
+    tried = 0
+    for order in res.data or []:
+        if tried >= limit:
+            break
+        oid = str(order.get("id") or "")
+        last_miss = _RECEIPT_SNAPSHOT_MISSES.get(oid)
+        if last_miss is not None and now - last_miss < _RECEIPT_SNAPSHOT_RETRY_SECONDS:
+            continue
+        tried += 1
+        try:
+            receipt = fetch_system_receipt(
+                cursor, str(order.get("fujitsu_invoice_code") or "")
+            )
+        except Exception as exc:
+            log(f"⚠️ receipt snapshot read failed for {oid}: {exc}")
+            _RECEIPT_SNAPSHOT_MISSES[oid] = now
+            continue
+        if receipt is None:
+            _RECEIPT_SNAPSHOT_MISSES[oid] = now
+            continue
+        try:
+            _orders_bridge_update(oid, {"pos_receipt_snapshot": receipt})
+            _RECEIPT_SNAPSHOT_MISSES.pop(oid, None)
+            stored += 1
+        except Exception as exc:
+            if "pos_receipt_snapshot" in str(exc).lower():
+                _POS_RECEIPT_SNAPSHOT_DISABLED = True
+                return stored
+            log(f"⚠️ receipt snapshot update failed for {oid}: {exc}")
+            _RECEIPT_SNAPSHOT_MISSES[oid] = now
+    return stored
 
 
 def backfill_fujitsu_invoice_snapshots(
@@ -5234,6 +5552,7 @@ def _cashier_fast_loop() -> None:
         f"⚡ cashier auto-complete thread started "
         f"(every {CASHIER_POLL_SECONDS}s, dedicated supabase client)"
     )
+    last_receipt_backfill = 0.0
     while True:
         started = time.monotonic()
         try:
@@ -5244,6 +5563,14 @@ def _cashier_fast_loop() -> None:
                     lambda cur: sync_cashier_auto_complete_preparing(
                         cur, rows=preparing
                     )
+                )
+            if (
+                not _POS_RECEIPT_SNAPSHOT_DISABLED
+                and started - last_receipt_backfill >= RECEIPT_SNAPSHOT_POLL_SECONDS
+            ):
+                last_receipt_backfill = started
+                _cashier_sql.run(
+                    lambda cur: backfill_pos_receipt_snapshots(cur, limit=10)
                 )
         except Exception as exc:
             if _is_transient_supabase_error(exc):

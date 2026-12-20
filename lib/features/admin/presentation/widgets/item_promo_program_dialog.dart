@@ -2384,13 +2384,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
               children: [
                 for (var page = 1; page <= _pageCount; page++)
                   _pageChip(page, palette),
-                IconButton(
-                  key: const Key('promo-add-page'),
-                  tooltip: 'إضافة صفحة جديدة',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _busy ? null : _addPage,
-                  icon: const Icon(Icons.add_circle_outline_rounded),
-                ),
+                Center(child: _addPageButton()),
               ],
             ),
           ),
@@ -2401,6 +2395,35 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
             label: const Text('ملاحظة للصفحة'),
           ),
         ],
+      ),
+    );
+  }
+
+  /// Solid navy pill with explicit colors so no inherited icon/button theme
+  /// can blend it into the header.
+  Widget _addPageButton() {
+    const navy = Color(0xFF0F3D6B);
+    final enabled = !_busy;
+    return Tooltip(
+      message: 'إضافة صفحة جديدة',
+      child: Material(
+        color: enabled ? navy : navy.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          key: const Key('promo-add-page'),
+          borderRadius: BorderRadius.circular(10),
+          mouseCursor: enabled
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
+          hoverColor: Colors.white.withValues(alpha: 0.16),
+          splashColor: Colors.white.withValues(alpha: 0.24),
+          onTap: enabled ? _addPage : null,
+          child: const SizedBox(
+            width: 34,
+            height: 34,
+            child: Icon(Icons.add_rounded, size: 20, color: Colors.white),
+          ),
+        ),
       ),
     );
   }

@@ -652,6 +652,37 @@ def api_order_comparison(
     return result
 
 
+@app.get("/api/orders/{order_id}/system-receipt")
+def api_order_system_receipt(
+    order_id: str,
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    """Finalized cashier receipt (read-only SELECT on Fujitsu).
+
+    Falls back to the cloud-cached `pos_receipt_snapshot` when the POS is
+    unreachable.
+    """
+    h = hub()
+    order = h.orders.get_order(order_id)
+    code = str(order.get("fujitsu_invoice_code") or "").strip()
+    if not code:
+        return {"ready": False, "reason": "not_posted_yet"}
+    cached = order.get("pos_receipt_snapshot")
+    try:
+        fresh = h.bridge.live_system_receipt(order)
+    except Exception as exc:
+        if isinstance(cached, dict) and cached.get("ready"):
+            return {**cached, "source": "snapshot"}
+        return {"ready": False, "reason": "pos_unreachable", "error": str(exc)[:300]}
+    if fresh is not None:
+        return {**fresh, "source": "fujitsu_live"}
+    if isinstance(cached, dict) and cached.get("ready"):
+        return {**cached, "source": "snapshot"}
+    if h.bridge.fujitsu_online is False:
+        return {"ready": False, "reason": "pos_unreachable"}
+    return {"ready": False, "reason": "not_posted_yet"}
+
+
 @app.get("/api/sync/status")
 def api_sync_status(_staff: dict[str, Any] = Depends(require_staff)) -> dict[str, Any]:
     h = hub()
