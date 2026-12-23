@@ -614,8 +614,8 @@ class PromoProgramService {
     final rows = await _client
         .from('promo_programs')
         .select(
-          'id, description, status, fujitsu_prom_id, draft_payload, '
-          'promo_program_items(barcode)',
+          'id, description, status, fujitsu_prom_id, page_count, '
+          'draft_payload, promo_program_items(barcode, page_number)',
         )
         .inFilter('status', const ['approved', 'saved_fujitsu', 'draft'])
         .order('created_at', ascending: false)
@@ -625,27 +625,28 @@ class PromoProgramService {
     for (final row in List<Map<String, dynamic>>.from(rows)) {
       final items = row['promo_program_items'];
       final barcodes = <String>{};
-      if (items is List) {
-        for (final item in items) {
+      var pages = int.tryParse('${row['page_count'] ?? ''}') ?? 1;
+      void scan(Object? list) {
+        if (list is! List) return;
+        for (final item in list) {
           if (item is! Map) continue;
           final barcode = '${item['barcode'] ?? ''}'.trim();
           if (barcode.isNotEmpty) barcodes.add(barcode);
+          final page = int.tryParse('${item['page_number'] ?? ''}');
+          if (page != null && page > pages) pages = page;
         }
       }
+
+      scan(items);
       final draft = row['draft_payload'];
-      if (draft is Map && draft['items'] is List) {
-        for (final item in draft['items'] as List) {
-          if (item is! Map) continue;
-          final barcode = '${item['barcode'] ?? ''}'.trim();
-          if (barcode.isNotEmpty) barcodes.add(barcode);
-        }
-      }
+      if (draft is Map) scan(draft['items']);
       out.add(PromoProgramFilterOption(
         id: '${row['id']}',
         description: '${row['description'] ?? ''}'.trim(),
         status: '${row['status'] ?? ''}',
         fujitsuPromId: int.tryParse('${row['fujitsu_prom_id'] ?? ''}'),
         barcodes: barcodes,
+        pageCount: pages < 1 ? 1 : pages,
       ));
     }
     return out;
@@ -760,6 +761,7 @@ class PromoProgramFilterOption {
     required this.status,
     required this.fujitsuPromId,
     required this.barcodes,
+    this.pageCount = 1,
   });
 
   final String id;
@@ -767,6 +769,7 @@ class PromoProgramFilterOption {
   final String status;
   final int? fujitsuPromId;
   final Set<String> barcodes;
+  final int pageCount;
 
   int get itemCount => barcodes.length;
 
@@ -926,6 +929,7 @@ class PromoProgramSnapshot {
     final status = '${row['status'] ?? ''}';
     final lines = <PromoProgramLine>[];
     final itemRows = row['promo_program_items'];
+    var paged = false;
     // Approved / queued programs: the item rows are what Fujitsu got.
     final useRows = !PromoProgramService.editableStatuses.contains(status) &&
         itemRows is List &&
@@ -933,6 +937,7 @@ class PromoProgramSnapshot {
     if (!useRows && draft is Map && draft['items'] is List) {
       for (final raw in draft['items'] as List) {
         if (raw is Map) {
+          paged = paged || raw['page_number'] != null;
           lines.add(PromoProgramLine.fromJson(Map<String, dynamic>.from(raw)));
         }
       }
@@ -942,7 +947,15 @@ class PromoProgramSnapshot {
           if (raw is Map) Map<String, dynamic>.from(raw),
       ]..sort((a, b) => (int.tryParse('${a['line_no']}') ?? 0)
           .compareTo(int.tryParse('${b['line_no']}') ?? 0));
+      paged = sorted.any((r) => r['page_number'] != null);
       lines.addAll(sorted.map(PromoProgramLine.fromJson));
+    }
+    // Legacy programs saved before pages existed: keep the add order and
+    // fill pages of [legacyPageSize] (never regrouped by category).
+    if (!paged && lines.length > legacyPageSize) {
+      for (var i = 0; i < lines.length; i++) {
+        lines[i].pageNumber = i ~/ legacyPageSize + 1;
+      }
     }
     final notes = PromoProgramPages.notesFromJson(
       row['page_notes'] ?? (draft is Map ? draft['page_notes'] : null),
@@ -982,6 +995,8 @@ class PromoProgramSnapshot {
     final s = v?.toString().trim() ?? '';
     return s.isEmpty ? null : s;
   }
+
+  static const legacyPageSize = 12;
 
   /// Display name from the last «حفظ» (audit trail column), if deployed.
   final String? lastEditedBy;

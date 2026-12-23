@@ -515,24 +515,37 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
     unawaited(_hydrate(next));
   }
 
+  /// «اختيار برامج العروض»: the dialog returns the full ordered selection.
   Future<void> _add() async {
-    final picked = await showDialog<List<PromoProgramFilterOption>>(
+    final picked = await showDialog<List<String>>(
       context: context,
       builder: (_) => _MagazineProgramPickerDialog(
-        selectedIds: {for (final p in _programs) p.id},
+        selectedIds: [for (final p in _programs) p.id],
       ),
     );
-    if (picked == null || picked.isEmpty || !mounted) return;
+    if (picked == null || !mounted) return;
+    final current = [for (final p in _programs) p.id];
+    if (picked.length == current.length &&
+        Iterable<int>.generate(picked.length)
+            .every((i) => picked[i] == current[i])) {
+      return;
+    }
     if (!await _confirmRebuild() || !mounted) return;
     setState(() => _loading = true);
-    final loaded = <MagazineProgramSource>[];
+    final byId = {for (final p in _programs) p.id: p};
+    final next = <MagazineProgramSource>[];
     String? error;
     try {
       final service = PromoProgramService();
-      for (final option in picked) {
-        final snapshot = await service.loadSnapshot(option.id);
+      for (final id in picked) {
+        final existing = byId[id];
+        if (existing != null) {
+          next.add(existing);
+          continue;
+        }
+        final snapshot = await service.loadSnapshot(id);
         if (snapshot != null) {
-          loaded.add(MagazineProgramSource.fromSnapshot(snapshot));
+          next.add(MagazineProgramSource.fromSnapshot(snapshot));
         }
       }
     } catch (e) {
@@ -554,7 +567,7 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
         ),
       );
     }
-    if (loaded.isNotEmpty) _apply([..._programs, ...loaded]);
+    if (error == null) _apply(next);
   }
 
   Future<void> _remove(int index) async {
@@ -664,10 +677,25 @@ class _MagazineProgramBar extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          FilledButton.icon(
+            key: const Key('magazine-program-add'),
+            onPressed: loading ? null : onAdd,
+            icon: loading
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white),
+                  )
+                : const Icon(Icons.add_rounded, size: 18),
+            label: const Text('اختيار برامج العروض'),
+            style: FilledButton.styleFrom(backgroundColor: ink),
+          ),
+          const SizedBox(height: 8),
           if (programs.isEmpty)
             const Text(
-              'لا يوجد — الأصناف المحددة فقط',
-              style: TextStyle(color: Color(0xFF6B7280)),
+              'لا يوجد برنامج — الأصناف المحددة فقط',
+              style: TextStyle(color: Color(0xFF6B7280), fontSize: 12),
             ),
           for (var i = 0; i < programs.length; i++) ...[
             if (i > 0) const SizedBox(height: 4),
@@ -685,22 +713,6 @@ class _MagazineProgramBar extends StatelessWidget {
                 ),
               ),
             ),
-          const SizedBox(height: 6),
-          OutlinedButton.icon(
-            key: const Key('magazine-program-add'),
-            onPressed: loading ? null : onAdd,
-            icon: loading
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.add_rounded, size: 18, color: ink),
-            label: const Text('إضافة برنامج'),
-            style: OutlinedButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-            ),
-          ),
         ],
       ),
     );
@@ -727,16 +739,20 @@ class _MagazineProgramBar extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              '${i + 1}. ${program.label}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700),
+            child: Tooltip(
+              message: '${program.label} • ${program.pageSpan} صفحة',
+              child: Text(
+                '${i + 1}. ${program.label}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    fontWeight: FontWeight.w700, fontSize: 12),
+              ),
             ),
           ),
-          action(Icons.chevron_right_rounded, 'تقديم',
+          action(Icons.arrow_upward_rounded, 'تقديم',
               i > 0 ? () => onMove(i, -1) : null),
-          action(Icons.chevron_left_rounded, 'تأخير',
+          action(Icons.arrow_downward_rounded, 'تأخير',
               i < programs.length - 1 ? () => onMove(i, 1) : null),
           action(Icons.close_rounded, 'إزالة', () => onRemove(i)),
         ],
@@ -750,7 +766,7 @@ class _MagazineProgramBar extends StatelessWidget {
 class _MagazineProgramPickerDialog extends StatefulWidget {
   const _MagazineProgramPickerDialog({required this.selectedIds});
 
-  final Set<String> selectedIds;
+  final List<String> selectedIds;
 
   @override
   State<_MagazineProgramPickerDialog> createState() =>
@@ -760,9 +776,11 @@ class _MagazineProgramPickerDialog extends StatefulWidget {
 class _MagazineProgramPickerDialogState
     extends State<_MagazineProgramPickerDialog> {
   final _query = TextEditingController();
-  late final Future<List<PromoProgramFilterOption>> _future =
-      PromoProgramService().listProgramsForMagazineFilter(limit: 200);
-  final _picked = <PromoProgramFilterOption>[];
+  late final Future<List<PromoProgramFilterOption>> _future = Future(
+      () => PromoProgramService().listProgramsForMagazineFilter(limit: 200));
+
+  /// Ticked program ids in magazine order (current programs first).
+  late final List<String> _picked = [...widget.selectedIds];
 
   @override
   void dispose() {
@@ -793,10 +811,10 @@ class _MagazineProgramPickerDialogState
   Widget build(BuildContext context) {
     final q = _query.text.trim();
     return AlertDialog(
-      title: const Text('إضافة برامج للمجلة'),
+      title: const Text('اختيار برامج العروض'),
       content: SizedBox(
-        width: 460,
-        height: 460,
+        width: 520,
+        height: 520,
         child: Column(
           children: [
             TextField(
@@ -832,13 +850,17 @@ class _MagazineProgramPickerDialogState
                     return const Center(child: Text('لا توجد برامج مطابقة'));
                   }
                   return ListView(
-                    children: [
-                      for (final p in list)
-                        _tile(p, already: widget.selectedIds.contains(p.id)),
-                    ],
+                    children: [for (final p in list) _tile(p)],
                   );
                 },
               ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _picked.isEmpty
+                  ? 'لم يتم اختيار أي برنامج'
+                  : 'المختار: ${_picked.length} برنامج — صفحات كل برنامج تظهر بنفس ترتيبها',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
             ),
           ],
         ),
@@ -850,42 +872,44 @@ class _MagazineProgramPickerDialogState
         ),
         FilledButton(
           key: const Key('magazine-program-confirm'),
-          onPressed: _picked.isEmpty
-              ? null
-              : () => Navigator.pop(context, List.of(_picked)),
-          child: Text(_picked.isEmpty
-              ? 'إضافة'
-              : 'إضافة ${_picked.length} برنامج'),
+          onPressed: () => Navigator.pop(context, List.of(_picked)),
+          child: const Text('تطبيق'),
         ),
       ],
     );
   }
 
-  Widget _tile(PromoProgramFilterOption p, {required bool already}) {
-    final order = _picked.indexWhere((x) => x.id == p.id);
+  Widget _tile(PromoProgramFilterOption p) {
+    final order = _picked.indexOf(p.id);
     return CheckboxListTile(
+      key: Key('magazine-program-option-${p.id}'),
       dense: true,
-      value: already || order >= 0,
-      onChanged: already
-          ? null
-          : (v) => setState(() {
-                if (v == true) {
-                  _picked.add(p);
-                } else {
-                  _picked.removeWhere((x) => x.id == p.id);
-                }
-              }),
+      controlAffinity: ListTileControlAffinity.leading,
+      value: order >= 0,
+      onChanged: (v) => setState(() {
+        if (v == true) {
+          _picked.add(p.id);
+        } else {
+          _picked.remove(p.id);
+        }
+      }),
       title: Text(
-        p.label,
+        p.fujitsuPromId == null
+            ? 'مسودة — ${p.description.isEmpty ? 'برنامج ترويج' : p.description}'
+            : '#${p.fujitsuPromId} — ${p.description.isEmpty ? 'برنامج ترويج' : p.description}',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w800),
       ),
       subtitle: Text(
-        already
-            ? 'مضاف بالفعل'
-            : '${_statusLabel(p.status)} • ${p.itemCount} صنف'
-                '${order >= 0 ? ' • ترتيب ${order + 1}' : ''}',
+        '${_statusLabel(p.status)} • ${p.itemCount} صنف • ${p.pageCount} صفحة',
       ),
+      secondary: order >= 0
+          ? CircleAvatar(
+              radius: 12,
+              child: Text('${order + 1}', style: const TextStyle(fontSize: 11)),
+            )
+          : null,
     );
   }
 }
@@ -971,7 +995,7 @@ class _DesignerNoteBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       key: const Key('magazine-designer-note'),
-      margin: const EdgeInsets.fromLTRB(8, 6, 8, 2),
+      margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
         color: const Color(0xFFFFFBEB),
@@ -1081,7 +1105,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   var _page1Layout = PromoMagazinePage1Layout.standard;
   var _showDatesOnCover = true;
   var _preferDesignedCover = false;
-  var _separateCategoriesByPage = true;
+  var _separateCategoriesByPage = false;
+
+  /// Auto «قسم: …» title on pages; custom page titles always show.
+  var _showCategoryHeader = false;
   final _coverTitleCtrl = TextEditingController(text: 'أقوى عروض سفير ماركت');
   late DateTime? _start;
   late DateTime? _end;
@@ -1132,7 +1159,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   final _activeDragPixelDelta = ValueNotifier<Offset>(Offset.zero);
   final _activeResizeScaleMultiplier = ValueNotifier<double>(1);
   final _gestureLeaderId = ValueNotifier<String?>(null);
-  var _proportionsOpen = false;
 
   /// Program mode: product id → program page / continuation page. Starts as
   /// the program layout; «نقل» / «تقسيم الصفحة» edit it (magazine only).
@@ -1262,9 +1288,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     return _theme.headline;
   }
 
-  int get _uniqueCategoryCount =>
-      {for (final p in widget.products) _categorySortKey(p)}.length;
-
   List<_FlyerPageModel> _paginateGrouped(List<Product> items) {
     if (items.isEmpty) return const [];
     final per = _itemsPerPage;
@@ -1366,6 +1389,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final override = _pageOverrides[index];
     final custom = override?.sectionTitle?.trim();
     if (custom != null && custom.isNotEmpty) return custom;
+    if (!_showCategoryHeader) return null;
     if (override?.categoryId != null) {
       final cat = MainCategories.byId(override!.categoryId!);
       if (cat != null) return _categoryPill(cat.name);
@@ -1391,7 +1415,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _start = widget.initialStart;
     _end = widget.initialEnd;
     _untilStock = _start == null && _end == null;
-    _separateCategoriesByPage = !_programMode && _uniqueCategoryCount > 1;
     if (_programMode && _page1Layout == PromoMagazinePage1Layout.halfCover) {
       _page1Layout = PromoMagazinePage1Layout.standard;
     }
@@ -2731,6 +2754,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       return false;
     }
     if (pages[page].isCover || pages[j].isCover) return false;
+    // Program pages follow the program order; reorder programs instead.
+    if (_programMode &&
+        (pages[page].programPage != null || pages[j].programPage != null)) {
+      return false;
+    }
     return true;
   }
 
@@ -5331,60 +5359,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     );
   }
 
-  Widget _pageToolTile({
-    required IconData icon,
-    required String label,
-    required VoidCallback? onPressed,
-    Key? tileKey,
-  }) {
-    final enabled = onPressed != null;
-    return Opacity(
-      opacity: enabled ? 1 : 0.38,
-      child: Material(
-        color: const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(12),
-        child: InkWell(
-          key: tileKey,
-          borderRadius: BorderRadius.circular(12),
-          onTap: onPressed,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon, size: 22),
-                const SizedBox(height: 4),
-                Text(
-                  label,
-                  textAlign: TextAlign.center,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    height: 1.15,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  bool _canDeleteCurrentPage() {
-    final pages = _pages;
-    if (pages.isEmpty) return false;
-    final index = _pageIndex.clamp(0, pages.length - 1);
-    final autoCount = pages.length - _extraPages.length;
-    if (index < autoCount) return false;
-    final extraIndex = index - autoCount;
-    if (extraIndex < 0 || extraIndex >= _extraPages.length) return false;
-    final extra = _extraPages[extraIndex];
-    return extra.isPromoBlank || extra.products.isEmpty;
-  }
-
   List<Widget> _brandLayoutPicker(int page) {
     final current = _brandConfig(page).layout;
     return [
@@ -6459,7 +6433,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       }
       _pageIndex = start;
       _selectedZoneId = PromoBrandZoneId.full;
-      _inspectorTab = 3;
+      _selectedProductId = null;
+      _selectedLayerId = null;
+      _inspectorTab = 2;
     });
     _ensureKeys();
     _pushHistory();
@@ -6921,7 +6897,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   Widget _buildInspector() {
-    final palette = context.palette;
     if (_inspectorCollapsed) {
       return SizedBox(
         width: 48,
@@ -6931,9 +6906,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             children: [
               const SizedBox(height: 8),
               IconButton(
-                tooltip: 'إظهار الأدوات',
+                tooltip: 'إظهار أدوات التصميم',
                 onPressed: () => setState(() => _inspectorCollapsed = false),
-                icon: const Icon(Icons.chevron_right_rounded),
+                icon: const Icon(Icons.keyboard_double_arrow_right_rounded),
               ),
               const Icon(Icons.dashboard_customize_outlined, size: 20),
             ],
@@ -6945,50 +6920,57 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final pages = _pages;
     final safeIndex = pages.isEmpty ? 0 : _pageIndex.clamp(0, pages.length - 1);
     final page = pages.isEmpty ? null : pages[safeIndex];
-    final isCover = page?.isCover ?? true;
-    final canEditPage = page != null && !isCover;
-    final brandLayout = page == null
-        ? PromoBrandPageLayout.standardSafeer
-        : _brandConfig(safeIndex).layout;
-
+    final canEditPage = page != null && !page.isCover;
     const tabs = <(IconData, String)>[
-      (Icons.dashboard_outlined, 'الصفحة والتخطيط'),
-      (Icons.checklist_rounded, 'أصناف الصفحة'),
-      (Icons.edit_square, 'تحرير الكارت/العنصر'),
-      (Icons.layers_outlined, 'طبقات وتصميم جاهز'),
+      (Icons.dashboard_customize_outlined, 'الصفحة'),
+      (Icons.checklist_rounded, 'الأصناف'),
+      (Icons.edit_rounded, 'التحرير'),
     ];
+    final tab = _inspectorTab.clamp(0, tabs.length - 1);
 
     return SizedBox(
-      width: 340,
-      child: ColoredBox(
+      key: const Key('studio-left-panel'),
+      width: 312,
+      child: Material(
         color: Colors.white,
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(8, 6, 4, 4),
+              padding: const EdgeInsets.fromLTRB(8, 8, 4, 8),
               child: Row(
                 children: [
                   Expanded(
-                    child: Wrap(
-                      spacing: 4,
-                      runSpacing: 4,
-                      children: [
+                    child: SegmentedButton<int>(
+                      key: const Key('studio-tabs'),
+                      segments: [
                         for (var t = 0; t < tabs.length; t++)
-                          ChoiceChip(
-                            key: Key('studio-tab-$t'),
-                            avatar: Icon(tabs[t].$1, size: 16),
-                            label: Text(
-                              tabs[t].$2,
-                              style: const TextStyle(fontSize: 12),
+                          ButtonSegment(
+                            value: t,
+                            tooltip: tabs[t].$2,
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(tabs[t].$1, size: 14),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    tabs[t].$2,
+                                    key: Key('studio-tab-$t'),
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ],
+                              ),
                             ),
-                            selected: _inspectorTab == t,
-                            visualDensity: VisualDensity.compact,
-                            materialTapTargetSize:
-                                MaterialTapTargetSize.shrinkWrap,
-                            onSelected: (_) =>
-                                setState(() => _inspectorTab = t),
                           ),
                       ],
+                      selected: {tab},
+                      showSelectedIcon: false,
+                      style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onSelectionChanged: (v) =>
+                          setState(() => _inspectorTab = v.first),
                     ),
                   ),
                   IconButton(
@@ -6996,7 +6978,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                     visualDensity: VisualDensity.compact,
                     onPressed: () =>
                         setState(() => _inspectorCollapsed = true),
-                    icon: const Icon(Icons.chevron_left_rounded),
+                    icon: const Icon(Icons.keyboard_double_arrow_left_rounded),
                   ),
                 ],
               ),
@@ -7004,98 +6986,397 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             const Divider(height: 1),
             Expanded(
               child: ListView(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
-          children: [
-            if (_inspectorTab == 1)
-              ..._itemsTab(safeIndex)
-            else if (_inspectorTab == 2)
-              ..._cardTab()
-            else if (_inspectorTab == 3)
-              ..._layersTab(safeIndex)
-            else ...[
-            ..._pageLayoutTab(safeIndex, canEditPage),
-            const SizedBox(height: 14),
-            Text(
-              'أدوات الصفحة',
-              style: TextStyle(
-                fontWeight: FontWeight.w900,
-                color: palette.muted,
-                fontSize: 12,
-              ),
-            ),
-            const SizedBox(height: 8),
-            if (page != null) ..._brandLayoutPicker(safeIndex),
-            GridView.count(
-              crossAxisCount: 2,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 8,
-              crossAxisSpacing: 8,
-              childAspectRatio: 1.45,
-              children: [
-                if (!brandLayout.isBrandAd) ...[
-                  _pageToolTile(
-                    icon: Icons.vertical_align_top_rounded,
-                    label: 'هيدر الصفحة',
-                    onPressed:
-                        canEditPage ? () => unawaited(_pickPageHeader()) : null,
-                  ),
-                  _pageToolTile(
-                    icon: Icons.vertical_align_bottom_rounded,
-                    label: 'فوتر الصفحة',
-                    onPressed:
-                        canEditPage ? () => unawaited(_pickPageFooter()) : null,
-                  ),
-                ],
-                _pageToolTile(
-                  tileKey: const Key('promo-page-customize'),
-                  icon: Icons.tune_rounded,
-                  label: 'تخصيص الصفحة',
-                  onPressed: canEditPage
-                      ? () => unawaited(_openPageCustomizeDialog(safeIndex))
-                      : null,
-                ),
-                _pageToolTile(
-                  icon: Icons.keyboard_double_arrow_up_rounded,
-                  label: 'تقديم الصفحة',
-                  onPressed: _canShiftPage(safeIndex, -1)
-                      ? () => _shiftPage(-1)
-                      : null,
-                ),
-                _pageToolTile(
-                  icon: Icons.keyboard_double_arrow_down_rounded,
-                  label: 'تأخير الصفحة',
-                  onPressed:
-                      _canShiftPage(safeIndex, 1) ? () => _shiftPage(1) : null,
-                ),
-                _pageToolTile(
-                  icon: Icons.copy_all_rounded,
-                  label: 'تكرار الصفحة',
-                  onPressed: canEditPage ? _duplicateCurrentPage : null,
-                ),
-                _pageToolTile(
-                  icon: Icons.note_add_outlined,
-                  label: 'صفحة فارغة',
-                  onPressed: _insertBlankPromoPage,
-                ),
-                _pageToolTile(
-                  icon: Icons.delete_outline_rounded,
-                  label: 'حذف الفارغة',
-                  onPressed:
-                      _canDeleteCurrentPage() ? _deleteCurrentEmptyPage : null,
-                ),
-              ],
-            ),
-            if (page != null && brandLayout.isBrandAd)
-              ..._brandZoneControls(safeIndex),
-            ],
-          ],
+                key: PageStorageKey('studio-tab-body-$tab'),
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
+                children: switch (tab) {
+                  1 => _itemsTab(safeIndex),
+                  2 => _editTab(safeIndex),
+                  _ => _pageTab(safeIndex, canEditPage),
+                },
               ),
             ),
           ],
         ),
       ),
     );
+  }
+
+  Widget _accordion(
+    String title,
+    List<Widget> children, {
+    bool initiallyExpanded = false,
+    IconData? icon,
+  }) {
+    return Theme(
+      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+      child: ExpansionTile(
+        initiallyExpanded: initiallyExpanded,
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: const EdgeInsets.only(bottom: 8),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        leading: icon == null ? null : Icon(icon, size: 18),
+        title: Text(
+          title,
+          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+        ),
+        children: children,
+      ),
+    );
+  }
+
+  /// Tab «الصفحة»: the only home of page / magazine styling.
+  List<Widget> _pageTab(int safeIndex, bool canEditPage) {
+    final palette = context.palette;
+    final pages = _pages;
+    final page = pages.isEmpty ? null : pages[safeIndex];
+    final brandLayout = page == null
+        ? PromoBrandPageLayout.standardSafeer
+        : _brandConfig(safeIndex).layout;
+    return [
+      ..._pageLayoutTab(safeIndex, canEditPage),
+      const Divider(height: 20),
+      _accordion(
+        'الثيم والهوية',
+        icon: Icons.palette_outlined,
+        initiallyExpanded: true,
+        [
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => unawaited(_openThemeMenu()),
+            child: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: palette.border),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [_effectivePrimary, _theme.secondary],
+                      ),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _theme.label,
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w800, fontSize: 13),
+                    ),
+                  ),
+                  const Icon(Icons.expand_more_rounded),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () => unawaited(_openThemeCustomizer()),
+                icon: const Icon(Icons.tune_rounded, size: 16),
+                label: const Text('تخصيص الثيم'),
+              ),
+              if (!brandLayout.isBrandAd) ...[
+                OutlinedButton.icon(
+                  onPressed:
+                      canEditPage ? () => unawaited(_pickPageHeader()) : null,
+                  icon: const Icon(Icons.vertical_align_top_rounded, size: 16),
+                  label: const Text('هيدر الصفحة'),
+                ),
+                OutlinedButton.icon(
+                  onPressed:
+                      canEditPage ? () => unawaited(_pickPageFooter()) : null,
+                  icon: const Icon(Icons.vertical_align_bottom_rounded,
+                      size: 16),
+                  label: const Text('فوتر الصفحة'),
+                ),
+              ],
+              OutlinedButton.icon(
+                key: const Key('promo-page-customize'),
+                onPressed: canEditPage
+                    ? () => unawaited(_openPageCustomizeDialog(safeIndex))
+                    : null,
+                icon: const Icon(Icons.edit_note_rounded, size: 16),
+                label: const Text('عنوان وخلفية الصفحة'),
+              ),
+            ],
+          ),
+          _sectionTitle('هيدر / فوتر / غلاف كل المجلة'),
+          _BrandingUploadRow(
+            label: 'هيدر علوي مخصص',
+            bytes: _branding.headerBytes,
+            onUpload: () => unawaited(
+                _pickAndSaveSlot(PromoMagazineBrandingStore.headerKey)),
+            onClear: () =>
+                unawaited(_clearSlot(PromoMagazineBrandingStore.headerKey)),
+          ),
+          const SizedBox(height: 6),
+          _BrandingUploadRow(
+            label: 'فوتر سفلي مخصص',
+            bytes: _branding.footerBytes,
+            onUpload: () => unawaited(
+                _pickAndSaveSlot(PromoMagazineBrandingStore.footerKey)),
+            onClear: () =>
+                unawaited(_clearSlot(PromoMagazineBrandingStore.footerKey)),
+          ),
+          const SizedBox(height: 6),
+          _BrandingUploadRow(
+            label: 'غلاف كامل للمجلة',
+            bytes: _branding.coverBytes,
+            onUpload: () => unawaited(
+                _pickAndSaveSlot(PromoMagazineBrandingStore.coverKey)),
+            onClear: () =>
+                unawaited(_clearSlot(PromoMagazineBrandingStore.coverKey)),
+          ),
+        ],
+      ),
+      if (page != null)
+        _accordion(
+          'تقسيم صفحة الشركات (مناطق إعلانية)',
+          icon: Icons.view_quilt_outlined,
+          initiallyExpanded: brandLayout.isBrandAd,
+          [
+            ..._brandLayoutPicker(safeIndex),
+            if (brandLayout.isBrandAd) ..._brandZoneControls(safeIndex),
+          ],
+        ),
+      _accordion(
+        'الغلاف والصفحة الأولى',
+        icon: Icons.menu_book_outlined,
+        [
+          for (final mode in PromoMagazinePage1Layout.values)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: ChoiceChip(
+                label: Text(
+                  switch (mode) {
+                    PromoMagazinePage1Layout.standard =>
+                      'بدون غلاف (أصناف من أول صفحة)',
+                    PromoMagazinePage1Layout.halfCover =>
+                      'نصف صفحة غلاف + 6 أصناف',
+                    PromoMagazinePage1Layout.fullCover => 'صفحة غلاف كاملة',
+                  },
+                  style: const TextStyle(fontSize: 12),
+                ),
+                selected: _page1Layout == mode,
+                onSelected: (_) => setState(() {
+                  _page1Layout = mode;
+                  _pageIndex = 0;
+                  _ensureKeys();
+                }),
+              ),
+            ),
+          if (_page1Layout != PromoMagazinePage1Layout.standard) ...[
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('تاريخ سريان العرض على الغلاف'),
+              value: _showDatesOnCover,
+              onChanged: (v) => setState(() => _showDatesOnCover = v),
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('تصميم غلاف جاهز بدون صورة'),
+              value: _preferDesignedCover ||
+                  (_page1Layout == PromoMagazinePage1Layout.fullCover &&
+                      _branding.coverBytes == null),
+              onChanged: (_) => setState(() {
+                _preferDesignedCover = !_preferDesignedCover;
+                _page1Layout = PromoMagazinePage1Layout.fullCover;
+                _pageIndex = 0;
+                _ensureKeys();
+              }),
+            ),
+            TextField(
+              controller: _coverTitleCtrl,
+              decoration: const InputDecoration(
+                labelText: 'عنوان الغلاف',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ],
+        ],
+      ),
+      _accordion(
+        'مدة سريان العرض',
+        icon: Icons.event_rounded,
+        [
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('حتى نفاذ الكمية'),
+            value: _untilStock,
+            onChanged: (v) => setState(() {
+              _untilStock = v;
+              if (v) {
+                _start = null;
+                _end = null;
+              }
+            }),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => _pickDate(start: true),
+                  child: Text(
+                    _start == null
+                        ? 'من تاريخ…'
+                        : 'من ${DateFormat('dd/MM/yyyy').format(_start!)}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => _pickDate(start: false),
+                  child: Text(
+                    _end == null
+                        ? 'إلى تاريخ…'
+                        : 'إلى ${DateFormat('dd/MM/yyyy').format(_end!)}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+      _accordion(
+        'متقدم',
+        icon: Icons.settings_outlined,
+        [
+          _sectionTitle('نسب وأحجام الكروت'),
+          Container(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+            decoration: BoxDecoration(
+              color: palette.surface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: palette.border),
+            ),
+            child: _proportionsControls(),
+          ),
+          if (!_programMode)
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('فصل كل قسم في صفحات مستقلة'),
+              subtitle: const Text('يدوي فقط — يعيد ترتيب الأصناف حسب القسم'),
+              value: _separateCategoriesByPage && !_flatOrder,
+              onChanged: (selected) => setState(() {
+                _separateCategoriesByPage = selected;
+                if (selected) _flatOrder = false;
+                _pageIndex = 0;
+                _ensureKeys();
+              }),
+            ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed:
+                _busy ? null : () => unawaited(_confirmDeleteMagazine()),
+            icon: const Icon(Icons.delete_forever_rounded, size: 18),
+            label: const Text('حذف المجلة وبدء من جديد'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFFDC2626),
+              side: const BorderSide(color: Color(0xFFDC2626)),
+            ),
+          ),
+        ],
+      ),
+    ];
+  }
+
+  /// Tab «التحرير»: card editor, layer editor, or overlays / supplier art.
+  List<Widget> _editTab(int page) {
+    final quick = Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        FilledButton.tonalIcon(
+          key: const Key('layer-add-text'),
+          onPressed: _addTextLayer,
+          icon: const Icon(Icons.text_fields_rounded, size: 16),
+          label: const Text('نص'),
+        ),
+        FilledButton.tonalIcon(
+          key: const Key('layer-add-price'),
+          onPressed: _addFreePriceLayer,
+          icon: const Icon(Icons.sell_outlined, size: 16),
+          label: const Text('سعر حر'),
+        ),
+        FilledButton.tonalIcon(
+          key: const Key('layer-add-image'),
+          onPressed: () => unawaited(_addImageLayer()),
+          icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
+          label: const Text('صورة / شارة'),
+        ),
+      ],
+    );
+    final layer = _selectedLayer;
+    final id = _selectedProductId;
+    final product = id == null ? null : _productById(id);
+    if (layer != null) {
+      return [quick, const Divider(height: 20), ..._layerEditor(layer)];
+    }
+    if (product != null) {
+      return [quick, const Divider(height: 20), ..._cardTab()];
+    }
+    return [
+      quick,
+      const SizedBox(height: 8),
+      Text(
+        'اضغط على كارت صنف أو عنصر في الصفحة لتعديله هنا.',
+        style: TextStyle(
+          color: context.palette.muted,
+          fontWeight: FontWeight.w700,
+          fontSize: 12,
+        ),
+      ),
+      ..._layersTab(page),
+    ];
+  }
+
+  /// «دمج المتشابه (الصفحة دي فقط)»: always scoped to the current page.
+  Future<void> _promptAutoMergeOnPage() async {
+    final prev = _scopeAllPages;
+    _scopeAllPages = false;
+    try {
+      await _promptAutoMerge();
+    } finally {
+      if (mounted) setState(() => _scopeAllPages = prev);
+    }
+  }
+
+  /// Drag-reorder inside «الأصناف»: moves [movedId] before / after [targetId].
+  void _reorderItem(String movedId, String targetId, {required bool after}) {
+    if (movedId == targetId) return;
+    final from = _orderedProducts.indexWhere((p) => p.id == movedId);
+    if (from < 0) return;
+    setState(() {
+      final item = _orderedProducts.removeAt(from);
+      var to = _orderedProducts.indexWhere((p) => p.id == targetId);
+      if (to < 0) {
+        _orderedProducts.insert(from, item);
+        return;
+      }
+      if (after) to++;
+      _orderedProducts.insert(to, item);
+      _flatOrder = true;
+    });
+    _ensureKeys();
+    _pushHistory();
   }
 
   // ─────────────────────── Canvas chrome ───────────────────────
@@ -7202,7 +7483,18 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     });
   }
 
-  List<Widget> _commandRail({
+  void _openViewer(List<int> savedIndices) {
+    setState(() {
+      _viewerSavedOnly = savedIndices.isNotEmpty;
+      _viewerCursor = 0;
+      _viewerOpen = true;
+      _stampProductId = null;
+      _selectedLayerId = null;
+    });
+  }
+
+  /// Right sidebar: structure & navigation only (no styling controls).
+  Widget _buildRightRail({
     required List<_FlyerPageModel> pages,
     required int safeIndex,
     required List<int> editingIndices,
@@ -7210,328 +7502,519 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     required List<int> viewIndices,
     required int viewerCursor,
   }) {
-    final pageCount = pages.length;
-    final note = _designerNoteFor(pages, safeIndex);
-    final name = _programPageNameFor(pages, safeIndex);
-    final origin = _programOriginFor(pages, safeIndex);
-    final editPos = editingIndices.indexOf(safeIndex);
-    final hidden = _hiddenPages.contains(safeIndex);
-    Widget zoomChip(String label, double? value) => ChoiceChip(
-          label: Text(label, style: const TextStyle(fontSize: 12)),
-          selected: value == null
-              ? _canvasZoom == _CanvasZoom.fit
-              : _canvasZoom == _CanvasZoom.manual &&
-                  (_zoomValue - value).abs() < 0.01,
-          visualDensity: VisualDensity.compact,
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          onSelected: (_) => _setZoom(value),
-        );
-    return [
-      Row(
-        children: [
-          IconButton(
-            key: const Key('studio-back'),
-            tooltip: 'رجوع',
-            onPressed: _busy ? null : () => Navigator.of(context).maybePop(),
-            icon: const Icon(Icons.arrow_forward_rounded),
-          ),
-          Expanded(
-            child: Text(
-              _viewerOpen ? 'عرض المجلة' : 'استوديو المجلة',
-              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+    return SizedBox(
+      key: const Key('studio-right-rail'),
+      width: 284,
+      child: Material(
+        color: Colors.white,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _railHeader(pages.length, savedIndices),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
+                children: _viewerOpen
+                    ? _viewerControls(safeIndex, viewIndices, viewerCursor)
+                    : [
+                        if (widget.programBar != null) ...[
+                          _sectionTitle('برامج العروض'),
+                          widget.programBar!,
+                        ],
+                        ..._pageList(
+                          pages,
+                          safeIndex,
+                          editingIndices,
+                          savedIndices,
+                        ),
+                      ],
+              ),
             ),
+            const Divider(height: 1),
+            _zoomBar(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _railHeader(int pageCount, List<int> savedIndices) {
+    Widget icon(IconData data, String tip, VoidCallback? onTap, {Key? key}) =>
+        IconButton(
+          key: key,
+          tooltip: tip,
+          onPressed: onTap,
+          icon: Icon(data, size: 20),
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+        );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 10, 6, 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              icon(
+                Icons.arrow_forward_rounded,
+                'رجوع',
+                _busy ? null : () => Navigator.of(context).maybePop(),
+                key: const Key('studio-back'),
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  _viewerOpen ? 'عرض وتصدير' : 'استوديو المجلة',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w900, fontSize: 15),
+                ),
+              ),
+              icon(Icons.undo_rounded, 'تراجع (Ctrl+Z)',
+                  _canUndo ? _undo : null),
+              icon(Icons.redo_rounded, 'تقدم (Ctrl+Y)',
+                  _canRedo ? _redo : null),
+              icon(
+                Icons.keyboard_double_arrow_right_rounded,
+                'طي اللوحة',
+                () => setState(() => _rightCollapsed = true),
+              ),
+            ],
           ),
-          IconButton(
-            tooltip: 'تراجع (Ctrl+Z)',
-            visualDensity: VisualDensity.compact,
-            onPressed: _canUndo ? _undo : null,
-            icon: const Icon(Icons.undo_rounded),
-          ),
-          IconButton(
-            tooltip: 'تقدم (Ctrl+Y)',
-            visualDensity: VisualDensity.compact,
-            onPressed: _canRedo ? _redo : null,
-            icon: const Icon(Icons.redo_rounded),
-          ),
-          IconButton(
-            tooltip: 'طي اللوحة',
-            visualDensity: VisualDensity.compact,
-            onPressed: () => setState(() => _rightCollapsed = true),
-            icon: const Icon(Icons.chevron_right_rounded),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  key: const Key('studio-save-page'),
+                  onPressed: _busy || _viewerOpen ? null : _saveCurrentPage,
+                  icon: const Icon(Icons.check_circle_outline, size: 18),
+                  label: const Text('حفظ'),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 2,
+                child: _viewerOpen
+                    ? OutlinedButton.icon(
+                        onPressed: () => setState(() => _viewerOpen = false),
+                        icon: const Icon(Icons.edit_rounded, size: 18),
+                        label: const Text('رجوع للتحرير'),
+                      )
+                    : FilledButton.tonalIcon(
+                        key: const Key('studio-open-viewer'),
+                        onPressed: pageCount == 0
+                            ? null
+                            : () => _openViewer(savedIndices),
+                        icon: const Icon(Icons.auto_stories_rounded, size: 18),
+                        label: const Text('عرض وتصدير'),
+                      ),
+              ),
+            ],
           ),
         ],
       ),
-      if (!_viewerOpen) ...[
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton.icon(
-                key: const Key('studio-save-page'),
-                onPressed: _busy ? null : _saveCurrentPage,
-                icon: const Icon(Icons.check_circle_outline, size: 18),
-                label: const Text('حفظ'),
+    );
+  }
+
+  String _pageRowLabel(List<_FlyerPageModel> pages, int i) {
+    final p = pages[i];
+    if (p.isCover) return 'الغلاف';
+    final name = _programPageNameFor(pages, i);
+    if (p.isPromoBlank) {
+      if (_brandConfig(i).layout == PromoBrandPageLayout.fullBrand) {
+        return 'تصميم شركة';
+      }
+      return name ?? p.categoryLabel ?? 'صفحة فارغة';
+    }
+    final base = name ??
+        (p.programPage != null ? 'صفحة ${p.programPage}' : 'أصناف');
+    final cont = p.subPage > 0 ? ' • تكملة ${p.subPage}' : '';
+    return '$base$cont (${p.products.length} صنف)';
+  }
+
+  List<Widget> _pageList(
+    List<_FlyerPageModel> pages,
+    int safeIndex,
+    List<int> editingIndices,
+    List<int> savedIndices,
+  ) {
+    final editPos = editingIndices.indexOf(safeIndex);
+    final note = _designerNoteFor(pages, safeIndex);
+    final name = _programPageNameFor(pages, safeIndex);
+    final origin = _programOriginFor(pages, safeIndex);
+    return [
+      _sectionTitle('صفحات المجلة (${pages.length})'),
+      Row(
+        children: [
+          IconButton(
+            tooltip: 'الصفحة السابقة',
+            visualDensity: VisualDensity.compact,
+            onPressed: editPos <= 0 ? null : () => _stepEditing(-1),
+            icon: const Icon(Icons.chevron_right),
+          ),
+          Expanded(
+            child: Center(
+              child: Text(
+                pages.isEmpty ? '—' : 'ص ${safeIndex + 1} / ${pages.length}',
+                style: const TextStyle(fontWeight: FontWeight.w900),
               ),
             ),
-            const SizedBox(width: 6),
-            Expanded(
-              flex: 2,
-              child: FilledButton.tonalIcon(
-                key: const Key('studio-open-viewer'),
-                onPressed: pageCount == 0
-                    ? null
-                    : () => setState(() {
-                          _viewerSavedOnly = savedIndices.isNotEmpty;
-                          _viewerCursor = 0;
-                          _viewerOpen = true;
-                          _stampProductId = null;
-                        }),
-                icon: const Icon(Icons.auto_stories_rounded, size: 18),
-                label: const Text('عرض وتصدير المجلة'),
+          ),
+          IconButton(
+            tooltip: 'الصفحة التالية',
+            visualDensity: VisualDensity.compact,
+            onPressed: editPos < 0 || editPos >= editingIndices.length - 1
+                ? null
+                : () => _stepEditing(1),
+            icon: const Icon(Icons.chevron_left),
+          ),
+        ],
+      ),
+      Row(
+        children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              key: const Key('studio-add-artwork-page'),
+              onPressed: _busy ? null : () => unawaited(_addArtworkPages()),
+              icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+              label: const Text('تصميم شركة',
+                  style: TextStyle(fontSize: 12)),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
               ),
             ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(
-          '${_visibleProducts.length} صنف • قيد التعديل ${editingIndices.length} • محفوظ ${savedIndices.length}',
-          style: TextStyle(fontSize: 11, color: context.palette.muted),
-        ),
-        _sectionTitle('الصفحات'),
-        Row(
-          children: [
-            IconButton(
-              tooltip: 'الصفحة السابقة',
-              onPressed: editPos <= 0 ? null : () => _stepEditing(-1),
-              icon: const Icon(Icons.chevron_right),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: _busy ? null : _insertBlankPromoPage,
+              icon: const Icon(Icons.note_add_outlined, size: 16),
+              label: const Text('صفحة فارغة',
+                  style: TextStyle(fontSize: 12)),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+              ),
             ),
-            Expanded(
-              child: PopupMenuButton<int>(
-                key: const Key('studio-page-jumper'),
-                tooltip: 'الانتقال لصفحة',
-                onSelected: _jumpToPage,
-                itemBuilder: (_) => [
-                  for (var i = 0; i < pageCount; i++)
-                    PopupMenuItem(
-                      value: i,
-                      child: Text(
-                        [
-                          'صفحة ${i + 1}',
-                          if (pages[i].isCover) 'غلاف',
-                          if (_programPageNameFor(pages, i) case final n?) n,
-                          if (_savedPageKeys.contains(_pageSignature(i)))
-                            'محفوظة',
-                          if (_hiddenPages.contains(i)) 'مخفية',
-                        ].join(' • '),
-                        style: TextStyle(
-                          fontWeight: i == safeIndex
-                              ? FontWeight.w900
-                              : FontWeight.w500,
-                        ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      for (var i = 0; i < pages.length; i++) ...[
+        _pageRow(pages, i, safeIndex, saved: savedIndices.contains(i)),
+        if (i == safeIndex &&
+            pages[i].programPage != null &&
+            (note != null || origin != null))
+          _DesignerNoteBanner(
+            page: pages[i].programPage!,
+            name: name,
+            note: note,
+            origin: origin,
+          ),
+      ],
+    ];
+  }
+
+  Widget _pageRow(
+    List<_FlyerPageModel> pages,
+    int i,
+    int safeIndex, {
+    required bool saved,
+  }) {
+    final active = i == safeIndex;
+    final hidden = _hiddenPages.contains(i);
+    final origin = _programOriginFor(pages, i);
+    Widget act(IconData data, String tip, VoidCallback? onTap,
+            {Color? color}) =>
+        IconButton(
+          tooltip: tip,
+          onPressed: onTap,
+          icon: Icon(data, size: 16, color: onTap == null ? null : color),
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+        );
+    return Container(
+      key: Key('studio-page-row-$i'),
+      margin: const EdgeInsets.only(bottom: 4),
+      decoration: BoxDecoration(
+        color: active ? const Color(0xFFEFF6FF) : null,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: active ? const Color(0xFF2563EB) : const Color(0xFFE5E7EB),
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => _jumpToPage(i),
+        child: Padding(
+          padding: const EdgeInsetsDirectional.fromSTEB(8, 4, 2, 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    'ص ${i + 1}',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 12,
+                      color: active ? const Color(0xFF1D4ED8) : null,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      _pageRowLabel(pages, i),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: hidden ? const Color(0xFF9CA3AF) : null,
+                        decoration: hidden ? TextDecoration.lineThrough : null,
                       ),
                     ),
+                  ),
+                  if (saved)
+                    const Tooltip(
+                      message: 'محفوظة',
+                      child: Icon(Icons.check_circle_rounded,
+                          size: 14, color: Color(0xFF16A34A)),
+                    ),
+                  act(
+                    hidden
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    hidden ? 'إظهار في التصدير' : 'إخفاء من التصدير',
+                    () => _toggleHiddenPage(i),
+                    color: hidden ? const Color(0xFFB45309) : null,
+                  ),
                 ],
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  decoration: BoxDecoration(
-                    border: Border.all(color: context.palette.border),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Column(
-                    children: [
-                      Text(
-                        pageCount == 0
-                            ? '0 / 0'
-                            : 'صفحة ${safeIndex + 1} / $pageCount',
-                        style: const TextStyle(fontWeight: FontWeight.w900),
-                      ),
-                      if (hidden)
-                        const Text(
-                          'مخفية من التصدير',
-                          style: TextStyle(
-                              fontSize: 10, color: Color(0xFFB45309)),
-                        ),
-                    ],
-                  ),
+              ),
+              if (origin != null)
+                Text(
+                  origin,
+                  style: TextStyle(
+                      fontSize: 10, color: context.palette.muted),
                 ),
-              ),
-            ),
-            IconButton(
-              tooltip: 'الصفحة التالية',
-              onPressed: editPos < 0 || editPos >= editingIndices.length - 1
-                  ? null
-                  : () => _stepEditing(1),
-              icon: const Icon(Icons.chevron_left),
-            ),
-          ],
-        ),
-        Wrap(
-          spacing: 4,
-          runSpacing: 4,
-          children: [
-            ActionChip(
-              avatar: const Icon(Icons.note_add_outlined, size: 16),
-              label: const Text('صفحة فارغة', style: TextStyle(fontSize: 11)),
-              visualDensity: VisualDensity.compact,
-              onPressed: _busy ? null : _insertBlankPromoPage,
-            ),
-            ActionChip(
-              avatar: const Icon(Icons.picture_as_pdf_outlined, size: 16),
-              label: const Text('صفحة تصميم شركة',
-                  style: TextStyle(fontSize: 11)),
-              visualDensity: VisualDensity.compact,
-              onPressed: _busy ? null : () => unawaited(_addArtworkPages()),
-            ),
-            ActionChip(
-              avatar: Icon(
-                hidden
-                    ? Icons.visibility_rounded
-                    : Icons.visibility_off_outlined,
-                size: 16,
-              ),
-              label: Text(hidden ? 'إظهار في التصدير' : 'إخفاء من التصدير',
-                  style: const TextStyle(fontSize: 11)),
-              visualDensity: VisualDensity.compact,
-              onPressed:
-                  pageCount == 0 ? null : () => _toggleHiddenPage(safeIndex),
-            ),
-            ActionChip(
-              avatar: const Icon(Icons.delete_outline_rounded,
-                  size: 16, color: Color(0xFFDC2626)),
-              label: const Text('حذف الصفحة',
-                  style: TextStyle(fontSize: 11, color: Color(0xFFDC2626))),
-              visualDensity: VisualDensity.compact,
-              onPressed: _busy || pageCount == 0
-                  ? null
-                  : () => unawaited(_confirmDeleteCurrentPage()),
-            ),
-          ],
-        ),
-      ] else ...[
-        SegmentedButton<bool>(
-          segments: const [
-            ButtonSegment(value: true, label: Text('المحفوظ فقط')),
-            ButtonSegment(value: false, label: Text('كل الصفحات')),
-          ],
-          selected: {_viewerSavedOnly},
-          showSelectedIcon: false,
-          onSelectionChanged: (v) => setState(() {
-            _viewerSavedOnly = v.first;
-            _viewerCursor = 0;
-          }),
-        ),
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            IconButton(
-              onPressed: viewerCursor <= 0
-                  ? null
-                  : () => setState(() => _viewerCursor = viewerCursor - 1),
-              icon: const Icon(Icons.chevron_right),
-            ),
-            Expanded(
-              child: Center(
-                child: Text(
-                  '${viewIndices.isEmpty ? 0 : viewerCursor + 1} / ${viewIndices.length}',
-                  style: const TextStyle(fontWeight: FontWeight.w900),
+              if (active && !pages[i].isCover)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    act(
+                      Icons.arrow_upward_rounded,
+                      'تقديم الصفحة',
+                      _canShiftPage(i, -1) ? () => _shiftPage(-1) : null,
+                    ),
+                    act(
+                      Icons.arrow_downward_rounded,
+                      'تأخير الصفحة',
+                      _canShiftPage(i, 1) ? () => _shiftPage(1) : null,
+                    ),
+                    act(
+                      Icons.copy_all_rounded,
+                      'تكرار الصفحة',
+                      _busy ? null : _duplicateCurrentPage,
+                    ),
+                    act(
+                      Icons.delete_outline_rounded,
+                      'حذف الصفحة',
+                      _busy
+                          ? null
+                          : () => unawaited(_confirmDeleteCurrentPage()),
+                      color: const Color(0xFFDC2626),
+                    ),
+                  ],
                 ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _viewerControls(
+    int safeIndex,
+    List<int> viewIndices,
+    int viewerCursor,
+  ) {
+    return [
+      SegmentedButton<bool>(
+        segments: const [
+          ButtonSegment(value: true, label: Text('المحفوظ فقط')),
+          ButtonSegment(value: false, label: Text('كل الصفحات')),
+        ],
+        selected: {_viewerSavedOnly},
+        showSelectedIcon: false,
+        onSelectionChanged: (v) => setState(() {
+          _viewerSavedOnly = v.first;
+          _viewerCursor = 0;
+        }),
+      ),
+      const SizedBox(height: 6),
+      Row(
+        children: [
+          IconButton(
+            onPressed: viewerCursor <= 0
+                ? null
+                : () => setState(() => _viewerCursor = viewerCursor - 1),
+            icon: const Icon(Icons.chevron_right),
+          ),
+          Expanded(
+            child: Center(
+              child: Text(
+                '${viewIndices.isEmpty ? 0 : viewerCursor + 1} / ${viewIndices.length}',
+                style: const TextStyle(fontWeight: FontWeight.w900),
               ),
             ),
-            IconButton(
-              onPressed: viewerCursor >= viewIndices.length - 1
-                  ? null
-                  : () => setState(() => _viewerCursor = viewerCursor + 1),
-              icon: const Icon(Icons.chevron_left),
-            ),
-          ],
-        ),
-        Wrap(
-          spacing: 4,
-          runSpacing: 4,
-          children: [
-            for (var k = 0; k < viewIndices.length; k++)
-              ChoiceChip(
-                label: Text('${viewIndices[k] + 1}'),
-                selected: k == viewerCursor,
-                visualDensity: VisualDensity.compact,
-                onSelected: (_) => setState(() => _viewerCursor = k),
-              ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        FilledButton.icon(
-          onPressed: _busy
-              ? null
-              : () => unawaited(_printMagazine(indices: viewIndices)),
-          icon: const Icon(Icons.print_rounded, size: 18),
-          label: const Text('طباعة المجلة'),
-        ),
-        const SizedBox(height: 6),
-        OutlinedButton.icon(
-          onPressed: _busy
-              ? null
-              : () => unawaited(_downloadPdf(indices: viewIndices)),
-          icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
-          label: const Text('تحميل PDF'),
-        ),
-        const SizedBox(height: 6),
-        OutlinedButton.icon(
-          onPressed: viewIndices.isEmpty
-              ? null
-              : () => _returnPageToEditor(safeIndex),
-          icon: const Icon(Icons.edit_note_rounded, size: 18),
-          label: const Text('إرجاع الصفحة للتعديل'),
-        ),
-        const SizedBox(height: 6),
-        TextButton.icon(
-          onPressed: () => setState(() => _viewerOpen = false),
-          icon: const Icon(Icons.close_fullscreen_rounded, size: 18),
-          label: const Text('العودة للاستوديو'),
-        ),
-      ],
-      _sectionTitle('التكبير'),
+          ),
+          IconButton(
+            onPressed: viewerCursor >= viewIndices.length - 1
+                ? null
+                : () => setState(() => _viewerCursor = viewerCursor + 1),
+            icon: const Icon(Icons.chevron_left),
+          ),
+        ],
+      ),
       Wrap(
         spacing: 4,
         runSpacing: 4,
         children: [
-          zoomChip('ملاءمة', null),
-          zoomChip('100%', 1),
-          zoomChip('125%', 1.25),
-          zoomChip('150%', 1.5),
+          for (var k = 0; k < viewIndices.length; k++)
+            ChoiceChip(
+              label: Text('${viewIndices[k] + 1}'),
+              selected: k == viewerCursor,
+              visualDensity: VisualDensity.compact,
+              onSelected: (_) => setState(() => _viewerCursor = k),
+            ),
         ],
       ),
-      Slider(
-        value: _effectiveZoom.clamp(0.4, 3.0).toDouble(),
-        min: 0.4,
-        max: 3.0,
-        label: '${(_effectiveZoom * 100).round()}%',
-        divisions: 26,
-        onChanged: (v) => _setZoom(v),
+      _sectionTitle('تصدير (بدون الصفحات المخفية)'),
+      FilledButton.icon(
+        onPressed: _busy || viewIndices.isEmpty
+            ? null
+            : () async {
+                await _downloadPdf(indices: viewIndices);
+                await _persistDefaultPeriod();
+              },
+        icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
+        label: const Text('تحميل PDF'),
       ),
-      Text(
-        'Ctrl + عجلة الماوس للتكبير • Space أو زر الماوس الأوسط للتحريك',
-        style: TextStyle(fontSize: 10, color: context.palette.muted),
+      const SizedBox(height: 6),
+      FilledButton.tonalIcon(
+        onPressed: _busy || viewIndices.isEmpty
+            ? null
+            : () async {
+                await _downloadAllPng();
+                await _persistDefaultPeriod();
+              },
+        icon: const Icon(Icons.download_rounded, size: 18),
+        label: const Text('تحميل الصور PNG'),
       ),
-      if (!_viewerOpen && widget.programBar != null)
-        ExpansionTile(
-          tilePadding: EdgeInsets.zero,
-          childrenPadding: EdgeInsets.zero,
-          title: const Text(
-            'برامج المجلة',
-            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
-          ),
-          children: [widget.programBar!],
-        ),
-      if (!_viewerOpen &&
-          pageCount > 0 &&
-          pages[safeIndex].programPage != null &&
-          (note != null || name != null || origin != null))
-        _DesignerNoteBanner(
-          page: pages[safeIndex].programPage!,
-          name: name,
-          note: note,
-          origin: origin,
-        ),
+      const SizedBox(height: 6),
+      OutlinedButton.icon(
+        onPressed: _busy || viewIndices.isEmpty
+            ? null
+            : () async {
+                await _printMagazine(indices: viewIndices);
+                await _persistDefaultPeriod();
+              },
+        icon: const Icon(Icons.print_rounded, size: 18),
+        label: const Text('طباعة المجلة'),
+      ),
+      const SizedBox(height: 6),
+      OutlinedButton.icon(
+        onPressed: _busy || viewIndices.isEmpty ? null : _copyCurrent,
+        icon: const Icon(Icons.copy_rounded, size: 18),
+        label: const Text('نسخ صورة الصفحة'),
+      ),
+      const SizedBox(height: 12),
+      OutlinedButton.icon(
+        onPressed:
+            viewIndices.isEmpty ? null : () => _returnPageToEditor(safeIndex),
+        icon: const Icon(Icons.edit_note_rounded, size: 18),
+        label: const Text('إرجاع الصفحة للتعديل'),
+      ),
     ];
+  }
+
+  Widget _zoomBar() {
+    Widget pill(String label, bool selected, VoidCallback onTap) => InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+            decoration: BoxDecoration(
+              color: selected ? const Color(0xFFDBEAFE) : null,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(
+                color:
+                    selected ? const Color(0xFF2563EB) : const Color(0xFFD1D5DB),
+              ),
+            ),
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+            ),
+          ),
+        );
+    bool at(double v) =>
+        _canvasZoom == _CanvasZoom.manual && (_zoomValue - v).abs() < 0.01;
+    return Tooltip(
+      message: 'Ctrl + عجلة الماوس للتكبير • Space أو زر الماوس الأوسط للتحريك',
+      child: Padding(
+        key: const Key('studio-zoom-bar'),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Row(
+          children: [
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: AlignmentDirectional.centerStart,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    pill('ملاءمة', _canvasZoom == _CanvasZoom.fit,
+                        () => _setZoom(null)),
+                    const SizedBox(width: 4),
+                    pill('100%', at(1), () => _setZoom(1)),
+                    const SizedBox(width: 4),
+                    pill('125%', at(1.25), () => _setZoom(1.25)),
+                  ],
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'تصغير',
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              onPressed: () =>
+                  _setZoom((_effectiveZoom - 0.1).clamp(0.4, 3.0).toDouble()),
+              icon: const Icon(Icons.remove_rounded, size: 18),
+            ),
+            Text(
+              '${(_effectiveZoom * 100).round()}%',
+              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+            ),
+            IconButton(
+              tooltip: 'تكبير',
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              onPressed: () =>
+                  _setZoom((_effectiveZoom + 0.1).clamp(0.4, 3.0).toDouble()),
+              icon: const Icon(Icons.add_rounded, size: 18),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   // ─────────────────────── Inspector tabs ───────────────────────
@@ -7598,9 +8081,21 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   List<Widget> _pageLayoutTab(int page, bool canEditPage) {
     final layout = _layoutOfPage(page);
     final o = _pageOverrides[page];
+    final freeform = o?.freeform ?? false;
     final gap = o?.gridGap ?? _style.gridGap;
     final badge = o?.priceBadgeStyle ?? _style.priceBadgeStyle;
-    final hidden = _hiddenPages.contains(page);
+    final cols = _bentoColsOf(page);
+    Widget gridBtn(String label, bool selected, VoidCallback onTap) =>
+        ChoiceChip(
+          label: Text(
+            label,
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+          ),
+          selected: selected,
+          visualDensity: VisualDensity.compact,
+          onSelected: canEditPage ? (_) => onTap() : null,
+        );
+    bool fixed(PromoFlyerLayout l) => layout == l && !freeform;
     return [
       _scopeToggle(),
       const SizedBox(height: 4),
@@ -7610,43 +8105,30 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             : 'التغييرات تطبق على الصفحة الحالية فقط.',
         style: TextStyle(fontSize: 11, color: context.palette.muted),
       ),
-      _sectionTitle('تخطيط الشبكة'),
+      _sectionTitle('الشبكة والتخطيط'),
       Wrap(
+        key: const Key('studio-grid-buttons'),
         spacing: 6,
         runSpacing: 6,
         children: [
-          for (final l in PromoFlyerLayout.values)
-            ChoiceChip(
-              label: Text(l.label, style: const TextStyle(fontSize: 11)),
-              selected: layout == l && !(o?.freeform ?? false),
-              visualDensity: VisualDensity.compact,
-              onSelected: canEditPage ? (_) => _applyLayoutScoped(l) : null,
-            ),
+          gridBtn('6', fixed(PromoFlyerLayout.large6),
+              () => _applyLayoutScoped(PromoFlyerLayout.large6)),
+          gridBtn('9', fixed(PromoFlyerLayout.standard9),
+              () => _applyLayoutScoped(PromoFlyerLayout.standard9)),
+          gridBtn('12', fixed(PromoFlyerLayout.dense12),
+              () => _applyLayoutScoped(PromoFlyerLayout.dense12)),
+          gridBtn('16', layout.isBento && !freeform && cols == 4,
+              () => _applyBentoPreset('g4x4')),
+          gridBtn('بطل كبير', fixed(PromoFlyerLayout.heroPlus6),
+              () => _applyLayoutScoped(PromoFlyerLayout.heroPlus6)),
+          gridBtn('بطلين', fixed(PromoFlyerLayout.dualPlus6),
+              () => _applyLayoutScoped(PromoFlyerLayout.dualPlus6)),
+          gridBtn('بنتو مرن', layout.isBento && !freeform && cols != 4,
+              () => _applyLayoutScoped(PromoFlyerLayout.bento)),
+          gridBtn('تحريك حر', freeform, () => _setFreeform(!freeform)),
         ],
       ),
-      _sectionTitle('قوالب بنتو جاهزة'),
-      Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: [
-          for (final preset in const [
-            ('centerHero', 'بطل في المنتصف'),
-            ('topHero', 'بطل علوي + شبكة'),
-            ('mixed', 'صفوف مختلطة'),
-            ('g2x3', 'شبكة 2×3'),
-            ('g3x3', 'شبكة 3×3'),
-            ('g3x4', 'شبكة 3×4'),
-            ('g4x4', 'شبكة 4×4'),
-          ])
-            ActionChip(
-              label: Text(preset.$2, style: const TextStyle(fontSize: 11)),
-              visualDensity: VisualDensity.compact,
-              onPressed:
-                  canEditPage ? () => _applyBentoPreset(preset.$1) : null,
-            ),
-        ],
-      ),
-      if (layout.isBento) ...[
+      if (layout.isBento && !freeform) ...[
         const SizedBox(height: 6),
         Row(
           children: [
@@ -7657,33 +8139,48 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                 padding: const EdgeInsetsDirectional.only(start: 4),
                 child: ChoiceChip(
                   label: Text('$c'),
-                  selected: _bentoColsOf(page) == c,
+                  selected: cols == c,
                   visualDensity: VisualDensity.compact,
-                  onSelected: (_) =>
-                      _patchPages((p) => p.copyWith(bentoCols: c)),
+                  onSelected: canEditPage
+                      ? (_) => _patchPages((p) => p.copyWith(bentoCols: c))
+                      : null,
                 ),
               ),
           ],
         ),
+        _accordion('قوالب بنتو جاهزة', [
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final preset in const [
+                ('centerHero', 'بطل في المنتصف'),
+                ('topHero', 'بطل علوي + شبكة'),
+                ('mixed', 'صفوف مختلطة'),
+                ('g2x3', 'شبكة 2×3'),
+                ('g3x3', 'شبكة 3×3'),
+                ('g3x4', 'شبكة 3×4'),
+              ])
+                ActionChip(
+                  label: Text(preset.$2, style: const TextStyle(fontSize: 11)),
+                  visualDensity: VisualDensity.compact,
+                  onPressed:
+                      canEditPage ? () => _applyBentoPreset(preset.$1) : null,
+                ),
+            ],
+          ),
+        ]),
       ],
-      const SizedBox(height: 6),
-      SwitchListTile(
-        dense: true,
-        contentPadding: EdgeInsets.zero,
-        title: const Text('تحريك حر بالكامل'),
-        subtitle: const Text('اسحب الكروت لأي مكان وكبّرها من الركن'),
-        value: o?.freeform ?? false,
-        onChanged: canEditPage ? _setFreeform : null,
-      ),
-      if (o?.freeform ?? false)
+      if (freeform)
         SwitchListTile(
           dense: true,
           contentPadding: EdgeInsets.zero,
           title: const Text('محاذاة لشبكة 8px'),
+          subtitle: const Text('اسحب الكروت لأي مكان وكبّرها من الركن'),
           value: _snapFree,
           onChanged: (v) => setState(() => _snapFree = v),
         ),
-      _sectionTitle('المسافات بين الكروت'),
+      _sectionTitle('المسافات'),
       Wrap(
         spacing: 6,
         children: [
@@ -7711,23 +8208,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             ),
         ],
       ),
-      const SizedBox(height: 8),
-      OutlinedButton.icon(
-        onPressed: () => unawaited(_promptAutoMerge()),
-        icon: const Icon(Icons.auto_awesome_rounded, size: 18),
-        label: Text(_scopeAllPages
-            ? 'دمج الأصناف المتشابهة (كل الصفحات)'
-            : 'دمج الأصناف المتشابهة (هذه الصفحة)'),
-      ),
-      const SizedBox(height: 6),
-      OutlinedButton.icon(
-        key: const Key('studio-hide-page'),
-        onPressed: () => _toggleHiddenPage(page),
-        icon: Icon(
-          hidden ? Icons.visibility_rounded : Icons.visibility_off_outlined,
-          size: 18,
-        ),
-        label: Text(hidden ? 'إظهار الصفحة في التصدير' : 'إخفاء الصفحة من التصدير'),
+      SwitchListTile(
+        key: const Key('studio-category-header'),
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        title: const Text('إظهار عنوان القسم'),
+        subtitle: const Text('اسم القسم أعلى كل صفحة (للمجلة كلها)'),
+        value: _showCategoryHeader,
+        onChanged: (v) => setState(() => _showCategoryHeader = v),
       ),
     ];
   }
@@ -7756,45 +8244,27 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                 _progPageOf[p.id] == pages[page].programPage))
           p,
     ];
+    final canReorder = q.isEmpty && rows.length > 1;
     return [
-      TextField(
-        key: const Key('studio-items-search'),
-        decoration: const InputDecoration(
-          prefixIcon: Icon(Icons.search_rounded, size: 18),
-          hintText: 'بحث في أصناف الصفحة',
-          isDense: true,
-          border: OutlineInputBorder(),
-        ),
-        onChanged: (v) => setState(() => _itemsQuery = v),
-      ),
-      const SizedBox(height: 6),
-      Row(
-        children: [
-          Text('${slots.length} كارت • ${rows.length} صنف',
-              style: const TextStyle(fontSize: 12)),
-          const Spacer(),
-          TextButton(
-            onPressed: _selectAllOnPage,
-            child: const Text('تحديد الكل'),
-          ),
-          TextButton(
-            onPressed: sel.isEmpty ? null : _clearSelection,
-            child: const Text('إلغاء'),
-          ),
-        ],
-      ),
-      for (final item in rows) _itemRow(item, merged),
-      const Divider(),
       Wrap(
         spacing: 6,
         runSpacing: 6,
         children: [
           FilledButton.tonalIcon(
+            key: const Key('studio-merge-selected'),
             onPressed: sel.length >= 2
                 ? () => _mergeProducts(sel.toList())
                 : null,
             icon: const Icon(Icons.merge_rounded, size: 16),
             label: const Text('دمج المحدد'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('studio-merge-similar-page'),
+            onPressed: slots.length < 2
+                ? null
+                : () => unawaited(_promptAutoMergeOnPage()),
+            icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+            label: const Text('دمج المتشابه (الصفحة دي فقط)'),
           ),
           OutlinedButton.icon(
             onPressed: sel.any((id) => _mergeGroupFor(id) != null)
@@ -7808,32 +8278,94 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             label: const Text('فك الدمج'),
           ),
           OutlinedButton.icon(
-            onPressed: sel.isEmpty ? null : _moveSelectionToNewPage,
-            icon: const Icon(Icons.post_add_rounded, size: 16),
-            label: const Text('نقل لصفحة جديدة'),
-          ),
-          OutlinedButton.icon(
-            onPressed:
-                sel.isEmpty ? null : () => unawaited(_promptMoveToPage()),
-            icon: const Icon(Icons.drive_file_move_outline, size: 16),
-            label: const Text('نقل لصفحة موجودة'),
-          ),
-          OutlinedButton.icon(
-            onPressed: sel.isEmpty ? null : _excludeSelected,
-            icon: const Icon(Icons.visibility_off_outlined, size: 16),
-            label: const Text('إخفاء من الصفحة'),
+            key: const Key('studio-split-two'),
+            onPressed: slots.length < 2
+                ? null
+                : () => _splitCurrentPage((slots.length / 2).ceil()),
+            icon: const Icon(Icons.vertical_split_outlined, size: 16),
+            label: const Text('تقسيم الصفحة لصفحتين'),
           ),
         ],
       ),
-      _sectionTitle('تقسيم الصفحة تلقائياً'),
-      Wrap(
-        spacing: 6,
+      if (sel.isNotEmpty) ...[
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 2,
+          children: [
+            TextButton.icon(
+              onPressed: _moveSelectionToNewPage,
+              icon: const Icon(Icons.post_add_rounded, size: 16),
+              label: const Text('نقل لصفحة جديدة'),
+            ),
+            TextButton.icon(
+              onPressed: () => unawaited(_promptMoveToPage()),
+              icon: const Icon(Icons.drive_file_move_outline, size: 16),
+              label: const Text('نقل لصفحة أخرى'),
+            ),
+            TextButton.icon(
+              onPressed: _excludeSelected,
+              icon: const Icon(Icons.visibility_off_outlined, size: 16),
+              label: const Text('إخفاء'),
+            ),
+          ],
+        ),
+      ],
+      const SizedBox(height: 8),
+      TextField(
+        key: const Key('studio-items-search'),
+        decoration: const InputDecoration(
+          prefixIcon: Icon(Icons.search_rounded, size: 18),
+          hintText: 'بحث في أصناف الصفحة',
+          isDense: true,
+          border: OutlineInputBorder(),
+        ),
+        onChanged: (v) => setState(() => _itemsQuery = v),
+      ),
+      const SizedBox(height: 4),
+      Row(
         children: [
-          for (final n in const [9, 12, 16])
-            ActionChip(
-              label: Text('$n صنف لكل صفحة'),
-              visualDensity: VisualDensity.compact,
-              onPressed: () => _splitCurrentPage(n),
+          Expanded(
+            child: Text(
+              '${slots.length} كارت • ${rows.length} صنف',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+          TextButton(
+            onPressed: _selectAllOnPage,
+            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+            child: const Text('تحديد الكل'),
+          ),
+          TextButton(
+            onPressed: sel.isEmpty ? null : _clearSelection,
+            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+            child: const Text('إلغاء'),
+          ),
+        ],
+      ),
+      ReorderableListView(
+        key: const Key('studio-items-list'),
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        buildDefaultDragHandles: false,
+        onReorderItem: (oldIndex, newIndex) {
+          if (!canReorder) return;
+          final ids = [for (final r in rows) r.id];
+          final moved = ids.removeAt(oldIndex);
+          ids.insert(newIndex, moved);
+          if (ids.length < 2) return;
+          if (newIndex == 0) {
+            _reorderItem(moved, ids[1], after: false);
+          } else {
+            _reorderItem(moved, ids[newIndex - 1], after: true);
+          }
+        },
+        children: [
+          for (var k = 0; k < rows.length; k++)
+            KeyedSubtree(
+              key: ValueKey('studio-item-${rows[k].id}'),
+              child: _itemRow(rows[k], k, canReorder: canReorder),
             ),
         ],
       ),
@@ -7853,68 +8385,89 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     ];
   }
 
-  Widget _itemRow(Product item, Map<String, List<Product>> merged) {
+  Widget _itemRow(Product item, int index, {required bool canReorder}) {
     final group = _mergeGroupFor(item.id);
     final checked = _selection.contains(item.id);
+    final focused = _selectedProductId == item.id;
     final offer = _magazineOfferPrice(item);
     final old = _stampPrices(item).oldPrice;
-    return InkWell(
-      onTap: () => setState(() {
-        if (!_selectedIds.remove(item.id)) _selectedIds.add(item.id);
-        if (_selectedProductId != null &&
-            !_selectedIds.contains(_selectedProductId)) {
-          _selectedIds.add(_selectedProductId!);
-        }
-        _selectedProductId =
-            _selectedIds.isEmpty ? null : _selectedIds.last;
-      }),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3),
-        child: Row(
-          children: [
-            Checkbox(
-              value: checked,
-              visualDensity: VisualDensity.compact,
-              onChanged: (_) => setState(() {
-                if (!_selectedIds.remove(item.id)) _selectedIds.add(item.id);
-                _selectedProductId =
-                    _selectedIds.isEmpty ? null : _selectedIds.last;
-              }),
-            ),
-            SizedBox(
-              width: 38,
-              height: 38,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: ProductImage(imageUrl: item.imageUrl, iconSize: 18),
-              ),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    item.name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w700),
+    return Material(
+      color: focused ? const Color(0xFFEFF6FF) : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () {
+          _studioFocusNode.requestFocus();
+          setState(() {
+            _selectedLayerId = null;
+            _selectedIds
+              ..clear()
+              ..add(item.id);
+            _selectedProductId = item.id;
+          });
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(
+            children: [
+              if (canReorder)
+                ReorderableDragStartListener(
+                  index: index,
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 2),
+                    child: Icon(Icons.drag_indicator_rounded,
+                        size: 18, color: Color(0xFF9CA3AF)),
                   ),
-                  Text(
-                    [
-                      offer.toStringAsFixed(2),
-                      if (old != null) 'بدل ${old.toStringAsFixed(2)}',
-                      if (group != null)
-                        group.first == item.id ? 'كارت مدمج' : 'ضمن دمج',
-                    ].join(' • '),
-                    style: const TextStyle(
-                        fontSize: 11, color: Color(0xFFB91C1C)),
-                  ),
-                ],
+                ),
+              Checkbox(
+                value: checked,
+                visualDensity: VisualDensity.compact,
+                onChanged: (_) => setState(() {
+                  if (_selectedIds.isEmpty && _selectedProductId != null) {
+                    _selectedIds.add(_selectedProductId!);
+                  }
+                  if (!_selectedIds.remove(item.id)) {
+                    _selectedIds.add(item.id);
+                  }
+                  _selectedProductId =
+                      _selectedIds.isEmpty ? null : _selectedIds.last;
+                }),
               ),
-            ),
-          ],
+              SizedBox(
+                width: 38,
+                height: 38,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: ProductImage(imageUrl: item.imageUrl, iconSize: 18),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      [
+                        offer.toStringAsFixed(2),
+                        if (old != null) 'بدل ${old.toStringAsFixed(2)}',
+                        if (group != null)
+                          group.first == item.id ? 'كارت مدمج' : 'ضمن دمج',
+                      ].join(' • '),
+                      style: const TextStyle(
+                          fontSize: 11, color: Color(0xFFB91C1C)),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -7961,7 +8514,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           style: TextStyle(fontSize: 11),
         ),
       ),
-      _sectionTitle('العنوان'),
+      _accordion('1. الاسم والوصف', initiallyExpanded: true, [
       TextFormField(
         key: ValueKey('card-title-$primary'),
         initialValue: po.displayName ?? '',
@@ -8047,7 +8600,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           ),
         ],
       ),
-      _sectionTitle('الصورة'),
+      ]),
+      _accordion('2. الصورة والدمج', [
       Wrap(
         spacing: 6,
         runSpacing: 6,
@@ -8174,7 +8728,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           ),
         ),
       ),
-      _sectionTitle('شارة السعر'),
+      ]),
+      _accordion('3. شارة السعر والوزن', [
       Wrap(
         spacing: 4,
         runSpacing: 4,
@@ -8245,7 +8800,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           live: true,
         ),
       ),
-      _sectionTitle('حجم الكارت في الشبكة'),
+      ]),
+      _accordion('4. حجم الكارت', [
       Wrap(
         spacing: 4,
         runSpacing: 4,
@@ -8254,7 +8810,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             ('عادي 1×1', 1, 1),
             ('عريض 2×1', 2, 1),
             ('طويل 1×2', 1, 2),
-            ('بطل كبير 2×2', 2, 2),
+            ('بطل 2×2', 2, 2),
             ('عرض كامل', _bentoColsOf(_currentPage), 1),
           ])
             ChoiceChip(
@@ -8264,9 +8820,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             ),
         ],
       ),
-      const Divider(height: 24),
-      _sectionTitle('أدوات الصنف المتقدمة'),
-      _buildItemTools(),
+      Text(
+        'الكارت يتحول لشبكة بنتو ويعاد ترتيب باقي الكروت تلقائياً.',
+        style: TextStyle(fontSize: 11, color: context.palette.muted),
+      ),
+      ]),
+      _accordion('خيارات متقدمة (الأصناف المحددة)', [_buildItemTools()]),
     ];
   }
 
@@ -8493,31 +9052,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     ];
     final src = _stampSourcePage;
     return [
-      _sectionTitle('إضافة طبقة حرة'),
-      Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: [
-          FilledButton.tonalIcon(
-            key: const Key('layer-add-text'),
-            onPressed: _addTextLayer,
-            icon: const Icon(Icons.text_fields_rounded, size: 16),
-            label: const Text('إضافة نص'),
-          ),
-          FilledButton.tonalIcon(
-            key: const Key('layer-add-price'),
-            onPressed: _addFreePriceLayer,
-            icon: const Icon(Icons.sell_outlined, size: 16),
-            label: const Text('إضافة سعر حر'),
-          ),
-          FilledButton.tonalIcon(
-            key: const Key('layer-add-image'),
-            onPressed: () => unawaited(_addImageLayer()),
-            icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
-            label: const Text('إضافة صورة/شارة'),
-          ),
-        ],
-      ),
       if (layers.isNotEmpty) ...[
         _sectionTitle('طبقات الصفحة (${layers.length}) — الأعلى أولاً'),
         for (final l in layers.reversed)
@@ -8555,7 +9089,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           ),
       ],
       const Divider(height: 22),
-      _sectionTitle('صفحة تصميم شركة جاهز'),
+      const Text(
+        'وضع تصميم الشركة الجاهز وسحب الأسعار',
+        style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+      ),
+      const SizedBox(height: 6),
       FilledButton.icon(
         key: const Key('studio-add-artwork'),
         onPressed: _busy ? null : () => unawaited(_addArtworkPages()),
@@ -8567,8 +9105,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         'كل صفحة من ملف PDF تصبح صفحة مستقلة في المجلة، ثم اسحب الأسعار عليها.',
         style: TextStyle(fontSize: 11, color: context.palette.muted),
       ),
-      const Divider(height: 22),
-      _sectionTitle('سحب الأسعار من صفحة الأصناف'),
+      _sectionTitle('سحب الأسعار من صفحة الأصناف (بدون أخطاء كتابة)'),
       DropdownButtonFormField<int?>(
         key: const Key('stamp-source'),
         initialValue: src != null && sourcePages.contains(src) ? src : null,
@@ -8868,386 +9405,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                         if (_rightCollapsed)
                           _collapsedRail()
                         else
-                        SizedBox(
-                          width: 300,
-                          child: ListView(
-                            key: const Key('studio-right-rail'),
-                            padding: const EdgeInsets.fromLTRB(10, 8, 10, 16),
-                            children: [
-                              ..._commandRail(
-                                pages: pages,
-                                safeIndex: safeIndex,
-                                editingIndices: editingIndices,
-                                savedIndices: savedIndices,
-                                viewIndices: viewIndices,
-                                viewerCursor: viewerCursor,
-                              ),
-                              if (!_viewerOpen) ...[
-                              const Divider(height: 24),
-                              const Text(
-                                'إعدادات المجلة العامة',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 15,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              if (_selectedIds.length >= 2) ...[
-                                const SizedBox(height: 8),
-                                Align(
-                                  alignment: AlignmentDirectional.centerStart,
-                                  child: Chip(
-                                    visualDensity: VisualDensity.compact,
-                                    label: Text(
-                                        'تم تحديد ${_selectedIds.length} أصناف'),
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 14),
-                              Text(
-                                'الثيم',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w900,
-                                  color: palette.muted,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              InkWell(
-                                borderRadius: BorderRadius.circular(10),
-                                onTap: () => unawaited(_openThemeMenu()),
-                                child: Container(
-                                  padding: const EdgeInsets.all(10),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: palette.border),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Container(
-                                        width: 28,
-                                        height: 28,
-                                        decoration: BoxDecoration(
-                                          gradient: LinearGradient(
-                                            colors: [
-                                              _effectivePrimary,
-                                              _theme.secondary,
-                                            ],
-                                          ),
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Text(
-                                          _theme.label,
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w800,
-                                            fontSize: 13,
-                                          ),
-                                        ),
-                                      ),
-                                      const Icon(Icons.expand_more_rounded),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              Align(
-                                alignment: AlignmentDirectional.centerStart,
-                                child: TextButton.icon(
-                                  onPressed: () =>
-                                      unawaited(_openThemeCustomizer()),
-                                  icon:
-                                      const Icon(Icons.tune_rounded, size: 18),
-                                  label: const Text('تخصيص الثيم'),
-                                ),
-                              ),
-                              Text(
-                                'تخطيط الشبكة',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w900,
-                                  color: palette.muted,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              for (final layout in PromoFlyerLayout.values)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 6),
-                                  child: FilterChip(
-                                    label: Text(layout.label),
-                                    selected: _style.layout == layout,
-                                    onSelected: (_) => _setStyle(
-                                      _style.copyWith(layout: layout),
-                                    ),
-                                  ),
-                                ),
-                              const SizedBox(height: 8),
-                              SizedBox(
-                                width: double.infinity,
-                                child: OutlinedButton.icon(
-                                  onPressed: () => setState(
-                                      () => _proportionsOpen = !_proportionsOpen),
-                                  icon: Icon(
-                                    _proportionsOpen
-                                        ? Icons.expand_less_rounded
-                                        : Icons.tune_rounded,
-                                    size: 18,
-                                  ),
-                                  label: const Text('نسب وأحجام'),
-                                ),
-                              ),
-                              AnimatedSize(
-                                duration: const Duration(milliseconds: 200),
-                                curve: Curves.easeOutCubic,
-                                alignment: Alignment.topCenter,
-                                child: _proportionsOpen
-                                    ? Container(
-                                        width: double.infinity,
-                                        margin: const EdgeInsets.only(top: 8),
-                                        padding: const EdgeInsets.fromLTRB(
-                                            8, 8, 8, 4),
-                                        decoration: BoxDecoration(
-                                          color: palette.surface,
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                          border: Border.all(
-                                              color: palette.border),
-                                        ),
-                                        child: _proportionsControls(),
-                                      )
-                                    : const SizedBox(
-                                        width: double.infinity, height: 0),
-                              ),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: [
-                                  for (final gap in PromoGridGap.values)
-                                    ChoiceChip(
-                                      label: Text(gap.label),
-                                      selected: _style.gridGap == gap,
-                                      onSelected: (_) => _setStyle(
-                                        _style.copyWith(gridGap: gap),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 12),
-                              FilterChip(
-                                label: const Text('فصل كل قسم في صفحات مستقلة'),
-                                selected:
-                                    _separateCategoriesByPage && !_flatOrder,
-                                onSelected: (selected) => setState(() {
-                                  _separateCategoriesByPage = selected;
-                                  if (selected) _flatOrder = false;
-                                  _pageIndex = 0;
-                                  _ensureKeys();
-                                }),
-                              ),
-                              const SizedBox(height: 12),
-                              Text(
-                                'تخطيط الصفحة الأولى',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w900,
-                                  color: palette.muted,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              for (final mode
-                                  in PromoMagazinePage1Layout.values)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 6),
-                                  child: FilterChip(
-                                    label: Text(switch (mode) {
-                                      PromoMagazinePage1Layout.standard =>
-                                        'قياسي (هيدر علوي + منتجات)',
-                                      PromoMagazinePage1Layout.halfCover =>
-                                        'نصف صفحة غلاف/هيدر + 6 منتجات',
-                                      PromoMagazinePage1Layout.fullCover =>
-                                        'صفحة غلاف كاملة (منتجات من صفحة 2)',
-                                    }),
-                                    selected: _page1Layout == mode,
-                                    onSelected: (_) => setState(() {
-                                      _page1Layout = mode;
-                                      _pageIndex = 0;
-                                      _ensureKeys();
-                                    }),
-                                  ),
-                                ),
-                              if (_page1Layout ==
-                                      PromoMagazinePage1Layout.fullCover ||
-                                  _page1Layout ==
-                                      PromoMagazinePage1Layout.halfCover) ...[
-                                FilterChip(
-                                  label: const Text(
-                                      'إظهار تاريخ سريان العرض على الغلاف'),
-                                  selected: _showDatesOnCover,
-                                  onSelected: (_) => setState(() =>
-                                      _showDatesOnCover = !_showDatesOnCover),
-                                ),
-                                const SizedBox(height: 6),
-                                FilterChip(
-                                  label:
-                                      const Text('تصميم غلاف جاهز بدون صورة'),
-                                  selected: _preferDesignedCover ||
-                                      (_page1Layout ==
-                                              PromoMagazinePage1Layout
-                                                  .fullCover &&
-                                          _branding.coverBytes == null),
-                                  onSelected: (_) => setState(() {
-                                    _preferDesignedCover =
-                                        !_preferDesignedCover;
-                                    _page1Layout =
-                                        PromoMagazinePage1Layout.fullCover;
-                                    _pageIndex = 0;
-                                    _ensureKeys();
-                                  }),
-                                ),
-                                const SizedBox(height: 8),
-                                TextField(
-                                  controller: _coverTitleCtrl,
-                                  decoration: const InputDecoration(
-                                    labelText: 'عنوان الغلاف',
-                                    border: OutlineInputBorder(),
-                                    isDense: true,
-                                  ),
-                                  onChanged: (_) => setState(() {}),
-                                ),
-                              ],
-                              const SizedBox(height: 12),
-                              Text(
-                                'صور مخصصة',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w900,
-                                  color: palette.muted,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              _BrandingUploadRow(
-                                label: 'رفع صورة هيدر علوي مخصص',
-                                bytes: _branding.headerBytes,
-                                onUpload: () => unawaited(_pickAndSaveSlot(
-                                    PromoMagazineBrandingStore.headerKey)),
-                                onClear: () => unawaited(_clearSlot(
-                                    PromoMagazineBrandingStore.headerKey)),
-                              ),
-                              const SizedBox(height: 6),
-                              _BrandingUploadRow(
-                                label: 'رفع صورة فوتر سفلي مخصصة',
-                                bytes: _branding.footerBytes,
-                                onUpload: () => unawaited(_pickAndSaveSlot(
-                                    PromoMagazineBrandingStore.footerKey)),
-                                onClear: () => unawaited(_clearSlot(
-                                    PromoMagazineBrandingStore.footerKey)),
-                              ),
-                              const SizedBox(height: 6),
-                              _BrandingUploadRow(
-                                label: 'رفع غلاف كامل للمجلة',
-                                bytes: _branding.coverBytes,
-                                onUpload: () => unawaited(_pickAndSaveSlot(
-                                    PromoMagazineBrandingStore.coverKey)),
-                                onClear: () => unawaited(_clearSlot(
-                                    PromoMagazineBrandingStore.coverKey)),
-                              ),
-                              const SizedBox(height: 12),
-                              Text(
-                                'مدة سريان العرض',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w900,
-                                  color: palette.muted,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              FilterChip(
-                                label: const Text('حتى نفاذ الكمية'),
-                                selected: _untilStock,
-                                onSelected: (_) => setState(() {
-                                  _untilStock = true;
-                                  _start = null;
-                                  _end = null;
-                                }),
-                              ),
-                              const SizedBox(height: 8),
-                              OutlinedButton.icon(
-                                onPressed: () => _pickDate(start: true),
-                                icon: const Icon(Icons.event_rounded, size: 18),
-                                label: Text(
-                                  _start == null
-                                      ? 'من تاريخ…'
-                                      : 'من ${DateFormat('dd/MM/yyyy').format(_start!)}',
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              OutlinedButton.icon(
-                                onPressed: () => _pickDate(start: false),
-                                icon: const Icon(Icons.event_available_rounded,
-                                    size: 18),
-                                label: Text(
-                                  _end == null
-                                      ? 'إلى تاريخ…'
-                                      : 'إلى ${DateFormat('dd/MM/yyyy').format(_end!)}',
-                                ),
-                              ),
-                              const SizedBox(height: 16),
-                              FilledButton.icon(
-                                onPressed: _busy || pageCount == 0
-                                    ? null
-                                    : _copyCurrent,
-                                icon: const Icon(Icons.copy_rounded),
-                                label: const Text('نسخ الصورة'),
-                              ),
-                              const SizedBox(height: 8),
-                              FilledButton.tonalIcon(
-                                onPressed: _busy || pageCount == 0
-                                    ? null
-                                    : () async {
-                                        await _downloadAllPng();
-                                        await _persistDefaultPeriod();
-                                      },
-                                icon: const Icon(Icons.download_rounded),
-                                label: const Text('تحميل الصورة'),
-                              ),
-                              const SizedBox(height: 8),
-                              OutlinedButton.icon(
-                                onPressed: _busy || pageCount == 0
-                                    ? null
-                                    : () async {
-                                        await _downloadPdf();
-                                        await _persistDefaultPeriod();
-                                      },
-                                icon: const Icon(Icons.picture_as_pdf_rounded),
-                                label: const Text('تحميل PDF'),
-                              ),
-                              const SizedBox(height: 8),
-                              FilledButton.icon(
-                                onPressed: _busy || pageCount == 0
-                                    ? null
-                                    : () async {
-                                        await _printMagazine();
-                                        await _persistDefaultPeriod();
-                                      },
-                                icon: const Icon(Icons.print_rounded),
-                                label: const Text('طباعة المجلة'),
-                              ),
-                              const SizedBox(height: 8),
-                              OutlinedButton.icon(
-                                onPressed: _busy
-                                    ? null
-                                    : () => unawaited(_confirmDeleteMagazine()),
-                                icon: const Icon(Icons.delete_forever_rounded),
-                                label: const Text('حذف المجلة'),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: const Color(0xFFDC2626),
-                                  side: const BorderSide(
-                                    color: Color(0xFFDC2626),
-                                  ),
-                                ),
-                              ),
-                              ],
-                            ],
+                          _buildRightRail(
+                            pages: pages,
+                            safeIndex: safeIndex,
+                            editingIndices: editingIndices,
+                            savedIndices: savedIndices,
+                            viewIndices: viewIndices,
+                            viewerCursor: viewerCursor,
                           ),
-                        ),
                         VerticalDivider(width: 1, color: palette.border),
                         Expanded(
                           child: pageCount == 0
@@ -9809,7 +9974,22 @@ class _FlyerPage extends StatelessWidget {
                       ),
                     ),
                   ),
-                Expanded(child: _buildProductGrid()),
+                Expanded(child: ClipRect(child: _buildProductGrid())),
+                if (footerBytes != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: Text(
+                        pageLabel,
+                        style: const TextStyle(
+                          color: _titleNavy,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
                 _buildFooterBand(
                   customBytes: footerBytes,
                   customAspect: footerAspect,
@@ -9905,7 +10085,7 @@ class _FlyerPage extends StatelessWidget {
     final packed = _packRows(items, cols, allowHeroSpan: allowHeroSpan);
     final rowCount = packed.length > rows ? packed.length : rows;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
       child: Column(
         children: [
           for (var r = 0; r < rowCount; r++) ...[
@@ -9935,7 +10115,7 @@ class _FlyerPage extends StatelessWidget {
         if (i != heroIndex) products[i],
     ].take(6).toList();
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
       child: Column(
         children: [
           Expanded(
@@ -9977,7 +10157,7 @@ class _FlyerPage extends StatelessWidget {
     final top = products.take(2).toList();
     final tail = products.skip(2).take(6).toList();
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
       child: Column(
         children: [
           Expanded(
@@ -10480,18 +10660,6 @@ class _FlyerPage extends StatelessWidget {
                 width: double.infinity,
                 height: height,
                 gaplessPlayback: true,
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Text(
-                pageLabel,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 12,
-                  shadows: [Shadow(blurRadius: 6, color: Colors.black54)],
-                ),
               ),
             ),
           ],

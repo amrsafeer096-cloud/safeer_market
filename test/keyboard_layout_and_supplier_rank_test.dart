@@ -112,5 +112,58 @@ void main() {
       expect(bundle.pageOf, {'1': 3});
       expect(bundle.pageOrigins, isEmpty);
     });
+
+    test('a 14-item page stays one page in item order', () {
+      final bundle = combineMagazinePrograms([
+        MagazineProgramSource(
+          id: 'a',
+          description: 'x',
+          pageCount: 2,
+          lines: [
+            for (var i = 0; i < 14; i++) line('p1-$i', 1),
+            line('p2-0', 2),
+          ],
+        ),
+      ]);
+      expect(
+        [for (final p in bundle.products) p.id].take(14),
+        [for (var i = 0; i < 14; i++) 'p1-$i'],
+      );
+      expect(bundle.pageOf.values.where((p) => p == 1).length, 14);
+      expect(bundle.pageOf['p2-0'], 2);
+    });
+
+    Map<String, dynamic> row(List<Map<String, dynamic>> items) => {
+          'id': 'x',
+          'description': 'd',
+          'status': 'draft',
+          'draft_payload': {'items': items},
+        };
+    Map<String, dynamic> item(String barcode, [int? page]) => {
+          'barcode': barcode,
+          'name': barcode,
+          'retail_price': 10,
+          'offer_price': 8,
+          if (page != null) 'page_number': page,
+        };
+
+    test('saved page numbers are kept as-is', () {
+      final snap = PromoProgramSnapshot.fromRow(row([
+        for (var i = 0; i < 20; i++) item('$i', i < 15 ? 1 : 2),
+      ]));
+      expect(snap.lines.where((l) => l.pageNumber == 1).length, 15);
+      expect(snap.pageCount, 2);
+    });
+
+    test('legacy programs without pages keep add order on full pages', () {
+      final snap = PromoProgramSnapshot.fromRow(row([
+        for (var i = 0; i < 26; i++) item('$i'),
+      ]));
+      expect([for (final l in snap.lines) l.barcode],
+          [for (var i = 0; i < 26; i++) '$i']);
+      expect([for (final l in snap.lines) l.pageNumber],
+          [for (var i = 0; i < 26; i++) i ~/ 12 + 1]);
+      expect(snap.pageCount, 3);
+    });
   });
 }

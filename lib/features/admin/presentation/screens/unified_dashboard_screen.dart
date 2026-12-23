@@ -62,6 +62,7 @@ import '../widgets/fujitsu_system_receipt_view.dart';
 import '../widgets/invoice_compare_dialog.dart';
 import '../widgets/prep_receipt_sheet.dart';
 import '../../data/promo_program_service.dart';
+import '../widgets/magazine_program_sources.dart';
 import '../widgets/promotional_magazine_generator.dart';
 import '../widgets/item_promo_program_dialog.dart';
 import '../widgets/promo_program_type_dialog.dart';
@@ -5496,29 +5497,37 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
         return;
       }
     } else if (programIds.isNotEmpty) {
-      _toast('جاري تحميل أصناف برامج الترويج…');
+      // Programs open with their own pages (page_number / page_name / order),
+      // never re-paginated by category.
+      _toast('جاري تحميل صفحات برامج الترويج…');
+      final sources = <MagazineProgramSource>[];
       try {
-        final programs =
+        final options =
             await ref.read(adminPromoProgramsFilterProvider.future);
-        final barcodes = _barcodesForSelectedPrograms(programs, programIds);
-        if (barcodes.isEmpty) {
-          if (!mounted) return;
-          _toast('لا توجد أصناف في البرامج المحددة');
-          return;
+        final service = PromoProgramService();
+        for (final option in options) {
+          if (!programIds.contains(option.id)) continue;
+          final snapshot = await service.loadSnapshot(option.id);
+          if (snapshot != null) {
+            sources.add(MagazineProgramSource.fromSnapshot(snapshot));
+          }
         }
-        final rows = await fetchProductsByBarcodes(barcodes);
-        final filtered = _applyExtraFilters(rows, promoBarcodes: barcodes);
-        products = [for (final r in filtered) _asProduct(r)];
       } catch (e) {
         if (!mounted) return;
         _toast('تعذّر تحميل برامج الترويج: $e');
         return;
       }
-      if (products.isEmpty) {
-        if (!mounted) return;
-        _toast('لا توجد أصناف مطابقة لبرامج الترويج المحددة');
+      if (!mounted) return;
+      if (sources.isEmpty) {
+        _toast('لا توجد أصناف في البرامج المحددة');
         return;
       }
+      await showPromotionalMagazineGenerator(
+        context,
+        products: const [],
+        programs: sources,
+      );
+      return;
     } else {
       _toast('جاري تحميل كل العروض…');
       try {

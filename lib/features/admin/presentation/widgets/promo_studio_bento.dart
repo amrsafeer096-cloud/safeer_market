@@ -106,7 +106,7 @@ class _BentoGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
