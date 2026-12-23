@@ -67,10 +67,12 @@ class MagazineProgramSource {
 }
 
 /// Valid program lines as magazine products in page order, plus each
-/// product's program page (1:1 onto magazine pages).
+/// product's program page (1:1 onto magazine pages). Program lines carry no
+/// photo, so [imageUrls] (barcode → `products.image_url`) supplies it.
 ({List<Product> products, Map<String, int> pageOf}) magazineProductsFromLines(
-  List<PromoProgramLine> lines,
-) {
+  List<PromoProgramLine> lines, {
+  Map<String, String> imageUrls = const {},
+}) {
   final products = <Product>[];
   final pageOf = <String, int>{};
   for (final line in PromoProgramPages.inPageOrder(lines)) {
@@ -83,6 +85,7 @@ class MagazineProgramSource {
       name: line.name,
       price: line.retailPrice,
       barcode: line.barcode,
+      imageUrl: imageUrls[line.barcode.trim()],
       discountPrice: line.offerPrice,
       stockQuantity: line.stock,
       unit: line.unit,
@@ -126,8 +129,9 @@ class MagazineProgramBundle {
 /// Lays [programs] out strictly in the given order: program 1's pages, then
 /// program 2's, … each keeping its own page order, names and notes.
 MagazineProgramBundle combineMagazinePrograms(
-  List<MagazineProgramSource> programs,
-) {
+  List<MagazineProgramSource> programs, {
+  Map<String, String> imageUrls = const {},
+}) {
   final products = <Product>[];
   final pageOf = <String, int>{};
   final notes = <int, String>{};
@@ -138,7 +142,8 @@ MagazineProgramBundle combineMagazinePrograms(
   DateTime? start;
   DateTime? end;
   for (final program in programs) {
-    final input = magazineProductsFromLines(program.lines);
+    final input =
+        magazineProductsFromLines(program.lines, imageUrls: imageUrls);
     for (final product in input.products) {
       if (pageOf.containsKey(product.id)) {
         skipped++;

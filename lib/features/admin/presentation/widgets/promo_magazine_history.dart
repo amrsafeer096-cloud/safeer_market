@@ -29,7 +29,16 @@ class _MagazineHistorySnapshot {
     required this.swapMode,
     required this.savedPageKeys,
     required this.branding,
+    this.pageLayers = const {},
+    this.hiddenPages = const {},
+    this.progPageOf = const {},
+    this.progSub = const {},
   });
+
+  final Map<int, List<PromoFreeLayer>> pageLayers;
+  final Set<int> hiddenPages;
+  final Map<String, int> progPageOf;
+  final Map<String, int> progSub;
 
   final List<String> orderedProductIds;
   final Set<String> excludedIds;

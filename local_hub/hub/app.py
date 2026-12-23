@@ -524,6 +524,8 @@ def api_product_prices(
                     "price": row.get("price"),
                     "last_cost": row.get("last_cost"),
                     "stock_quantity": row.get("stock_quantity"),
+                    "image_url": row.get("image_url"),
+                    "pos_item_ean": row.get("pos_item_ean"),
                 }
             )
     return out

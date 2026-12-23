@@ -370,7 +370,89 @@ class PromoProgramService {
   /// and the «المخزون» column of a reopened program). Local Hub (SQLite
   /// mirror) first in hub mode, otherwise / on failure Supabase. Read-only.
   Future<Map<String, ({double price, double? lastCost, int? stock})>>
-      fetchLivePrices(Iterable<String> barcodes) async {
+      fetchLivePrices(Iterable<String> barcodes) => _fetchLivePrices(barcodes);
+
+  /// Product photo (`products.image_url`) per barcode for program lines,
+  /// which carry no image of their own. Local Hub first, then Supabase; a
+  /// barcode without a photo falls back to another barcode of the same
+  /// Fujitsu item ([itemEans]: barcode → ItemEan). Only valid http(s) links.
+  Future<Map<String, String>> fetchImageUrls(
+    Iterable<String> barcodes, {
+    Map<String, String> itemEans = const {},
+  }) async {
+    final wanted = {
+      for (final b in barcodes)
+        if (b.trim().isNotEmpty) b.trim(),
+    }.toList();
+    final out = <String, String>{};
+    if (wanted.isEmpty) return out;
+
+    bool valid(String url) =>
+        RegExp(r'^\s*https?://[^\s/]', caseSensitive: false).hasMatch(url);
+    void put(Map row) {
+      final barcode = '${row['barcode'] ?? ''}'.trim();
+      final url = '${row['image_url'] ?? ''}'.trim();
+      if (barcode.isNotEmpty && valid(url)) out[barcode] = url;
+    }
+
+    final hub = HubApi.instance;
+    var cloudOk = true;
+    if (hub.usable) {
+      try {
+        final rows =
+            await hub.post('/api/products/prices', {'barcodes': wanted});
+        for (final row in (rows as List? ?? const [])) {
+          if (row is Map) put(row);
+        }
+      } catch (_) {}
+      cloudOk = !hub.cloudKnownOffline;
+    }
+    if (!cloudOk) return out;
+
+    const chunk = 150;
+    final missing = [for (final b in wanted) if (!out.containsKey(b)) b];
+    for (var i = 0; i < missing.length; i += chunk) {
+      final part = missing.sublist(
+        i,
+        i + chunk > missing.length ? missing.length : i + chunk,
+      );
+      final rows = await _client
+          .from('products')
+          .select('barcode, image_url')
+          .inFilter('barcode', part);
+      for (final row in List<Map<String, dynamic>>.from(rows)) {
+        put(row);
+      }
+    }
+
+    final eanOf = <String, List<String>>{};
+    for (final b in wanted) {
+      if (out.containsKey(b)) continue;
+      final ean = itemEans[b]?.trim() ?? '';
+      if (ean.isNotEmpty) (eanOf[ean] ??= []).add(b);
+    }
+    final eans = eanOf.keys.toList();
+    for (var i = 0; i < eans.length; i += chunk) {
+      final part =
+          eans.sublist(i, i + chunk > eans.length ? eans.length : i + chunk);
+      final rows = await _client
+          .from('products')
+          .select('pos_item_ean, image_url')
+          .inFilter('pos_item_ean', part)
+          .not('image_url', 'is', null);
+      for (final row in List<Map<String, dynamic>>.from(rows)) {
+        final url = '${row['image_url'] ?? ''}'.trim();
+        if (!valid(url)) continue;
+        for (final b in eanOf['${row['pos_item_ean']}'.trim()] ?? const []) {
+          out.putIfAbsent(b, () => url);
+        }
+      }
+    }
+    return out;
+  }
+
+  Future<Map<String, ({double price, double? lastCost, int? stock})>>
+      _fetchLivePrices(Iterable<String> barcodes) async {
     final wanted = {
       for (final b in barcodes)
         if (b.trim().isNotEmpty) b.trim(),

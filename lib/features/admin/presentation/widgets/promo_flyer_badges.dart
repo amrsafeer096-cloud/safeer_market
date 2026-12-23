@@ -169,7 +169,13 @@ class _FlyerProductCard extends StatelessWidget {
     this.onPanEnd,
     this.onPanCancel,
     this.resizeHandle,
+    this.onPriceDrag,
+    this.onPriceDragEnd,
   });
+
+  /// Selected card in the editor: dragging the price tag moves it.
+  final ValueChanged<Offset>? onPriceDrag;
+  final VoidCallback? onPriceDragEnd;
 
   final Product product;
   final bool compact;
@@ -246,27 +252,39 @@ class _FlyerProductCard extends StatelessWidget {
     final discountPercent = listPrice != null && listPrice > 0
         ? ((listPrice - offerPrice) / listPrice) * 100
         : 0.0;
-    final nameSize =
+    final nameSize = itemOverride?.titleFontSize ??
         (compact ? nameFontSize * 0.9 : nameFontSize).clamp(11.0, 22.0);
     final variants = [
       for (final item in mergedProducts)
         if (item.id.isNotEmpty) item,
     ];
     final merged = variants.length > 1;
+    final hiddenArt = itemOverride?.hiddenVariantIds ?? const <String>[];
+    var artVariants = [
+      for (final item in variants)
+        if (!hiddenArt.contains(item.id)) item,
+    ];
+    if (artVariants.isEmpty && variants.isNotEmpty) {
+      artVariants = [variants.first];
+    }
     final displayName = itemOverride?.displayName?.trim();
     final title = (displayName != null && displayName.isNotEmpty)
         ? displayName
         : merged
             ? mergedMagazineTitle([for (final item in variants) item.name])
             : product.name;
-    final weightLabel =
-        itemOverride?.hideWeightPill == true ? null : _packBadge;
+    final customWeight = itemOverride?.weightText?.trim();
+    final weightLabel = itemOverride?.hideWeightPill == true
+        ? null
+        : ((customWeight != null && customWeight.isNotEmpty)
+            ? customWeight
+            : _packBadge);
     final ribbonText = itemOverride?.ribbon?.trim();
     final showRibbon = ribbonText != null && ribbonText.isNotEmpty;
     final pounds = offerPrice.floor();
     final piasters =
         ((offerPrice - pounds) * 100).round().toString().padLeft(2, '0');
-    final zoom = ((itemOverride?.imageZoom ?? 1) * imageScale).clamp(0.5, 2.0);
+    final zoom = ((itemOverride?.imageZoom ?? 1) * imageScale).clamp(0.5, 2.5);
     final visibleListPrice = itemOverride?.hideOldPrice == true
         ? null
         : (listPrice != null && listPrice > offerPrice ? listPrice : null);
@@ -303,13 +321,26 @@ class _FlyerProductCard extends StatelessWidget {
                 ),
               ]
             : const <BoxShadow>[]);
-    final photo = Transform.scale(
+    final pastedUrl = itemOverride?.imageUrl?.trim();
+    final photoUrl = Product.isValidImageUrl(pastedUrl)
+        ? pastedUrl
+        : (product.hasValidImageUrl ? product.imageUrl : null);
+    Widget photo = Transform.scale(
       scale: zoom.toDouble(),
       alignment: Alignment.bottomCenter,
-      child: merged
+      child: merged && artVariants.length > 1
           ? _MergedVariantArt(
-              products: variants,
+              products: artVariants,
               overrides: variantOverrides,
+            )
+          : merged && artVariants.first.id != product.id
+          ? ProductImage(
+              imageUrl: artVariants.first.hasValidImageUrl
+                  ? artVariants.first.imageUrl
+                  : null,
+              fit: BoxFit.contain,
+              alignment: Alignment.bottomCenter,
+              placeholderBackground: false,
             )
           : (itemOverride?.cutoutBytes != null &&
                   itemOverride!.cutoutBytes!.isNotEmpty)
@@ -327,14 +358,27 @@ class _FlyerProductCard extends StatelessWidget {
                       alignment: Alignment.bottomCenter,
                     )
                   : ProductImage(
-                      imageUrl: product.hasValidImageUrl
-                          ? product.imageUrl
-                          : null,
+                      imageUrl: photoUrl,
                       fit: BoxFit.contain,
                       alignment: Alignment.bottomCenter,
                       placeholderBackground: false,
                     ),
     );
+    final rotation = itemOverride?.imageRotation ?? 0;
+    if (rotation != 0) {
+      photo = Transform.rotate(angle: rotation * math.pi / 180, child: photo);
+    }
+    final ox = itemOverride?.imageOffsetX ?? 0;
+    final oy = itemOverride?.imageOffsetY ?? 0;
+    if (ox != 0 || oy != 0) {
+      photo = FractionalTranslation(translation: Offset(ox, oy), child: photo);
+    }
+    final titleAlign = switch (itemOverride?.titleAlign) {
+      'start' => TextAlign.start,
+      'end' => TextAlign.end,
+      _ => TextAlign.center,
+    };
+    final titleOnTop = itemOverride?.titleOnTop ?? false;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -363,7 +407,21 @@ class _FlyerProductCard extends StatelessWidget {
         }
         final frameLeft = (maxW - frameW) / 2;
         final frameTop = (maxH - frameH) / 2;
-        final priceTag = _OfferPriceBadge(
+        final titleText = Text(
+          title,
+          maxLines: itemOverride?.titleMaxLines ?? 2,
+          overflow: TextOverflow.ellipsis,
+          textAlign: titleAlign,
+          style: TextStyle(
+            fontWeight: (itemOverride?.titleBold ?? true)
+                ? FontWeight.w800
+                : FontWeight.w500,
+            fontSize: nameSize.toDouble(),
+            height: 1.15,
+            color: itemOverride?.titleColor ?? fg,
+          ),
+        );
+        Widget priceTag = _OfferPriceBadge(
           pounds: pounds,
           piasters: piasters,
           oldPrice: visibleListPrice,
@@ -373,7 +431,32 @@ class _FlyerProductCard extends StatelessWidget {
           style: badgeStyle,
           position: badgePosition,
           decor: decor,
+          currency: itemOverride?.currency,
         );
+        final priceScale = itemOverride?.priceScale ?? 1;
+        if (priceScale != 1) {
+          priceTag = Transform.scale(scale: priceScale, child: priceTag);
+        }
+        if (selected && onPriceDrag != null) {
+          priceTag = MouseRegion(
+            cursor: SystemMouseCursors.move,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanUpdate: (d) => onPriceDrag!(d.delta),
+              onPanEnd: (_) => onPriceDragEnd?.call(),
+              child: priceTag,
+            ),
+          );
+        } else {
+          priceTag = IgnorePointer(child: priceTag);
+        }
+        final priceOffset = Offset(
+          itemOverride?.priceOffsetX ?? 0,
+          itemOverride?.priceOffsetY ?? 0,
+        );
+        if (priceOffset != Offset.zero) {
+          priceTag = Transform.translate(offset: priceOffset, child: priceTag);
+        }
         final weightRibbon = weightLabel != null &&
                 _flyerWeightUsesRibbon(weightLabel)
             ? _FlyerWeightRibbon(label: _flyerRibbonLabel(weightLabel))
@@ -415,6 +498,10 @@ class _FlyerProductCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (titleOnTop) ...[
+                        titleText,
+                        const SizedBox(height: 3),
+                      ],
                       Expanded(
                         child: Stack(
                           fit: StackFit.expand,
@@ -486,19 +573,10 @@ class _FlyerProductCard extends StatelessWidget {
                           ],
                         ),
                       ),
-                      const SizedBox(height: 3),
-                      Text(
-                        title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: nameSize.toDouble(),
-                          height: 1.15,
-                          color: fg,
-                        ),
-                      ),
+                      if (!titleOnTop) ...[
+                        const SizedBox(height: 3),
+                        titleText,
+                      ],
                     ],
                   ),
                 ),
@@ -536,7 +614,7 @@ class _FlyerProductCard extends StatelessWidget {
                 child: IgnorePointer(child: weightRibbon),
               ),
             _positionedPriceBadge(
-              IgnorePointer(child: priceTag),
+              priceTag,
               badgePosition,
               maxW: maxW,
               maxH: maxH,
@@ -595,7 +673,17 @@ class _OfferPriceBadge extends StatelessWidget {
     required this.style,
     required this.position,
     required this.decor,
+    this.currency,
   });
+
+  /// `EGP` (default), `ج.م`, or `none`.
+  final String? currency;
+
+  String? get _currencyLabel => switch (currency) {
+        'none' => null,
+        null || '' => 'EGP',
+        final other => other,
+      };
 
   final int pounds;
   final String piasters;
@@ -799,6 +887,127 @@ class _OfferPriceBadge extends StatelessWidget {
               : const SizedBox.shrink(),
           hideBottom: !_showOld,
         );
+      case PromoPriceBadgeStyle.classicSafeerSplit:
+        return _split(
+          radius: 8,
+          top: _showOld
+              ? _struck(
+                  oldPrice!.toStringAsFixed(2),
+                  const Color(0xFF0F172A),
+                  11 * _s,
+                )
+              : null,
+          topDecoration: BoxDecoration(
+            color: Colors.white,
+            border: Border.all(color: const Color(0xFFE31E24), width: 1.4),
+          ),
+          bottomColor: const Color(0xFFE31E24),
+          offer: _offer(
+            color: Colors.white,
+            integer: 22 * _s,
+            fraction: 12 * _s,
+            egpBeside: true,
+          ),
+        );
+      case PromoPriceBadgeStyle.circular:
+        final d = 74 * _s;
+        return Container(
+          width: d,
+          height: d,
+          decoration: const BoxDecoration(
+            color: Color(0xFFE31E24),
+            shape: BoxShape.circle,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black26,
+                blurRadius: 4,
+                offset: Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_showOld)
+                _struck(
+                  oldPrice!.toStringAsFixed(2),
+                  const Color(0xFFFFE4E6),
+                  10 * _s,
+                ),
+              if (_showOld) SizedBox(height: 2 * _s),
+              _offer(
+                color: Colors.white,
+                integer: 22 * _s,
+                fraction: 11 * _s,
+                egpAbove: true,
+              ),
+            ],
+          ),
+        );
+      case PromoPriceBadgeStyle.roundedPill:
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_showOld)
+              Container(
+                padding: EdgeInsets.symmetric(
+                  horizontal: 8 * _s,
+                  vertical: 5 * _s,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF3F4F6),
+                  borderRadius: BorderRadius.horizontal(
+                    left: Radius.circular(999 * _s),
+                  ),
+                ),
+                child: _struck(
+                  oldPrice!.toStringAsFixed(2),
+                  const Color(0xFF6B7280),
+                  11 * _s,
+                ),
+              ),
+            Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: 12 * _s,
+                vertical: 4 * _s,
+              ),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0B3D6E),
+                borderRadius: _showOld
+                    ? BorderRadius.horizontal(
+                        right: Radius.circular(999 * _s),
+                      )
+                    : BorderRadius.circular(999 * _s),
+              ),
+              child: _offer(
+                color: Colors.white,
+                integer: 20 * _s,
+                fraction: 11 * _s,
+                egpBeside: true,
+              ),
+            ),
+          ],
+        );
+      case PromoPriceBadgeStyle.minimal:
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            if (_showOld)
+              _struck(
+                oldPrice!.toStringAsFixed(2),
+                const Color(0xFF374151),
+                12 * _s,
+              ),
+            _offer(
+              color: const Color(0xFFD32F2F),
+              integer: 30 * _s,
+              fraction: 15 * _s,
+              egpBeside: true,
+            ),
+          ],
+        );
     }
   }
 
@@ -870,16 +1079,19 @@ class _OfferPriceBadge extends StatelessWidget {
     bool egpBeside = false,
     bool egpAbove = false,
   }) {
-    final egp = Text(
-      'EGP',
-      style: TextStyle(
-        color: color,
-        fontSize: 7 * _s,
-        fontWeight: FontWeight.w800,
-        height: 1,
-        letterSpacing: 0.3,
-      ),
-    );
+    final label = _currencyLabel;
+    final egp = label == null
+        ? const SizedBox.shrink()
+        : Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: (label == 'EGP' ? 7 : 8) * _s,
+              fontWeight: FontWeight.w800,
+              height: 1,
+              letterSpacing: label == 'EGP' ? 0.3 : 0,
+            ),
+          );
     return Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,

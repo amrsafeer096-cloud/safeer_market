@@ -10,6 +10,12 @@ double _finiteRange(Object? raw, double fallback, double min, double max) {
   return value.clamp(min, max);
 }
 
+double? _optFraction(Object? raw) {
+  final value = raw is num ? raw.toDouble() : null;
+  if (value == null || !value.isFinite) return null;
+  return value.clamp(-0.5, 1.5);
+}
+
 double? _finiteCardScale(Object? raw) {
   final value = raw is num ? raw.toDouble() : null;
   if (value == null || !value.isFinite) return null;
@@ -22,7 +28,10 @@ enum PromoFlyerLayout {
   standard9('9 أصناف قياسي (3×3)', 9, 3, 3),
   dense12('12 صنف مكثف (3×4)', 12, 3, 4),
   heroPlus6('تخطيط مجلة احترافي: 1 بطل كبير + 6 أصناف', 7, 3, 3),
-  dualPlus6('تخطيط مجلة احترافي: 2 أصناف كبار + 6 أصناف', 8, 3, 3);
+  dualPlus6('تخطيط مجلة احترافي: 2 أصناف كبار + 6 أصناف', 8, 3, 3),
+
+  /// Cards keep their own column/row span (`colSpan`/`rowSpan`) and reflow.
+  bento('شبكة بنتو مرنة (أحجام مختلفة لكل كارت)', 12, 3, 4);
 
   const PromoFlyerLayout(this.label, this.capacity, this.cols, this.rowsHint);
 
@@ -33,6 +42,7 @@ enum PromoFlyerLayout {
 
   bool get isProHero => this == heroPlus6;
   bool get isProDual => this == dualPlus6;
+  bool get isBento => this == bento;
 }
 
 /// Supermarket flyer price stickers. Each sticker draws the offer and the
@@ -42,13 +52,25 @@ enum PromoPriceBadgeStyle {
   tiltedBlackPill('ملصق أسود مائل'),
   creamRedBlock('كريمي × أحمر (بلوك عروض)'),
   creamBlackBlock('كريمي × أسود (فاخر)'),
-  redYellowTag('أحمر × أصفر (زاوية دائرية)');
+  redYellowTag('أحمر × أصفر (زاوية دائرية)'),
+  classicSafeerSplit('سفير الكلاسيكي (قسمين)'),
+  circular('دائري'),
+  roundedPill('كبسولة مستديرة'),
+  minimal('شفاف / أرقام فقط');
 
   const PromoPriceBadgeStyle(this.label);
   final String label;
 
   static PromoPriceBadgeStyle parse(String? raw) {
     switch (raw) {
+      case 'classicSafeerSplit':
+        return classicSafeerSplit;
+      case 'circular':
+        return circular;
+      case 'roundedPill':
+        return roundedPill;
+      case 'minimal':
+        return minimal;
       case 'yellowBlueSplit':
       case 'modernRed':
       case 'sidePill':
@@ -179,7 +201,77 @@ class PromoItemOverride {
     this.priceBadgePosition,
     this.hotPrice,
     this.seasonalDecor,
+    this.imageOffsetX = 0,
+    this.imageOffsetY = 0,
+    this.imageRotation = 0,
+    this.priceOffsetX = 0,
+    this.priceOffsetY = 0,
+    this.priceScale = 1,
+    this.titleFontSize,
+    this.titleBold,
+    this.titleAlign,
+    this.titleMaxLines,
+    this.titleColor,
+    this.titleOnTop = false,
+    this.currency,
+    this.weightText,
+    this.hiddenVariantIds = const [],
+    this.imageUrl,
+    this.colSpan,
+    this.rowSpan,
+    this.freeX,
+    this.freeY,
+    this.freeW,
+    this.freeH,
   });
+
+  /// Photo pan inside the card, as a fraction of the photo box (−0.6…0.6).
+  final double imageOffsetX;
+  final double imageOffsetY;
+
+  /// Photo rotation in degrees.
+  final double imageRotation;
+
+  /// Price tag drag offset in card pixels, and its own size (0.5…2.0).
+  final double priceOffsetX;
+  final double priceOffsetY;
+  final double priceScale;
+
+  final double? titleFontSize;
+  final bool? titleBold;
+
+  /// `start` / `center` / `end`; null = centered.
+  final String? titleAlign;
+  final int? titleMaxLines;
+  final Color? titleColor;
+
+  /// Title above the photo instead of below it.
+  final bool titleOnTop;
+
+  /// Currency printed on the price tag: `EGP`, `ج.م`, or `none`.
+  final String? currency;
+
+  /// Custom weight badge text (replaces the auto-detected one).
+  final String? weightText;
+
+  /// Merged card: variant ids whose photo is hidden on the card.
+  final List<String> hiddenVariantIds;
+
+  /// Pasted image link replacing the product photo.
+  final String? imageUrl;
+
+  /// Bento grid span in cells.
+  final int? colSpan;
+  final int? rowSpan;
+
+  /// Freeform placement as fractions of the page grid area.
+  final double? freeX;
+  final double? freeY;
+  final double? freeW;
+  final double? freeH;
+
+  bool get hasFreePlacement =>
+      freeX != null && freeY != null && freeW != null && freeH != null;
 
   final String? displayName;
   final String? ribbon;
@@ -227,6 +319,34 @@ class PromoItemOverride {
     PromoPriceBadgePosition? priceBadgePosition,
     bool? hotPrice,
     PromoSeasonalBadgeDecor? seasonalDecor,
+    double? imageOffsetX,
+    double? imageOffsetY,
+    double? imageRotation,
+    double? priceOffsetX,
+    double? priceOffsetY,
+    double? priceScale,
+    double? titleFontSize,
+    bool? titleBold,
+    String? titleAlign,
+    int? titleMaxLines,
+    Color? titleColor,
+    bool? titleOnTop,
+    String? currency,
+    String? weightText,
+    List<String>? hiddenVariantIds,
+    String? imageUrl,
+    int? colSpan,
+    int? rowSpan,
+    double? freeX,
+    double? freeY,
+    double? freeW,
+    double? freeH,
+    bool clearTitleStyle = false,
+    bool clearCurrency = false,
+    bool clearWeightText = false,
+    bool clearImageUrl = false,
+    bool clearSpan = false,
+    bool clearFree = false,
     bool clearName = false,
     bool clearRibbon = false,
     bool clearImage = false,
@@ -263,10 +383,56 @@ class PromoItemOverride {
       seasonalDecor: clearSeasonalDecor
           ? null
           : (seasonalDecor ?? this.seasonalDecor),
+      imageOffsetX: imageOffsetX ?? this.imageOffsetX,
+      imageOffsetY: imageOffsetY ?? this.imageOffsetY,
+      imageRotation: imageRotation ?? this.imageRotation,
+      priceOffsetX: priceOffsetX ?? this.priceOffsetX,
+      priceOffsetY: priceOffsetY ?? this.priceOffsetY,
+      priceScale: priceScale ?? this.priceScale,
+      titleFontSize:
+          clearTitleStyle ? null : (titleFontSize ?? this.titleFontSize),
+      titleBold: clearTitleStyle ? null : (titleBold ?? this.titleBold),
+      titleAlign: clearTitleStyle ? null : (titleAlign ?? this.titleAlign),
+      titleMaxLines:
+          clearTitleStyle ? null : (titleMaxLines ?? this.titleMaxLines),
+      titleColor: clearTitleStyle ? null : (titleColor ?? this.titleColor),
+      titleOnTop: clearTitleStyle ? false : (titleOnTop ?? this.titleOnTop),
+      currency: clearCurrency ? null : (currency ?? this.currency),
+      weightText: clearWeightText ? null : (weightText ?? this.weightText),
+      hiddenVariantIds: hiddenVariantIds ?? this.hiddenVariantIds,
+      imageUrl: clearImageUrl ? null : (imageUrl ?? this.imageUrl),
+      colSpan: clearSpan ? null : (colSpan ?? this.colSpan),
+      rowSpan: clearSpan ? null : (rowSpan ?? this.rowSpan),
+      freeX: clearFree ? null : (freeX ?? this.freeX),
+      freeY: clearFree ? null : (freeY ?? this.freeY),
+      freeW: clearFree ? null : (freeW ?? this.freeW),
+      freeH: clearFree ? null : (freeH ?? this.freeH),
     );
   }
 
   Map<String, dynamic> toJson() => {
+        if (imageOffsetX != 0) 'imageOffsetX': imageOffsetX,
+        if (imageOffsetY != 0) 'imageOffsetY': imageOffsetY,
+        if (imageRotation != 0) 'imageRotation': imageRotation,
+        if (priceOffsetX != 0) 'priceOffsetX': priceOffsetX,
+        if (priceOffsetY != 0) 'priceOffsetY': priceOffsetY,
+        if (priceScale != 1) 'priceScale': priceScale,
+        if (titleFontSize != null) 'titleFontSize': titleFontSize,
+        if (titleBold != null) 'titleBold': titleBold,
+        if (titleAlign != null) 'titleAlign': titleAlign,
+        if (titleMaxLines != null) 'titleMaxLines': titleMaxLines,
+        if (titleColor != null) 'titleColor': titleColor!.toARGB32(),
+        if (titleOnTop) 'titleOnTop': true,
+        if (currency != null) 'currency': currency,
+        if (weightText != null) 'weightText': weightText,
+        if (hiddenVariantIds.isNotEmpty) 'hiddenVariantIds': hiddenVariantIds,
+        if (imageUrl != null) 'imageUrl': imageUrl,
+        if (colSpan != null) 'colSpan': colSpan,
+        if (rowSpan != null) 'rowSpan': rowSpan,
+        if (freeX != null) 'freeX': freeX,
+        if (freeY != null) 'freeY': freeY,
+        if (freeW != null) 'freeW': freeW,
+        if (freeH != null) 'freeH': freeH,
         if (displayName != null) 'displayName': displayName,
         if (ribbon != null) 'ribbon': ribbon,
         'hideOldPrice': hideOldPrice,
@@ -322,7 +488,36 @@ class PromoItemOverride {
       hideWeightPill: json['hideWeightPill'] == true,
       customImageBytes: img,
       cutoutBytes: cutout,
-      imageZoom: (json['imageZoom'] as num?)?.toDouble() ?? 1.0,
+      imageZoom: _finiteRange(json['imageZoom'], 1.0, 0.5, 2.5),
+      imageOffsetX: _finiteRange(json['imageOffsetX'], 0, -0.6, 0.6),
+      imageOffsetY: _finiteRange(json['imageOffsetY'], 0, -0.6, 0.6),
+      imageRotation: _finiteRange(json['imageRotation'], 0, -180, 180),
+      priceOffsetX: _finiteRange(json['priceOffsetX'], 0, -400, 400),
+      priceOffsetY: _finiteRange(json['priceOffsetY'], 0, -400, 400),
+      priceScale: _finiteRange(json['priceScale'], 1, 0.5, 2.0),
+      titleFontSize: json['titleFontSize'] == null
+          ? null
+          : _finiteRange(json['titleFontSize'], 15, 8, 40),
+      titleBold: json['titleBold'] is bool ? json['titleBold'] as bool : null,
+      titleAlign: json['titleAlign']?.toString(),
+      titleMaxLines: (json['titleMaxLines'] as num?)?.toInt().clamp(1, 4),
+      titleColor: json['titleColor'] is num
+          ? Color((json['titleColor'] as num).toInt())
+          : null,
+      titleOnTop: json['titleOnTop'] == true,
+      currency: json['currency']?.toString(),
+      weightText: json['weightText']?.toString(),
+      hiddenVariantIds: [
+        for (final id in (json['hiddenVariantIds'] as List? ?? const []))
+          '$id',
+      ],
+      imageUrl: json['imageUrl']?.toString(),
+      colSpan: (json['colSpan'] as num?)?.toInt().clamp(1, 12),
+      rowSpan: (json['rowSpan'] as num?)?.toInt().clamp(1, 6),
+      freeX: _optFraction(json['freeX']),
+      freeY: _optFraction(json['freeY']),
+      freeW: _optFraction(json['freeW']),
+      freeH: _optFraction(json['freeH']),
       hero: json['hero'] == true,
       cardBgColor: cardBg,
       isPoppedOut: popOut,
