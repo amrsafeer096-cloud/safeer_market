@@ -48,6 +48,19 @@ def _num(v: Any) -> Optional[float]:
         return None
 
 
+def _supplier_nos_text(v: Any) -> Optional[str]:
+    """`[11, 23]` → `",11,23,"` (matched with LIKE '%,11,%')."""
+    if not isinstance(v, (list, tuple)):
+        return None
+    nos = []
+    for item in v:
+        try:
+            nos.append(str(int(item)))
+        except (TypeError, ValueError):
+            continue
+    return f",{','.join(nos)}," if nos else None
+
+
 def _bool_int(v: Any) -> Optional[int]:
     if v is None:
         return None
@@ -253,6 +266,7 @@ class Mirror:
                     "search_text": build_search_text(
                         r.get("name"), r.get("barcode"), r.get("pos_item_ean")
                     ),
+                    "supplier_nos": _supplier_nos_text(r.get("supplier_nos")),
                     "data_json": raw,
                 }
                 rowid = _upsert_returning_rowid(c, "products", "id", data)
@@ -260,7 +274,28 @@ class Mirror:
                     _fts_put(c, "products_fts", rowid, data["search_text"])
                 changed += 1
         self._last_products_full = time.monotonic()
+        try:
+            self.pull_suppliers()
+        except Exception as exc:  # optional table / older cloud schema
+            print(f"[hub] suppliers pull skipped: {exc}", flush=True)
         return changed
+
+    def pull_suppliers(self) -> int:
+        rows = self.cloud.select_all("app_suppliers", "id, name", order="id")
+        now = utc_now_iso()
+        with self.db.tx() as c:
+            for r in rows:
+                try:
+                    sid = int(r["id"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                c.execute(
+                    "INSERT INTO suppliers(id, name, updated_at) VALUES(?, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET name = excluded.name, "
+                    "updated_at = excluded.updated_at",
+                    (sid, str(r.get("name") or "").strip(), now),
+                )
+        return len(rows)
 
     # ================================================================ staff
     def pull_staff(self) -> int:

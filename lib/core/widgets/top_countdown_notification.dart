@@ -1,3 +1,7 @@
+// keyMessageHandler is the only hook that runs before the focus tree and the
+// text-input channel; HardwareKeyboard handlers cannot stop that dispatch.
+// ignore_for_file: deprecated_member_use
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -38,14 +42,22 @@ enum TopNotificationTone {
 /// countdown. Enter / Numpad Enter / Escape close the newest one.
 ///
 /// Every `HardwareKeyboard` handler sees every key, so other global handlers
-/// must skip keys for which [claimsKey] is true.
+/// must skip keys for which [claimsKey] is true. The focus tree (buttons,
+/// Shortcuts) is shielded here, but a focused text field submits through the
+/// text-input channel: its `onSubmitted` must check [suppressesSubmit].
 class TopCountdownNotification {
   TopCountdownNotification._();
 
   static final _items = ValueNotifier<List<_NotificationItem>>(const []);
   static OverlayEntry? _host;
   static KeyEvent? _consumedEvent;
+  static DateTime? _consumedAt;
   static var _keyHandlerOn = false;
+
+  /// Physical key whose down closed a banner; swallowed until its key-up.
+  static PhysicalKeyboardKey? _swallowKey;
+  static KeyMessageHandler? _innerMessageHandler;
+  static var _messageFilterOn = false;
 
   static const maxVisible = 3;
 
@@ -55,6 +67,15 @@ class TopCountdownNotification {
   static bool claimsKey(KeyEvent event) =>
       identical(event, _consumedEvent) ||
       (isShowing && event is KeyDownEvent && _isDismissKey(event));
+
+  /// For text fields' `onSubmitted`: the Enter belongs to a banner (one is
+  /// showing, or one was just closed by a key).
+  static bool get suppressesSubmit {
+    if (isShowing) return true;
+    final at = _consumedAt;
+    return at != null &&
+        DateTime.now().difference(at) < const Duration(milliseconds: 400);
+  }
 
   /// Root overlay of [context]; grab it before an `await` and pass it to
   /// [show] as `overlay`.
@@ -112,6 +133,7 @@ class TopCountdownNotification {
       HardwareKeyboard.instance.addHandler(_onKey);
       _keyHandlerOn = true;
     }
+    _installMessageFilter();
     return item.done.future;
   }
 
@@ -135,10 +157,58 @@ class TopCountdownNotification {
     if (top == null) return false;
     if (event is KeyDownEvent) {
       _consumedEvent = event;
+      _consumedAt = DateTime.now();
+      _swallowKey = event.physicalKey;
       top.dismiss();
     }
     // Swallow the repeat / key-up too so nothing underneath submits.
     return true;
+  }
+
+  static void _installMessageFilter() {
+    if (_messageFilterOn) return;
+    final manager = ServicesBinding.instance.keyEventManager;
+    _innerMessageHandler = manager.keyMessageHandler;
+    manager.keyMessageHandler = _filterMessage;
+    _messageFilterOn = true;
+  }
+
+  static void _maybeRemoveMessageFilter() {
+    if (!_messageFilterOn || _items.value.isNotEmpty || _swallowKey != null) {
+      return;
+    }
+    final manager = ServicesBinding.instance.keyEventManager;
+    if (identical(manager.keyMessageHandler, _filterMessage)) {
+      manager.keyMessageHandler = _innerMessageHandler;
+    }
+    _innerMessageHandler = null;
+    _messageFilterOn = false;
+  }
+
+  /// Keeps the dismissing key away from the focus tree (focused buttons,
+  /// Shortcuts / Actions, Focus.onKeyEvent).
+  static bool _filterMessage(KeyMessage message) {
+    final at = _consumedAt;
+    if (_swallowKey != null &&
+        (at == null ||
+            DateTime.now().difference(at) > const Duration(milliseconds: 1500))) {
+      // Key-up never arrived (e.g. window lost focus): stop swallowing.
+      _swallowKey = null;
+      final inner = _innerMessageHandler;
+      _maybeRemoveMessageFilter();
+      return inner?.call(message) ?? false;
+    }
+    final swallow = _swallowKey;
+    if (swallow != null &&
+        message.events.isNotEmpty &&
+        message.events.every((e) => e.physicalKey == swallow)) {
+      if (message.events.any((e) => e is KeyUpEvent)) {
+        _swallowKey = null;
+        _maybeRemoveMessageFilter();
+      }
+      return true;
+    }
+    return _innerMessageHandler?.call(message) ?? false;
   }
 
   static void _remove(_NotificationItem item) {
@@ -154,6 +224,7 @@ class TopCountdownNotification {
       HardwareKeyboard.instance.removeHandler(_onKey);
       _keyHandlerOn = false;
     }
+    _maybeRemoveMessageFilter();
   }
 }
 

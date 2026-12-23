@@ -433,10 +433,12 @@ def api_search_products(
     category: Optional[str] = Query(None),
     offers: bool = Query(False),
     exact_price: Optional[float] = Query(None, gt=0),
+    supplier: Optional[int] = Query(None, ge=0),
     limit: int = Query(80, ge=1, le=500),
     _staff: dict[str, Any] = Depends(require_staff),
 ) -> list[dict[str, Any]]:
-    """`exact_price`: «بحث بسعر البيع» — retail `price` within ±0.01."""
+    """`exact_price`: «بحث بسعر البيع» — retail `price` within ±0.01.
+    `supplier`: «المورد» — Fujitsu supplier number."""
     h = hub()
     tokens = search_tokens(q)
     fts = h.db.has_fts and bool(tokens)
@@ -468,6 +470,9 @@ def api_search_products(
     if exact_price is not None:
         where.append("ABS(COALESCE(p.price, 0) - ?) < 0.01")
         params.append(float(exact_price))
+    if supplier is not None:
+        where.append("p.supplier_nos LIKE ?")
+        params.append(f"%,{int(supplier)},%")
     first = tokens[0] if tokens else ""
     sql += "WHERE " + " AND ".join(where)
     code = normalize_ar(q)
@@ -508,9 +513,55 @@ def api_product_prices(
                     "barcode": row.get("barcode"),
                     "price": row.get("price"),
                     "last_cost": row.get("last_cost"),
+                    "stock_quantity": row.get("stock_quantity"),
                 }
             )
     return out
+
+
+@app.get("/api/suppliers")
+def api_suppliers(
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> list[dict[str, Any]]:
+    """«المورد» picker: suppliers that have products, with item counts."""
+    h = hub()
+    counts: dict[int, int] = {}
+    for r in h.db.query(
+        "SELECT supplier_nos FROM products WHERE supplier_nos IS NOT NULL"
+    ):
+        for part in str(r["supplier_nos"]).split(","):
+            if part.isdigit():
+                counts[int(part)] = counts.get(int(part), 0) + 1
+    names = {
+        int(r["id"]): str(r["name"] or "").strip()
+        for r in h.db.query("SELECT id, name FROM suppliers")
+    }
+    rows = [
+        {
+            "supplier_no": no,
+            "name": names.get(no) or f"مورد #{no}",
+            "product_count": n,
+        }
+        for no, n in counts.items()
+    ]
+    rows.sort(key=lambda r: r["name"])
+    return rows
+
+
+@app.get("/api/products/by-supplier")
+def api_products_by_supplier(
+    supplier: int = Query(..., ge=0),
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> list[str]:
+    """Barcodes of every product linked to one supplier (read-only)."""
+    return [
+        str(r["barcode"])
+        for r in hub().db.query(
+            "SELECT barcode FROM products "
+            "WHERE supplier_nos LIKE ? AND barcode IS NOT NULL",
+            (f"%,{int(supplier)},%",),
+        )
+    ]
 
 
 @app.get("/api/products/snapshot")

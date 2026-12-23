@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
 import '../../../../core/theme/app_palette.dart';
+import '../../../../core/widgets/top_countdown_notification.dart';
 import '../../../catalog/domain/main_categories.dart';
 import '../../../home/data/models/product_model.dart';
 import '../../../home/domain/entities/product.dart';
@@ -35,7 +36,7 @@ Future<void> showItemPromoProgramDialog(
 
 enum PromoOfferRound { none, ending95, ending50, wholePound }
 
-enum _PopoverKind { filter, category, price }
+enum _PopoverKind { filter, category, price, supplier }
 
 enum _LeaveChoice { saveAndLeave, leave, cancel }
 
@@ -52,6 +53,7 @@ const _tierPastels = <Color>[
 
 const _programCols = <_Col>[
   _Col('الصنف', flex: 3),
+  _Col('المخزون'),
   _Col('البيع'),
   _Col('التكلفة'),
   _Col('العرض', width: 96),
@@ -158,6 +160,16 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
   int _activePage = 1;
   final _pageNotes = <int, String>{};
 
+  /// «صفحة 1 • حلواني» — set by double-clicking a page tab.
+  final _pageNames = <int, String>{};
+  int? _lastTapPage;
+  DateTime? _lastTapAt;
+
+  /// «المورد» filter: chosen supplier and its barcodes.
+  PromoSupplierOption? _supplier;
+  Set<String>? _supplierBarcodes;
+  List<PromoSupplierOption>? _supplierOptions;
+
   /// Unsaved edits since the last «حفظ» / resume.
   bool _isDirty = false;
   bool _loadingSnapshot = false;
@@ -175,6 +187,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
   /// «بحث بسعر البيع»: exact retail price (±0.01), combined with the text.
   double? _priceFilter;
   final _priceLink = LayerLink();
+  final _supplierLink = LayerLink();
   ProductSearchFilterMode _stock = ProductSearchFilterMode.inStock;
   var _offersOnly = false;
   String _unitFilter = 'الكل';
@@ -201,6 +214,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     _tabs = TabController(length: 2, vsync: this);
     _searchCtrl.addListener(_scheduleSearch);
     _descCtrl.addListener(_markDirty);
+    HardwareKeyboard.instance.addHandler(_onEnterAddChecked);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadMeta();
       _warmCache();
@@ -210,6 +224,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onEnterAddChecked);
     _closePopover();
     _searchDebounce?.cancel();
     _tabs.dispose();
@@ -228,6 +243,30 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       node.dispose();
     }
     super.dispose();
+  }
+
+  /// Enter / Numpad Enter with checked items and no text field focused (e.g.
+  /// right after ticking rows) → «إضافة للبرنامج». Text fields keep their own
+  /// onSubmitted (search box / bulk price / line prices).
+  bool _onEnterAddChecked(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent) return false;
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.enter &&
+        key != LogicalKeyboardKey.numpadEnter) {
+      return false;
+    }
+    if (TopCountdownNotification.claimsKey(event)) return false;
+    if (_checked.isEmpty || _busy || _tabs.index != 0) return false;
+    if (_popover != null) return false;
+    if (ModalRoute.of(context)?.isCurrent != true) return false;
+    final focused = FocusManager.instance.primaryFocus?.context;
+    if (focused != null &&
+        (focused.widget is EditableText ||
+            focused.findAncestorWidgetOfExactType<EditableText>() != null)) {
+      return false;
+    }
+    unawaited(_addChecked());
+    return true;
   }
 
   ProductsLocalCache get _cache => ref.read(productsLocalCacheProvider);
@@ -367,14 +406,19 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       for (final line in _lines) {
         if (line.pageNumber > page) line.pageNumber--;
       }
-      final shifted = <int, String>{};
-      for (final entry in _pageNotes.entries) {
-        if (entry.key == page) continue;
-        shifted[entry.key > page ? entry.key - 1 : entry.key] = entry.value;
-      }
+      Map<int, String> shift(Map<int, String> source) => {
+            for (final entry in source.entries)
+              if (entry.key != page)
+                entry.key > page ? entry.key - 1 : entry.key: entry.value,
+          };
+      final notes = shift(_pageNotes);
+      final names = shift(_pageNames);
       _pageNotes
         ..clear()
-        ..addAll(shifted);
+        ..addAll(notes);
+      _pageNames
+        ..clear()
+        ..addAll(names);
       _pageCount--;
       if (_activePage >= page && _activePage > 1) _activePage--;
       _activePage = _activePage.clamp(1, _pageCount);
@@ -389,6 +433,77 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       _isDirty = true;
     });
     _toast('تم نقل «${line.name}» إلى صفحة $page');
+  }
+
+  /// Tab label: «صفحة 1 (5)» or «صفحة 1 • حلواني (5)».
+  String _pageLabel(int page, {int? count}) {
+    final name = _pageNames[page];
+    final base = name == null ? 'صفحة $page' : 'صفحة $page • $name';
+    return count == null ? base : '$base ($count)';
+  }
+
+  /// Double-click on a page tab (no tap delay: two pointer-downs ≤ 350ms).
+  void _onPageTabPointerDown(int page) {
+    final now = DateTime.now();
+    final last = _lastTapAt;
+    final isDouble = _lastTapPage == page &&
+        last != null &&
+        now.difference(last) <= const Duration(milliseconds: 350);
+    _lastTapPage = isDouble ? null : page;
+    _lastTapAt = isDouble ? null : now;
+    if (isDouble && !_busy) unawaited(_renamePage(page));
+  }
+
+  /// Enter saves, Esc cancels, an empty name clears back to «صفحة N».
+  Future<void> _renamePage(int page) async {
+    final current = _pageNames[page] ?? '';
+    final ctrl = TextEditingController(text: current)
+      ..selection = TextSelection(baseOffset: 0, extentOffset: current.length);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('promo-page-rename-dialog'),
+        title: Text('تسمية صفحة $page'),
+        content: SizedBox(
+          width: 320,
+          child: TextField(
+            key: const Key('promo-page-rename-field'),
+            controller: ctrl,
+            autofocus: true,
+            maxLength: 40,
+            decoration: const InputDecoration(
+              hintText: 'مثال: حلواني، أطياب…',
+              helperText: 'اتركه فارغاً للرجوع إلى «صفحة رقم»',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            onSubmitted: (value) => Navigator.pop(ctx, value),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text),
+            child: const Text('حفظ الاسم'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (result == null || !mounted) return;
+    final name = result.trim();
+    if (name == (_pageNames[page] ?? '')) return;
+    setState(() {
+      if (name.isEmpty) {
+        _pageNames.remove(page);
+      } else {
+        _pageNames[page] = name;
+      }
+      _isDirty = true;
+    });
   }
 
   Future<void> _editPageNote(int page) async {
@@ -504,11 +619,12 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     return double.parse((product.price * 0.9).toStringAsFixed(2));
   }
 
+  /// [offer] 0 = «0.00» line, priced inline later (never activated as 0).
   void _rememberLine(Product product, double offer) {
     final barcode = (product.barcode ?? '').trim();
     if (barcode.isEmpty || product.price <= 0) return;
     if (_lines.any((line) => line.barcode == barcode)) return;
-    if (offer <= 0 || offer >= product.price) return;
+    if (offer < 0 || offer >= product.price) return;
     final line = PromoProgramLine(
       barcode: barcode,
       name: product.name,
@@ -524,26 +640,29 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       unit: product.unit,
       pageNumber: _activePage,
     );
-    if (line.isBelowCost) line.acceptedBelowCostOffer = offer;
+    if (offer > 0 && line.isBelowCost) line.acceptedBelowCostOffer = offer;
     _offerCtrls[barcode] = TextEditingController(
-      text: offer.toStringAsFixed(2),
+      text: offer > 0 ? offer.toStringAsFixed(2) : '',
     );
     _lineFocus[barcode] = FocusNode();
     _lines.add(line);
   }
 
-  /// True when at least one line was added.
+  /// True when at least one line was added. [zeroPrice]: add at «0.00»
+  /// for inline pricing — no price check and no below-cost dialog.
   Future<bool> _addProducts(
     List<Product> products,
-    double Function(Product product) priceOf,
-  ) async {
+    double Function(Product product) priceOf, {
+    bool zeroPrice = false,
+  }) async {
     final ready = <({Product product, double offer})>[];
     var skipped = 0;
     var duplicates = 0;
     for (final product in products) {
-      final offer = priceOf(product);
+      final offer = zeroPrice ? 0.0 : priceOf(product);
       if ((product.barcode ?? '').isEmpty ||
-          offer <= 0 ||
+          product.price <= 0 ||
+          (!zeroPrice && offer <= 0) ||
           offer >= product.price) {
         skipped++;
         continue;
@@ -562,7 +681,8 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     }
     final below = [
       for (final row in ready)
-        if (row.product.lastCost != null &&
+        if (row.offer > 0 &&
+            row.product.lastCost != null &&
             row.product.lastCost! > 0 &&
             row.offer < row.product.lastCost!)
           row,
@@ -582,7 +702,11 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       _mixedAck = false;
       _isDirty = true;
     });
-    if (skipped > 0) {
+    if (zeroPrice) {
+      _toast('تمت إضافة ${ready.length} صنف لصفحة $_activePage بسعر عرض 0.00 — '
+          'أدخل سعر كل صنف في جدول أصناف البرنامج'
+          '${duplicates > 0 ? ' (تخطي $duplicates صنف موجود بالفعل)' : ''}');
+    } else if (skipped > 0) {
       _toast('تمت الإضافة مع تخطي $skipped صنف لأن سعر العرض ليس أقل من البيع');
     } else if (duplicates > 0) {
       _toast('تمت الإضافة لصفحة $_activePage — تخطي $duplicates صنف موجود '
@@ -642,7 +766,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     final previous = line.offerPrice;
     if (next <= 0 || next >= line.retailPrice) {
       _toast('سعر العرض يجب أن يكون أقل من سعر البيع');
-      ctrl.text = previous.toStringAsFixed(2);
+      ctrl.text = previous > 0 ? previous.toStringAsFixed(2) : '';
       return;
     }
     final cost = line.lastCost;
@@ -790,7 +914,13 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     final words =
         trimmed.split(RegExp(r'\s+')).where((word) => word.isNotEmpty).toList();
     final out = <Product>[];
+    final supplierBarcodes = _supplier == null ? null : _supplierBarcodes;
+    if (_supplier != null && supplierBarcodes == null) return out;
     for (final product in source) {
+      if (supplierBarcodes != null &&
+          !supplierBarcodes.contains(product.barcode)) {
+        continue;
+      }
       if (!_matchesStock(product) ||
           !_matchesUnit(product) ||
           !matchesExactPrice(product.price, _priceFilter) ||
@@ -811,6 +941,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     final category = _category;
     final broad = _allowEmptyQuery ||
         category != null ||
+        _supplier != null ||
         _priceFilter != null ||
         _offersOnly ||
         _stock == ProductSearchFilterMode.outOfStock ||
@@ -827,7 +958,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     setState(() => _searching = true);
     try {
       List<Product> hits;
-      if (_cache.isReady) {
+      if (_cache.isReady && (_supplier == null || _supplierBarcodes != null)) {
         hits = _filterCatalog(_cache.products, trimmed);
       } else {
         hits = await _service.searchProducts(
@@ -840,6 +971,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
               : MainCategories.querySpellingsFor(category.subCategories),
           allowEmptyQuery: broad,
           exactPrice: _priceFilter,
+          supplierNo: _supplier?.supplierNo,
         );
         hits = [
           for (final product in hits)
@@ -989,6 +1121,11 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     );
   }
 
+  void _submitBulkFromKeyboard() {
+    if (TopCountdownNotification.suppressesSubmit) return;
+    unawaited(_addChecked());
+  }
+
   Future<void> _addChecked() async {
     final selected = _checkedProducts;
     if (selected.isEmpty) {
@@ -997,6 +1134,12 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     }
     final fixed = double.tryParse(_bulkPriceCtrl.text.replaceAll(',', ''));
     final pct = double.tryParse(_bulkPctCtrl.text.replaceAll(',', ''));
+    if (_bulkPriceCtrl.text.trim().isEmpty && _bulkPctCtrl.text.trim().isEmpty) {
+      // Both empty: add at 0.00 and price each line in «أصناف البرنامج».
+      final added = await _addProducts(selected, (_) => 0, zeroPrice: true);
+      if (added && mounted) _resetBulkEntryAndFocusSearch();
+      return;
+    }
     if ((fixed == null || fixed <= 0) && (pct == null || pct <= 0)) {
       _toast('أدخل سعر العرض الموحد أو نسبة الخصم');
       _bulkPriceFocus.requestFocus();
@@ -1130,6 +1273,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
           line.retailPrice = fresh.price;
           touched = true;
         }
+        if (fresh.stock != null) line.stock = fresh.stock!;
         final cost = fresh.lastCost;
         if (cost != null &&
             (line.lastCost == null ||
@@ -1146,6 +1290,27 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
           : 'تم التحقق من أحدث سعر بيع وآخر تكلفة لـ ${live.length} من ${_lines.length} صنف';
     } catch (e) {
       return 'تعذر تحديث الأسعار ($e) — تم الفحص بالأسعار المحفوظة في البرنامج';
+    }
+  }
+
+  /// «المخزون» of a reopened draft / approved program: saved snapshots and
+  /// item rows carry an old (or no) stock, so read it live. Not an edit.
+  Future<void> _refreshLineStock() async {
+    if (_lines.isEmpty) return;
+    final wanted = [for (final line in _lines) line];
+    try {
+      final live = await _service.fetchLivePrices(
+        wanted.map((line) => line.barcode),
+      );
+      if (!mounted) return;
+      setState(() {
+        for (final line in wanted) {
+          final stock = live[line.barcode]?.stock;
+          if (stock != null) line.stock = stock;
+        }
+      });
+    } catch (_) {
+      // Keep the saved values; the audit gate refreshes again before approval.
     }
   }
 
@@ -1274,6 +1439,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
         items: _lines,
         pageCount: _pageCount,
         pageNotes: _pageNotes,
+        pageNames: _pageNames,
         editedBy: _actorName,
       );
       if (!mounted) return false;
@@ -1459,6 +1625,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       initialEnd: _combine(_endDate, _endTime),
       programPageOf: input.pageOf,
       programPageNotes: Map<int, String>.from(_pageNotes),
+      programPageNames: Map<int, String>.from(_pageNames),
     );
   }
 
@@ -1477,6 +1644,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       initialEnd: program.endAt,
       programPageOf: input.pageOf,
       programPageNotes: program.pageNotes,
+      programPageNames: program.pageNames,
     );
   }
 
@@ -1509,6 +1677,9 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       _pageNotes
         ..clear()
         ..addAll(snapshot.pageNotes);
+      _pageNames
+        ..clear()
+        ..addAll(snapshot.pageNames);
       _pageCount = snapshot.pageCount;
       _activePage = 1;
       _descCtrl.text = snapshot.description;
@@ -1548,6 +1719,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
         return;
       }
       setState(() => _applySnapshot(snapshot, asCopy: !snapshot.isEditable));
+      unawaited(_refreshLineStock());
       _tabs.animateTo(0);
       _toast(snapshot.isEditable
           ? 'تم فتح المسودة — ${snapshot.pageCount} صفحة • '
@@ -1915,12 +2087,22 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
           key: const Key('promo-search-field'),
           controller: _searchCtrl,
           focusNode: _searchFocus,
+          onSubmitted: (_) {
+            if (TopCountdownNotification.suppressesSubmit) {
+              _searchFocus.requestFocus();
+            } else if (_checked.isNotEmpty && !_busy) {
+              unawaited(_addChecked());
+            } else {
+              _searchFocus.requestFocus();
+            }
+          },
           decoration: InputDecoration(
             hintText: 'بحث فوري بالاسم أو الباركود أو كود الصنف',
             prefixIcon: const Icon(Icons.search),
             suffixIcon: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                _supplierAnchor(),
                 _priceAnchor(),
                 _filterAnchor(),
                 _categoryAnchor(),
@@ -2063,7 +2245,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
                         inputFormatters: [
                           FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
                         ],
-                        onSubmitted: (_) => unawaited(_addChecked()),
+                        onSubmitted: (_) => _submitBulkFromKeyboard(),
                         style: const TextStyle(fontSize: 13),
                         decoration: const InputDecoration(
                           hintText: 'سعر العرض',
@@ -2084,7 +2266,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
                         inputFormatters: [
                           FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
                         ],
-                        onSubmitted: (_) => unawaited(_addChecked()),
+                        onSubmitted: (_) => _submitBulkFromKeyboard(),
                         style: const TextStyle(fontSize: 13),
                         decoration: const InputDecoration(
                           hintText: 'خصم %',
@@ -2288,7 +2470,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
               child: Text(
                 violationsMode
                     ? 'المخالفات في كل الصفحات'
-                    : 'أنت الآن في صفحة رقم $_activePage',
+                    : 'أنت الآن في ${_pageLabel(_activePage)}',
                 style: TextStyle(
                   fontWeight: FontWeight.w900,
                   fontSize: 12,
@@ -2432,7 +2614,9 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     final selected = page == _activePage;
     final count = _linesOfPage(page).length;
     final note = _pageNotes[page];
-    final chip = Padding(
+    final chip = Listener(
+      onPointerDown: (_) => _onPageTabPointerDown(page),
+      child: Padding(
       padding: const EdgeInsetsDirectional.only(end: 4),
       child: InputChip(
         key: ValueKey('promo-page-$page'),
@@ -2444,19 +2628,30 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
         avatar: note == null
             ? null
             : const Icon(Icons.circle, size: 9, color: Color(0xFFF59E0B)),
-        label: Text(
-          'صفحة $page ($count)',
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+        label: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 220),
+          child: Text(
+            _pageLabel(page, count: count),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+            ),
           ),
         ),
         onDeleted: _pageCount > 1 && !_busy ? () => _deletePage(page) : null,
         deleteIcon: const Icon(Icons.close_rounded, size: 14),
         deleteButtonTooltipMessage: 'حذف الصفحة',
       ),
+      ),
     );
-    return note == null ? chip : Tooltip(message: note, child: chip);
+    return Tooltip(
+      message: note == null
+          ? 'دبل كليك لتسمية الصفحة'
+          : '$note\n(دبل كليك لتسمية الصفحة)',
+      child: chip,
+    );
   }
 
   Widget _programRow(
@@ -2468,7 +2663,9 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     final offer =
         double.tryParse(ctrl.text.replaceAll(',', '')) ?? line.offerPrice;
     line.offerPrice = offer;
-    final invalid = line.offerInvalid;
+    // Added at 0.00 to be priced inline; still blocked by the audit gate.
+    final pending = offer <= 0;
+    final invalid = line.offerInvalid && !pending;
     final below = line.isBelowCost;
     final extreme = _auditOf(line).isExtreme;
     final highlighted = _highlightBarcode == line.barcode;
@@ -2481,7 +2678,9 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       decoration: BoxDecoration(
         color: highlighted
             ? const Color(0xFFDBEAFE)
-            : invalid
+            : pending
+                ? const Color(0xFFFFFBEB)
+                : invalid
                 ? Colors.red.withValues(alpha: 0.06)
                 : below
                     ? const Color(0xFFFEF2F2)
@@ -2509,7 +2708,16 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
                     onPressed: () => _goToLine(line.barcode, line.pageNumber),
                   ),
                 ),
-              if (below || invalid)
+              if (pending)
+                const Tooltip(
+                  message: 'أدخل سعر العرض لهذا الصنف',
+                  child: Icon(
+                    Icons.edit_note_rounded,
+                    color: Color(0xFFD97706),
+                    size: 18,
+                  ),
+                )
+              else if (below || invalid)
                 Tooltip(
                   message: invalid ? 'سعر عرض غير صالح' : 'أقل من التكلفة',
                   child: const Icon(
@@ -2530,6 +2738,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
               Expanded(child: _nameWithBarcode(line.name, line.barcode)),
             ],
           ),
+          _stockPill(line.stock),
           Text(line.retailPrice.toStringAsFixed(2)),
           Text(line.lastCost == null ? '—' : line.lastCost!.toStringAsFixed(2)),
           TextField(
@@ -2545,16 +2754,26 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
               fontSize: 14,
               fontFeatures: [FontFeature.tabularFigures()],
             ),
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               isDense: true,
-              contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-              border: OutlineInputBorder(),
+              hintText: '0.00',
+              filled: pending,
+              fillColor: const Color(0xFFFFF7ED),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              border: const OutlineInputBorder(),
+              enabledBorder: pending
+                  ? const OutlineInputBorder(
+                      borderSide:
+                          BorderSide(color: Color(0xFFF59E0B), width: 1.4),
+                    )
+                  : null,
             ),
             onChanged: (_) => setState(() => _isDirty = true),
             onEditingComplete: () => unawaited(_commitLinePrice(line)),
           ),
-          Text(invalid ? '—' : '${pct.toStringAsFixed(1)}%'),
-          Text(profit == null ? '—' : profit.toStringAsFixed(2)),
+          Text(invalid || pending ? '—' : '${pct.toStringAsFixed(1)}%'),
+          Text(profit == null || pending ? '—' : profit.toStringAsFixed(2)),
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2577,7 +2796,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
                     if (page != line.pageNumber)
                       PopupMenuItem<int>(
                         value: page,
-                        child: Text('صفحة $page'),
+                        child: Text(_pageLabel(page)),
                       ),
                 ],
               ),
@@ -2971,6 +3190,124 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     );
   }
 
+  Future<List<PromoSupplierOption>> _loadSupplierOptions() async {
+    final cached = _supplierOptions;
+    if (cached != null) return cached;
+    final rows = await _service.listSuppliers();
+    if (mounted) _supplierOptions = rows;
+    return rows;
+  }
+
+  /// «المورد»: shows every item of the supplier (even with an empty search
+  /// box); typing then narrows within it, together with the other filters.
+  Future<void> _setSupplier(PromoSupplierOption? supplier) async {
+    _closePopover();
+    if (supplier == null) {
+      setState(() {
+        _supplier = null;
+        _supplierBarcodes = null;
+      });
+      unawaited(_runSearch());
+      return;
+    }
+    setState(() {
+      _supplier = supplier;
+      _supplierBarcodes = null;
+      _searching = true;
+    });
+    try {
+      final barcodes = await _service.fetchSupplierBarcodes(supplier.supplierNo);
+      if (!mounted || _supplier?.supplierNo != supplier.supplierNo) return;
+      setState(() => _supplierBarcodes = barcodes);
+      if (barcodes.isEmpty) _toast('لا توجد أصناف مرتبطة بهذا المورد');
+    } catch (e) {
+      if (!mounted) return;
+      _toast('تعذر تحميل أصناف المورد: $e');
+      setState(() {
+        _supplier = null;
+        _supplierBarcodes = null;
+      });
+    }
+    if (mounted) {
+      setState(() => _searching = false);
+      unawaited(_runSearch());
+    }
+  }
+
+  /// «المورد» chip: searchable picker; active state «المورد: X ×».
+  Widget _supplierAnchor() {
+    final supplier = _supplier;
+    const ink = Color(0xFF3730A3);
+    return CompositedTransformTarget(
+      link: _supplierLink,
+      child: TapRegion(
+        groupId: _popoverGroup,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: Material(
+            color: supplier == null
+                ? Colors.transparent
+                : const Color(0xFFE0E7FF),
+            borderRadius: BorderRadius.circular(999),
+            child: InkWell(
+              key: const Key('promo-supplier-filter'),
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => _openPopover(
+                _PopoverKind.supplier,
+                _supplierLink,
+                _SupplierMenu(
+                  load: _loadSupplierOptions,
+                  selected: supplier?.supplierNo,
+                  onPick: (picked) => unawaited(_setSupplier(picked)),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.local_shipping_outlined,
+                      size: 18,
+                      color: supplier == null ? null : ink,
+                    ),
+                    const SizedBox(width: 4),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 150),
+                      child: Text(
+                        supplier == null
+                            ? 'المورد'
+                            : 'المورد: ${supplier.name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: supplier == null ? null : ink,
+                        ),
+                      ),
+                    ),
+                    if (supplier != null)
+                      InkWell(
+                        key: const Key('promo-supplier-filter-clear'),
+                        onTap: () => unawaited(_setSupplier(null)),
+                        borderRadius: BorderRadius.circular(999),
+                        child: const Padding(
+                          padding: EdgeInsets.all(2),
+                          child:
+                              Icon(Icons.close_rounded, size: 15, color: ink),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _setPriceFilter(double? price) {
     _closePopover();
     setState(() => _priceFilter = price);
@@ -3284,6 +3621,130 @@ class _CategoryMenuState extends State<_CategoryMenu> {
                     onTap: () => widget.onPick(category.id),
                   ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Searchable «المورد» list (Arabic / English name or supplier number).
+class _SupplierMenu extends StatefulWidget {
+  const _SupplierMenu({
+    required this.load,
+    required this.selected,
+    required this.onPick,
+  });
+
+  final Future<List<PromoSupplierOption>> Function() load;
+  final int? selected;
+  final ValueChanged<PromoSupplierOption?> onPick;
+
+  @override
+  State<_SupplierMenu> createState() => _SupplierMenuState();
+}
+
+class _SupplierMenuState extends State<_SupplierMenu> {
+  final _query = TextEditingController();
+  late final Future<List<PromoSupplierOption>> _future = widget.load();
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  bool _matches(PromoSupplierOption s, String q) {
+    if (q.isEmpty) return true;
+    final digits = latinDigits(q);
+    if (RegExp(r'^\d+$').hasMatch(digits)) {
+      return '${s.supplierNo}'.startsWith(digits) ||
+          arabicSearchContains(s.name, q);
+    }
+    return q
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .every((w) => arabicSearchContains(s.name, w));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.text.trim();
+    return SizedBox(
+      width: 300,
+      height: 380,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+            child: TextField(
+              key: const Key('promo-supplier-search'),
+              controller: _query,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'بحث باسم المورد أو رقمه',
+                isDense: true,
+                prefixIcon: Icon(Icons.search, size: 18),
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+          Expanded(
+            child: FutureBuilder<List<PromoSupplierOption>>(
+              future: _future,
+              builder: (context, snap) {
+                if (snap.connectionState != ConnectionState.done) {
+                  return const Center(
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  );
+                }
+                if (snap.hasError) {
+                  return Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text('تعذر تحميل الموردين: ${snap.error}'),
+                  );
+                }
+                final all = snap.data ?? const <PromoSupplierOption>[];
+                final list = [
+                  for (final s in all)
+                    if (_matches(s, q)) s,
+                ];
+                return ListView(
+                  children: [
+                    ListTile(
+                      dense: true,
+                      title: const Text('الكل'),
+                      selected: widget.selected == null,
+                      onTap: () => widget.onPick(null),
+                    ),
+                    if (all.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: Text(
+                          'لا توجد بيانات موردين بعد — تظهر بعد مزامنة الأصناف',
+                        ),
+                      ),
+                    for (final s in list.take(300))
+                      ListTile(
+                        dense: true,
+                        selected: widget.selected == s.supplierNo,
+                        title: Text(
+                          s.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text('#${s.supplierNo}'),
+                        trailing: Text(
+                          '${s.productCount} صنف',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        onTap: () => widget.onPick(s),
+                      ),
+                  ],
+                );
+              },
             ),
           ),
         ],

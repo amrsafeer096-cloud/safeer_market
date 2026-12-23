@@ -355,6 +355,7 @@ Future<void> showPromotionalMagazineGenerator(
   DateTime? initialEnd,
   Map<String, int>? programPageOf,
   Map<int, String> programPageNotes = const {},
+  Map<int, String> programPageNames = const {},
 }) {
   return showDialog<void>(
     context: context,
@@ -365,6 +366,7 @@ Future<void> showPromotionalMagazineGenerator(
       initialEnd: initialEnd,
       programPageOf: programPageOf ?? const {},
       programPageNotes: programPageNotes,
+      programPageNames: programPageNames,
     ),
   );
 }
@@ -424,10 +426,13 @@ class _FlyerPageModel {
 /// Designer-only note for a program page. Lives outside the page's
 /// RepaintBoundary, so PNG / PDF / print never include it.
 class _DesignerNoteBanner extends StatelessWidget {
-  const _DesignerNoteBanner({required this.page, required this.note});
+  const _DesignerNoteBanner({required this.page, this.name, this.note});
 
   final int page;
-  final String note;
+
+  /// «حلواني» from ترويج صنف (page name), if set.
+  final String? name;
+  final String? note;
 
   @override
   Widget build(BuildContext context) {
@@ -447,7 +452,10 @@ class _DesignerNoteBanner extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'ملاحظة للمصمم — صفحة $page: $note',
+              [
+                name == null ? 'صفحة $page' : 'صفحة $page • $name',
+                if (note != null) 'ملاحظة للمصمم: $note',
+              ].join(' — '),
               style: const TextStyle(
                 fontWeight: FontWeight.w800,
                 color: Color(0xFF92400E),
@@ -491,6 +499,7 @@ class _PromoMagazineDialog extends StatefulWidget {
     this.initialEnd,
     this.programPageOf = const {},
     this.programPageNotes = const {},
+    this.programPageNames = const {},
   });
 
   final List<Product> products;
@@ -503,6 +512,9 @@ class _PromoMagazineDialog extends StatefulWidget {
 
   /// Designer notes per program page; shown beside the canvas, never exported.
   final Map<int, String> programPageNotes;
+
+  /// «صفحة 1 • حلواني» names from ترويج صنف; editor only, never exported.
+  final Map<int, String> programPageNames;
 
   @override
   State<_PromoMagazineDialog> createState() => _PromoMagazineDialogState();
@@ -590,7 +602,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     for (final page in widget.programPageOf.values) {
       if (page > last) last = page;
     }
-    for (final page in widget.programPageNotes.keys) {
+    for (final page in [
+      ...widget.programPageNotes.keys,
+      ...widget.programPageNames.keys,
+    ]) {
       if (page > last) last = page;
     }
     final byPage = <int, List<Product>>{};
@@ -615,6 +630,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (page == null) return null;
     final note = widget.programPageNotes[page]?.trim();
     return note == null || note.isEmpty ? null : note;
+  }
+
+  String? _programPageNameFor(List<_FlyerPageModel> pages, int index) {
+    if (index < 0 || index >= pages.length) return null;
+    final page = pages[index].programPage;
+    if (page == null) return null;
+    final name = widget.programPageNames[page]?.trim();
+    return name == null || name.isEmpty ? null : name;
   }
 
   List<Product> get _sortedProducts {
@@ -2568,7 +2591,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             if (!pages[i].isCover)
               SimpleDialogOption(
                 onPressed: () => Navigator.pop(ctx, i),
-                child: Text('صفحة ${i + 1}'),
+                child: Text(
+                  _programPageNameFor(pages, i) == null
+                      ? 'صفحة ${i + 1}'
+                      : 'صفحة ${i + 1} • ${_programPageNameFor(pages, i)}',
+                ),
               ),
         ],
       ),
@@ -6040,11 +6067,16 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                           ),
                                         ),
                                       ),
-                                    if (_designerNoteFor(pages, safeIndex)
-                                        case final note?)
+                                    if (_designerNoteFor(pages, safeIndex) !=
+                                            null ||
+                                        _programPageNameFor(pages, safeIndex) !=
+                                            null)
                                       _DesignerNoteBanner(
                                         page: pages[safeIndex].programPage!,
-                                        note: note,
+                                        name: _programPageNameFor(
+                                            pages, safeIndex),
+                                        note:
+                                            _designerNoteFor(pages, safeIndex),
                                       ),
                                     Expanded(
                                       child: ClipRect(

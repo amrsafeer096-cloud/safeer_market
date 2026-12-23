@@ -1708,6 +1708,10 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   /// Enter: staged review first; otherwise barcode → cart.
   Future<void> _onSubmitted(String text) async {
     if (_suppressSearchSubmit) return;
+    if (TopCountdownNotification.suppressesSubmit) {
+      _searchFocus.requestFocus();
+      return;
+    }
     if (_staged.isNotEmpty) {
       await _barcodeOrReview(text.trim());
       return;

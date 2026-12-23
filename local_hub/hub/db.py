@@ -61,6 +61,13 @@ CREATE TABLE IF NOT EXISTS products (
 );
 CREATE INDEX IF NOT EXISTS products_barcode_idx ON products(barcode);
 
+-- Fujitsu suppliers (Supabase app_suppliers; id = sys_supplier.supplierno).
+CREATE TABLE IF NOT EXISTS suppliers (
+  id INTEGER PRIMARY KEY,
+  name TEXT,
+  updated_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS staff (
   id TEXT PRIMARY KEY,
   name TEXT,
@@ -208,6 +215,8 @@ class HubDB:
                 "deleted_by": "TEXT",
             },
         )
+        # «المورد» filter: ",11,23," so `LIKE '%,11,%'` matches one supplier.
+        self._add_missing_columns(c, "products", {"supplier_nos": "TEXT"})
         try:
             c.executescript(FTS_SCHEMA)
             self.has_fts = True

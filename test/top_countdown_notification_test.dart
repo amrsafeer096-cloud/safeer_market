@@ -1,3 +1,5 @@
+// ignore_for_file: deprecated_member_use
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +34,59 @@ void main() {
     expect(find.text('تنبيه'), findsNothing);
     expect(closed, isTrue);
     expect(TopCountdownNotification.isShowing, isFalse);
+  });
+
+  testWidgets('the dismissing Enter never reaches the focused widget',
+      (tester) async {
+    var enters = 0;
+    final focus = FocusNode();
+    late BuildContext ctx;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(builder: (c) {
+          ctx = c;
+          return Focus(
+            focusNode: focus,
+            autofocus: true,
+            onKeyEvent: (_, event) {
+              if (event is KeyDownEvent &&
+                  event.logicalKey == LogicalKeyboardKey.enter) {
+                enters++;
+              }
+              return KeyEventResult.handled;
+            },
+            child: const SizedBox.expand(),
+          );
+        }),
+      ),
+    ));
+    await tester.pump();
+    final original =
+        ServicesBinding.instance.keyEventManager.keyMessageHandler;
+
+    TopCountdownNotification.show(ctx, title: 'تنبيه');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(TopCountdownNotification.suppressesSubmit, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('تنبيه'), findsNothing);
+    expect(enters, 0);
+    expect(
+      identical(
+        ServicesBinding.instance.keyEventManager.keyMessageHandler,
+        original,
+      ),
+      isTrue,
+    );
+
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 450)),
+    );
+    expect(TopCountdownNotification.suppressesSubmit, isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(enters, 1);
+    focus.dispose();
   });
 
   testWidgets('Enter closes the newest first, then Escape the next',

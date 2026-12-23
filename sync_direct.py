@@ -316,6 +316,32 @@ def _load_last_supplier_costs(cursor) -> dict[str, float]:
     return costs
 
 
+def _load_item_suppliers(cursor) -> dict[str, list[int]]:
+    """Active supplier numbers per ItemEan (``sys_item_suppliers``, read-only)."""
+    out: dict[str, set[int]] = {}
+    try:
+        cursor.execute(
+            """
+            SELECT LTRIM(RTRIM(CAST(itemean AS NVARCHAR(50)))) AS itemean,
+                   supplierno
+            FROM sys_item_suppliers WITH (NOLOCK)
+            WHERE status = 1 AND supplierno IS NOT NULL
+            """
+        )
+        for itemean, supplier_no in cursor.fetchall():
+            ean = str(itemean or "").strip()
+            if not ean:
+                continue
+            try:
+                no = int(supplier_no)
+            except (TypeError, ValueError):
+                continue
+            out.setdefault(ean, set()).add(no)
+    except Exception as exc:
+        print(f"  item supplier lookup skipped: {exc}")
+    return {ean: sorted(nos) for ean, nos in out.items()}
+
+
 def sync_active_with_categories(*, purge_missing: bool = False):
     """Trusty SyncItemCache parity: v_hd_items + Func_ItemBalanceOf + active Fujitsu promos.
 
@@ -537,6 +563,9 @@ def sync_active_with_categories(*, purge_missing: bool = False):
         last_costs = _load_last_supplier_costs(cursor)
         print(f"  last supplier costs: {len(last_costs)} barcodes")
 
+        suppliers_by_ean = _load_item_suppliers(cursor)
+        print(f"  item suppliers: {len(suppliers_by_ean)} items")
+
         data_to_upsert_dict = {}
         for row in item_rows:
             barcode_val = str(row.barcode or "").strip()
@@ -635,6 +664,7 @@ def sync_active_with_categories(*, purge_missing: bool = False):
                 "pieces": pieces,
                 "is_weight_based": is_weighted,
                 "last_cost": last_costs.get(barcode_val),
+                "supplier_nos": suppliers_by_ean.get(itemean) or None,
             }
             data_to_upsert_dict[barcode_val] = item_data
         data_to_upsert = list(data_to_upsert_dict.values())
@@ -665,6 +695,7 @@ def sync_active_with_categories(*, purge_missing: bool = False):
             "offer_price",
             "is_offer",
             "last_cost",
+            "supplier_nos",
         )
         for i in range(0, len(data_to_upsert), batch_size):
             batch = [dict(row) for row in data_to_upsert[i : i + batch_size]]

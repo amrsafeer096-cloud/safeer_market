@@ -92,13 +92,15 @@ class PromoProgramService {
     List<String> categories = const [],
     bool allowEmptyQuery = false,
     double? exactPrice,
+    int? supplierNo,
     int limit = 500,
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty &&
         categories.isEmpty &&
         !allowEmptyQuery &&
-        exactPrice == null) {
+        exactPrice == null &&
+        supplierNo == null) {
       return const [];
     }
     final words =
@@ -122,6 +124,9 @@ class PromoProgramService {
       filter = filter
           .gt('price', exactPrice - promoPriceTolerance)
           .lt('price', exactPrice + promoPriceTolerance);
+    }
+    if (supplierNo != null) {
+      filter = filter.contains('supplier_nos', [supplierNo]);
     }
     if (words.isNotEmpty) {
       if (RegExp(r'^\d{4,}$').hasMatch(trimmed)) {
@@ -185,6 +190,66 @@ class PromoProgramService {
     }
   }
 
+  /// «المورد» picker: suppliers that have products (Local Hub first in hub
+  /// mode, else the `promo_supplier_options` RPC).
+  Future<List<PromoSupplierOption>> listSuppliers() async {
+    final hub = HubApi.instance;
+    if (hub.usable) {
+      try {
+        final rows = await hub.list('/api/suppliers');
+        if (rows.isNotEmpty || hub.cloudKnownOffline) {
+          return [for (final row in rows) PromoSupplierOption.fromJson(row)];
+        }
+      } catch (_) {
+        if (hub.cloudKnownOffline) rethrow;
+      }
+    }
+    final rows = await _client.rpc('promo_supplier_options');
+    return [
+      for (final row in (rows as List? ?? const []))
+        if (row is Map)
+          PromoSupplierOption.fromJson(Map<String, dynamic>.from(row)),
+    ];
+  }
+
+  /// Every barcode linked to [supplierNo] (used to filter the local
+  /// catalog snapshot). Local Hub first in hub mode, else Supabase.
+  Future<Set<String>> fetchSupplierBarcodes(int supplierNo) async {
+    final hub = HubApi.instance;
+    if (hub.usable) {
+      try {
+        final rows = await hub.get(
+          '/api/products/by-supplier',
+          query: {'supplier': '$supplierNo'},
+        );
+        final out = {
+          for (final b in (rows as List? ?? const [])) '$b'.trim(),
+        }..remove('');
+        if (out.isNotEmpty || hub.cloudKnownOffline) return out;
+      } catch (_) {
+        if (hub.cloudKnownOffline) rethrow;
+      }
+    }
+    final out = <String>{};
+    const page = 1000;
+    for (var from = 0; from < 50000; from += page) {
+      final rows = List<Map<String, dynamic>>.from(
+        await _client
+            .from('products')
+            .select('barcode')
+            .contains('supplier_nos', [supplierNo])
+            .order('barcode')
+            .range(from, from + page - 1),
+      );
+      for (final row in rows) {
+        final barcode = '${row['barcode'] ?? ''}'.trim();
+        if (barcode.isNotEmpty) out.add(barcode);
+      }
+      if (rows.length < page) break;
+    }
+    return out;
+  }
+
   /// Statuses whose editor state may still be overwritten by «حفظ».
   static const editableStatuses = {'draft', 'failed'};
 
@@ -199,12 +264,14 @@ class PromoProgramService {
     required List<PromoProgramLine> items,
     required int pageCount,
     required Map<int, String> pageNotes,
+    Map<int, String> pageNames = const {},
     String? editedBy,
   }) async {
     if (!endAt.isAfter(startAt)) {
       throw StateError('تاريخ النهاية يجب أن يكون بعد تاريخ البدء');
     }
     final notes = PromoProgramPages.notesToJson(pageNotes);
+    final names = PromoProgramPages.notesToJson(pageNames);
     final header = <String, dynamic>{
       'prom_type': promTypeItem,
       'description': description.trim(),
@@ -213,10 +280,12 @@ class PromoProgramService {
       'status': 'draft',
       'page_count': pageCount < 1 ? 1 : pageCount,
       'page_notes': notes,
+      'page_names': names,
       'draft_payload': {
         'v': 1,
         'page_count': pageCount < 1 ? 1 : pageCount,
         'page_notes': notes,
+        'page_names': names,
         'items': [for (final line in items) line.toDraftJson()],
       },
       'updated_at': DateTime.now().toUtc().toIso8601String(),
@@ -259,7 +328,10 @@ class PromoProgramService {
     return '${inserted['id']}';
   }
 
+  /// Optional columns: a save retries without them until their migration
+  /// is applied (`page_names` still travels inside `draft_payload`).
   static const _auditColumns = {
+    'page_names',
     'last_edited_by',
     'approved_by',
     'below_cost_override_count',
@@ -284,17 +356,16 @@ class PromoProgramService {
     }
   }
 
-  /// Latest retail `price` and `last_cost` per barcode for the audit gate.
-  /// Local Hub (SQLite mirror) first in hub mode, otherwise / on failure
-  /// Supabase. Read-only.
-  Future<Map<String, ({double price, double? lastCost})>> fetchLivePrices(
-    Iterable<String> barcodes,
-  ) async {
+  /// Latest retail `price`, `last_cost` and stock per barcode (audit gate,
+  /// and the «المخزون» column of a reopened program). Local Hub (SQLite
+  /// mirror) first in hub mode, otherwise / on failure Supabase. Read-only.
+  Future<Map<String, ({double price, double? lastCost, int? stock})>>
+      fetchLivePrices(Iterable<String> barcodes) async {
     final wanted = {
       for (final b in barcodes)
         if (b.trim().isNotEmpty) b.trim(),
     }.toList();
-    final out = <String, ({double price, double? lastCost})>{};
+    final out = <String, ({double price, double? lastCost, int? stock})>{};
     if (wanted.isEmpty) return out;
 
     void put(Map row) {
@@ -304,6 +375,7 @@ class PromoProgramService {
       out[barcode] = (
         price: price,
         lastCost: double.tryParse('${row['last_cost'] ?? ''}'),
+        stock: double.tryParse('${row['stock_quantity'] ?? ''}')?.toInt(),
       );
     }
 
@@ -330,7 +402,7 @@ class PromoProgramService {
       );
       final rows = await _client
           .from('products')
-          .select('barcode, price, last_cost')
+          .select('barcode, price, last_cost, stock_quantity')
           .inFilter('barcode', part);
       for (final row in List<Map<String, dynamic>>.from(rows)) {
         put(row);
@@ -510,6 +582,26 @@ class PromoProgramService {
   }
 }
 
+/// One «المورد» option (Fujitsu supplier number = `app_suppliers.id`).
+class PromoSupplierOption {
+  const PromoSupplierOption({
+    required this.supplierNo,
+    required this.name,
+    this.productCount = 0,
+  });
+
+  factory PromoSupplierOption.fromJson(Map<String, dynamic> json) =>
+      PromoSupplierOption(
+        supplierNo: int.tryParse('${json['supplier_no'] ?? ''}') ?? 0,
+        name: '${json['name'] ?? ''}'.trim(),
+        productCount: int.tryParse('${json['product_count'] ?? ''}') ?? 0,
+      );
+
+  final int supplierNo;
+  final String name;
+  final int productCount;
+}
+
 /// Compact program row for the Product Management multi-select filter.
 class PromoProgramFilterOption {
   const PromoProgramFilterOption({
@@ -617,7 +709,9 @@ class PromoProgramLine {
   final int pieces;
   final String? productId;
   double? lastCost;
-  final int stock;
+
+  /// Refreshed from the live catalog when a saved program is opened.
+  int stock;
   final String unit;
 
   /// Offer the user already confirmed while it is below [lastCost].
@@ -671,6 +765,7 @@ class PromoProgramSnapshot {
     required this.endAt,
     required this.pageCount,
     required this.pageNotes,
+    this.pageNames = const {},
     required this.lines,
     this.fujitsuPromId,
     this.lastEditedBy,
@@ -702,13 +797,17 @@ class PromoProgramSnapshot {
     final notes = PromoProgramPages.notesFromJson(
       row['page_notes'] ?? (draft is Map ? draft['page_notes'] : null),
     );
+    var names = PromoProgramPages.notesFromJson(row['page_names']);
+    if (names.isEmpty && draft is Map) {
+      names = PromoProgramPages.notesFromJson(draft['page_names']);
+    }
     var pageCount = int.tryParse('${row['page_count'] ?? ''}') ??
         (draft is Map ? int.tryParse('${draft['page_count'] ?? ''}') : null) ??
         1;
     for (final line in lines) {
       if (line.pageNumber > pageCount) pageCount = line.pageNumber;
     }
-    for (final page in notes.keys) {
+    for (final page in [...notes.keys, ...names.keys]) {
       if (page > pageCount) pageCount = page;
     }
     DateTime parse(Object? v, DateTime fallback) =>
@@ -722,6 +821,7 @@ class PromoProgramSnapshot {
       endAt: parse(row['end_at'], now.add(const Duration(days: 7))),
       pageCount: pageCount < 1 ? 1 : pageCount,
       pageNotes: notes,
+      pageNames: names,
       lines: lines,
       fujitsuPromId: int.tryParse('${row['fujitsu_prom_id'] ?? ''}'),
       lastEditedBy: _text(row['last_edited_by']),
@@ -743,6 +843,9 @@ class PromoProgramSnapshot {
   final DateTime endAt;
   final int pageCount;
   final Map<int, String> pageNotes;
+
+  /// «صفحة 1 • حلواني»: optional name per page (separate from notes).
+  final Map<int, String> pageNames;
   final List<PromoProgramLine> lines;
   final int? fujitsuPromId;
 
