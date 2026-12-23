@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_palette.dart';
+import '../../../../core/utils/keyboard_layout_converter.dart';
 import '../../../auth/domain/egyptian_phone.dart';
 import '../../data/report_service.dart';
 import '../../data/system_admin_service.dart';
@@ -237,16 +238,18 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
               error: (error, _) => AdminMessage(describeAdminError(error),
                   icon: Icons.error_outline),
               data: (all) {
-                final needle = _query.toLowerCase();
+                bool hit(StaffMember member, String q) {
+                  final needle = q.toLowerCase();
+                  return member.name.toLowerCase().contains(needle) ||
+                      (member.phone ?? '').contains(needle) ||
+                      (member.username ?? '').toLowerCase().contains(needle);
+                }
+
                 final list = [
                   for (final member in all)
                     if (member.role == widget.role &&
-                        (needle.isEmpty ||
-                            member.name.toLowerCase().contains(needle) ||
-                            (member.phone ?? '').contains(needle) ||
-                            (member.username ?? '')
-                                .toLowerCase()
-                                .contains(needle)))
+                        (_query.isEmpty ||
+                            matchesWithLayout(_query, (q) => hit(member, q))))
                       member,
                 ];
                 if (list.isEmpty) {

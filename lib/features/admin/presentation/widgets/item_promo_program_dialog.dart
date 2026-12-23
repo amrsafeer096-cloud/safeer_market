@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,6 +20,7 @@ import '../providers/phone_order_providers.dart';
 import '../providers/staff_session_providers.dart';
 import '../providers/system_admin_providers.dart';
 import 'promo_price_audit_dialog.dart';
+import 'magazine_program_sources.dart';
 import 'promotional_magazine_generator.dart';
 
 Future<void> showItemPromoProgramDialog(
@@ -136,9 +138,16 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
   final _bulkPriceFocus = FocusNode();
   final _searchFocus = FocusNode();
   final _programScroll = ScrollController();
+  final _pageTabsScroll = ScrollController();
+  final _pageTabsCanScroll =
+      ValueNotifier<({bool back, bool forward})>((back: false, forward: false));
   final _lines = <PromoProgramLine>[];
   final _offerCtrls = <String, TextEditingController>{};
   final _lineFocus = <String, FocusNode>{};
+
+  /// Rows of «أصناف البرنامج» in the order last drawn (current page, or the
+  /// violations list); Enter in «العرض» moves down this list.
+  List<PromoProgramLine> _shownProgramLines = const [];
   final _checked = <String>{};
 
   late final TabController _tabs;
@@ -211,6 +220,9 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
   @override
   void initState() {
     super.initState();
+    _pageTabsScroll.addListener(_updatePageTabsArrows);
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _updatePageTabsArrows());
     _tabs = TabController(length: 2, vsync: this);
     _searchCtrl.addListener(_scheduleSearch);
     _descCtrl.addListener(_markDirty);
@@ -235,6 +247,9 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     _bulkPriceFocus.dispose();
     _searchFocus.dispose();
     _programScroll.dispose();
+    _pageTabsScroll.removeListener(_updatePageTabsArrows);
+    _pageTabsScroll.dispose();
+    _pageTabsCanScroll.dispose();
     _highlightTimer?.cancel();
     for (final c in _offerCtrls.values) {
       c.dispose();
@@ -366,6 +381,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
       _activePage = _pageCount;
       _isDirty = true;
     });
+    _revealLastPageTab();
   }
 
   /// Deletes [page] (and its lines after confirmation); later pages and
@@ -759,15 +775,19 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     return accepted == true;
   }
 
-  Future<void> _commitLinePrice(PromoProgramLine line) async {
+  /// Applies the typed «العرض»; false when it was rejected (row keeps focus).
+  /// An empty box on a row still at 0.00 is left for later and counts as ok.
+  Future<bool> _commitLinePrice(PromoProgramLine line) async {
     final ctrl = _offerCtrls[line.barcode];
-    if (ctrl == null) return;
-    final next = double.tryParse(ctrl.text.replaceAll(',', '')) ?? 0;
+    if (ctrl == null) return false;
     final previous = line.offerPrice;
+    if (ctrl.text.trim().isEmpty && previous <= 0) return true;
+    final next = double.tryParse(ctrl.text.replaceAll(',', '')) ?? 0;
     if (next <= 0 || next >= line.retailPrice) {
       _toast('سعر العرض يجب أن يكون أقل من سعر البيع');
       ctrl.text = previous > 0 ? previous.toStringAsFixed(2) : '';
-      return;
+      _selectAllOffer(line.barcode);
+      return false;
     }
     final cost = line.lastCost;
     final below = cost != null && cost > 0 && next < cost;
@@ -784,11 +804,12 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
           offer: next,
         ),
       ]);
-      if (!mounted) return;
+      if (!mounted) return false;
       if (!ok) {
-        ctrl.text = previous.toStringAsFixed(2);
+        ctrl.text = previous > 0 ? previous.toStringAsFixed(2) : '';
         _lineFocus[line.barcode]?.requestFocus();
-        return;
+        _selectAllOffer(line.barcode);
+        return false;
       }
       line.acceptedBelowCostOffer = next;
     } else if (!below) {
@@ -797,6 +818,72 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     setState(() {
       line.offerPrice = next;
       _isDirty = true;
+    });
+    return true;
+  }
+
+  /// Enter in a row's «العرض»: apply it, then jump to the next row's
+  /// «العرض» with its text selected. On the last row Enter only applies.
+  Future<void> _submitLinePrice(PromoProgramLine line) async {
+    if (TopCountdownNotification.suppressesSubmit) return;
+    final ok = await _commitLinePrice(line);
+    if (!ok || !mounted) return;
+    final lines = _shownProgramLines;
+    final index = lines.indexWhere((l) => l.barcode == line.barcode);
+    if (index < 0 || index + 1 >= lines.length) {
+      _selectAllOffer(line.barcode);
+      return;
+    }
+    _focusOfferAt(index + 1);
+  }
+
+  void _focusOfferAt(int index) {
+    final lines = _shownProgramLines;
+    if (index < 0 || index >= lines.length) return;
+    final barcode = lines[index].barcode;
+    final node = _lineFocus[barcode];
+    if (node == null) return;
+
+    void focusAndSelect() {
+      if (!mounted) return;
+      node.requestFocus();
+      _selectAllOffer(barcode);
+      final ctx = node.context;
+      if (ctx != null) {
+        unawaited(Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 120),
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        ));
+      }
+    }
+
+    if (node.context != null) {
+      focusAndSelect();
+      return;
+    }
+    // Row not built yet (below the fold of the lazy list): scroll to it.
+    if (_programScroll.hasClients) {
+      _programScroll.jumpTo(
+        (index * 52.0).clamp(0.0, _programScroll.position.maxScrollExtent),
+      );
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => focusAndSelect());
+  }
+
+  /// Selects the whole «العرض» text now and again after focus settles
+  /// (gaining focus may move the caret to the end).
+  void _selectAllOffer(String barcode) {
+    void select() {
+      final ctrl = _offerCtrls[barcode];
+      if (ctrl == null) return;
+      ctrl.selection =
+          TextSelection(baseOffset: 0, extentOffset: ctrl.text.length);
+    }
+
+    select();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) select();
     });
   }
 
@@ -1583,68 +1670,44 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     }
   }
 
-  /// Valid lines as magazine products, in page order, plus each product's
-  /// program page (1:1 onto magazine pages).
-  ({List<Product> products, Map<String, int> pageOf}) _magazineInput(
-    List<PromoProgramLine> lines,
-  ) {
-    final products = <Product>[];
-    final pageOf = <String, int>{};
-    for (final line in PromoProgramPages.inPageOrder(lines)) {
-      if (line.offerInvalid) continue;
-      final id = line.productId ?? line.barcode;
-      if (pageOf.containsKey(id)) continue;
-      pageOf[id] = line.pageNumber;
-      products.add(Product(
-        id: id,
-        name: line.name,
-        price: line.retailPrice,
-        barcode: line.barcode,
-        discountPrice: line.offerPrice,
-        stockQuantity: line.stock,
-        unit: line.unit,
-        posItemEan: line.itemEan,
-        lastCost: line.lastCost,
-        pieces: line.pieces,
-      ));
-    }
-    return (products: products, pageOf: pageOf);
-  }
-
+  /// «فتح في مجلة العروض»: the editor as it is now (unsaved edits included),
+  /// pre-selected as program 1; more programs can be added in the studio.
   Future<void> _openMagazine() async {
     _syncOffersFromFields();
-    final input = _magazineInput(_lines);
-    if (input.products.isEmpty) {
+    final source = MagazineProgramSource(
+      id: _savedProgramId ?? 'current',
+      description: _descCtrl.text,
+      lines: List<PromoProgramLine>.from(_lines),
+      fujitsuPromId: _confirmedPromId,
+      pageCount: _pageCount,
+      pageNotes: Map<int, String>.from(_pageNotes),
+      pageNames: Map<int, String>.from(_pageNames),
+      startAt: _combine(_startDate, _startTime),
+      endAt: _combine(_endDate, _endTime),
+    );
+    if (magazineProductsFromLines(source.lines).products.isEmpty) {
       _toast('لا توجد أصناف صالحة لفتح المجلة');
       return;
     }
     await showPromotionalMagazineGenerator(
       context,
-      products: input.products,
-      initialStart: _combine(_startDate, _startTime),
-      initialEnd: _combine(_endDate, _endTime),
-      programPageOf: input.pageOf,
-      programPageNotes: Map<int, String>.from(_pageNotes),
-      programPageNames: Map<int, String>.from(_pageNames),
+      products: const [],
+      programs: [source],
     );
   }
 
   Future<void> _openSavedInMagazine(Map<String, dynamic> row) async {
     final program = await _service.loadSnapshot('${row['id']}');
     if (!mounted) return;
-    final input = _magazineInput(program?.lines ?? const []);
-    if (program == null || input.products.isEmpty) {
+    if (program == null ||
+        magazineProductsFromLines(program.lines).products.isEmpty) {
       _toast('البرنامج لا يحتوي أصنافاً صالحة');
       return;
     }
     await showPromotionalMagazineGenerator(
       context,
-      products: input.products,
-      initialStart: program.startAt,
-      initialEnd: program.endAt,
-      programPageOf: input.pageOf,
-      programPageNotes: program.pageNotes,
-      programPageNames: program.pageNames,
+      products: const [],
+      programs: [MagazineProgramSource.fromSnapshot(program)],
     );
   }
 
@@ -2427,6 +2490,7 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     final flagged = _flaggedLines;
     final violationsMode = _violationsOnly && flagged.isNotEmpty;
     final pageLines = violationsMode ? flagged : _linesOfPage(_activePage);
+    _shownProgramLines = pageLines;
     final note = violationsMode ? null : _pageNotes[_activePage];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2554,22 +2618,68 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     );
   }
 
-  /// «صفحة 1 (6)» tabs, «+» and «ملاحظة للصفحة».
+  /// «صفحة 1 (6)» tabs (scrollable, with arrows / wheel / mouse drag), the
+  /// pinned «+» and «ملاحظة للصفحة».
   Widget _pageStrip(AppPalette palette) {
+    final rtl = Directionality.of(context) == TextDirection.rtl;
     return SizedBox(
       height: 38,
       child: Row(
         children: [
-          Expanded(
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: [
-                for (var page = 1; page <= _pageCount; page++)
-                  _pageChip(page, palette),
-                Center(child: _addPageButton()),
-              ],
+          ValueListenableBuilder<({bool back, bool forward})>(
+            valueListenable: _pageTabsCanScroll,
+            builder: (context, can, child) => _pageScrollArrow(
+              key: const Key('promo-pages-scroll-start'),
+              icon: rtl ? Icons.chevron_right_rounded : Icons.chevron_left_rounded,
+              tooltip: 'الصفحات السابقة',
+              enabled: can.back,
+              delta: -_pageTabsScrollStep,
             ),
           ),
+          Expanded(
+            child: NotificationListener<ScrollMetricsNotification>(
+              onNotification: (_) {
+                _updatePageTabsArrows();
+                return false;
+              },
+              child: Listener(
+                onPointerSignal: _onPageTabsWheel,
+                child: ScrollConfiguration(
+                  behavior: ScrollConfiguration.of(context).copyWith(
+                    dragDevices: const {
+                      PointerDeviceKind.touch,
+                      PointerDeviceKind.mouse,
+                      PointerDeviceKind.trackpad,
+                      PointerDeviceKind.stylus,
+                    },
+                    scrollbars: false,
+                  ),
+                  child: ListView(
+                    key: const Key('promo-page-tabs'),
+                    controller: _pageTabsScroll,
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      for (var page = 1; page <= _pageCount; page++)
+                        _pageChip(page, palette),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          ValueListenableBuilder<({bool back, bool forward})>(
+            valueListenable: _pageTabsCanScroll,
+            builder: (context, can, child) => _pageScrollArrow(
+              key: const Key('promo-pages-scroll-end'),
+              icon: rtl ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
+              tooltip: 'الصفحات التالية',
+              enabled: can.forward,
+              delta: _pageTabsScrollStep,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Center(child: _addPageButton()),
+          const SizedBox(width: 4),
           TextButton.icon(
             key: const Key('promo-page-note'),
             onPressed: _busy ? null : () => _editPageNote(_activePage),
@@ -2577,6 +2687,100 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
             label: const Text('ملاحظة للصفحة'),
           ),
         ],
+      ),
+    );
+  }
+
+  static const _pageTabsScrollStep = 200.0;
+
+  void _updatePageTabsArrows() {
+    if (!_pageTabsScroll.hasClients) return;
+    final p = _pageTabsScroll.position;
+    if (!p.hasContentDimensions) return;
+    final next = (
+      back: p.pixels > p.minScrollExtent + 0.5,
+      forward: p.pixels < p.maxScrollExtent - 0.5,
+    );
+    if (next != _pageTabsCanScroll.value) _pageTabsCanScroll.value = next;
+  }
+
+  void _scrollPageTabsBy(double delta) {
+    if (!_pageTabsScroll.hasClients) return;
+    final p = _pageTabsScroll.position;
+    final target =
+        (p.pixels + delta).clamp(p.minScrollExtent, p.maxScrollExtent);
+    unawaited(_pageTabsScroll.animateTo(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+    ));
+  }
+
+  /// Mouse wheel over the tabs scrolls them sideways (not the page).
+  void _onPageTabsWheel(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || !_pageTabsScroll.hasClients) return;
+    final p = _pageTabsScroll.position;
+    if (p.maxScrollExtent <= 0) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (e) {
+      final scroll = e as PointerScrollEvent;
+      final delta = scroll.scrollDelta.dy != 0
+          ? scroll.scrollDelta.dy
+          : scroll.scrollDelta.dx;
+      _pageTabsScroll.jumpTo(
+        (p.pixels + delta).clamp(p.minScrollExtent, p.maxScrollExtent),
+      );
+    });
+  }
+
+  /// Shows the last (newly added) page tab.
+  void _revealLastPageTab() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_pageTabsScroll.hasClients) return;
+      unawaited(_pageTabsScroll.animateTo(
+        _pageTabsScroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      ));
+    });
+  }
+
+  Widget _pageScrollArrow({
+    required Key key,
+    required IconData icon,
+    required String tooltip,
+    required bool enabled,
+    required double delta,
+  }) {
+    const ink = Color(0xFF0F3D6B);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: AnimatedOpacity(
+        opacity: enabled ? 1 : 0.35,
+        duration: const Duration(milliseconds: 150),
+        child: Tooltip(
+          message: tooltip,
+          child: Material(
+            color: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+              side: const BorderSide(color: Color(0xFFCBD5E1)),
+            ),
+            child: InkWell(
+              key: key,
+              borderRadius: BorderRadius.circular(8),
+              hoverColor: ink.withValues(alpha: 0.08),
+              mouseCursor: enabled
+                  ? SystemMouseCursors.click
+                  : SystemMouseCursors.basic,
+              onTap: enabled ? () => _scrollPageTabsBy(delta) : null,
+              child: SizedBox(
+                width: 28,
+                height: 28,
+                child: Icon(icon, size: 20, color: ink),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -2769,8 +2973,9 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
                     )
                   : null,
             ),
+            textInputAction: TextInputAction.next,
             onChanged: (_) => setState(() => _isDirty = true),
-            onEditingComplete: () => unawaited(_commitLinePrice(line)),
+            onEditingComplete: () => unawaited(_submitLinePrice(line)),
           ),
           Text(invalid || pending ? '—' : '${pct.toStringAsFixed(1)}%'),
           Text(profit == null || pending ? '—' : profit.toStringAsFixed(2)),
@@ -3190,10 +3395,13 @@ class _ItemPromoProgramDialogState extends ConsumerState<ItemPromoProgramDialog>
     );
   }
 
-  Future<List<PromoSupplierOption>> _loadSupplierOptions() async {
+  Future<List<PromoSupplierOption>> _loadSupplierOptions({
+    bool refresh = false,
+  }) async {
     final cached = _supplierOptions;
-    if (cached != null) return cached;
-    final rows = await _service.listSuppliers();
+    if (cached != null && !refresh) return cached;
+    if (refresh) _supplierOptions = null;
+    final rows = await _service.listSuppliers(refresh: refresh);
     if (mounted) _supplierOptions = rows;
     return rows;
   }
@@ -3637,7 +3845,7 @@ class _SupplierMenu extends StatefulWidget {
     required this.onPick,
   });
 
-  final Future<List<PromoSupplierOption>> Function() load;
+  final Future<List<PromoSupplierOption>> Function({bool refresh}) load;
   final int? selected;
   final ValueChanged<PromoSupplierOption?> onPick;
 
@@ -3647,7 +3855,8 @@ class _SupplierMenu extends StatefulWidget {
 
 class _SupplierMenuState extends State<_SupplierMenu> {
   final _query = TextEditingController();
-  late final Future<List<PromoSupplierOption>> _future = widget.load();
+  late Future<List<PromoSupplierOption>> _future = widget.load();
+  List<PromoSupplierOption> _shown = const [];
 
   @override
   void dispose() {
@@ -3655,17 +3864,15 @@ class _SupplierMenuState extends State<_SupplierMenu> {
     super.dispose();
   }
 
-  bool _matches(PromoSupplierOption s, String q) {
-    if (q.isEmpty) return true;
-    final digits = latinDigits(q);
-    if (RegExp(r'^\d+$').hasMatch(digits)) {
-      return '${s.supplierNo}'.startsWith(digits) ||
-          arabicSearchContains(s.name, q);
-    }
-    return q
-        .split(RegExp(r'\s+'))
-        .where((w) => w.isNotEmpty)
-        .every((w) => arabicSearchContains(s.name, w));
+  void _refresh() {
+    setState(() => _future = widget.load(refresh: true));
+  }
+
+  /// Enter picks the top row (the exact number when there is one).
+  void _pickFirst() {
+    if (TopCountdownNotification.suppressesSubmit) return;
+    if (_query.text.trim().isEmpty || _shown.isEmpty) return;
+    widget.onPick(_shown.first);
   }
 
   @override
@@ -3678,17 +3885,31 @@ class _SupplierMenuState extends State<_SupplierMenu> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
-            child: TextField(
-              key: const Key('promo-supplier-search'),
-              controller: _query,
-              autofocus: true,
-              decoration: const InputDecoration(
-                hintText: 'بحث باسم المورد أو رقمه',
-                isDense: true,
-                prefixIcon: Icon(Icons.search, size: 18),
-                border: OutlineInputBorder(),
-              ),
-              onChanged: (_) => setState(() {}),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('promo-supplier-search'),
+                    controller: _query,
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      hintText: 'بحث باسم المورد أو رقمه',
+                      isDense: true,
+                      prefixIcon: Icon(Icons.search, size: 18),
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) => _pickFirst(),
+                  ),
+                ),
+                IconButton(
+                  key: const Key('promo-supplier-refresh'),
+                  tooltip: 'تحديث',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.refresh_rounded, size: 20),
+                  onPressed: _refresh,
+                ),
+              ],
             ),
           ),
           Expanded(
@@ -3707,10 +3928,8 @@ class _SupplierMenuState extends State<_SupplierMenu> {
                   );
                 }
                 final all = snap.data ?? const <PromoSupplierOption>[];
-                final list = [
-                  for (final s in all)
-                    if (_matches(s, q)) s,
-                ];
+                final list = rankSupplierOptions(all, q);
+                _shown = list;
                 return ListView(
                   children: [
                     ListTile(
@@ -3728,14 +3947,24 @@ class _SupplierMenuState extends State<_SupplierMenu> {
                       ),
                     for (final s in list.take(300))
                       ListTile(
+                        key: isExactSupplierNumber(s, q)
+                            ? const Key('promo-supplier-exact')
+                            : null,
                         dense: true,
                         selected: widget.selected == s.supplierNo,
+                        tileColor: isExactSupplierNumber(s, q)
+                            ? const Color(0xFFEEF2FF)
+                            : null,
                         title: Text(
                           s.name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        subtitle: Text('#${s.supplierNo}'),
+                        subtitle: Text(
+                          isExactSupplierNumber(s, q)
+                              ? '#${s.supplierNo} • مطابق — Enter للاختيار'
+                              : '#${s.supplierNo}',
+                        ),
                         trailing: Text(
                           '${s.productCount} صنف',
                           style: const TextStyle(fontSize: 11),

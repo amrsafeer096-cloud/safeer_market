@@ -20,6 +20,7 @@ import '../../../../core/notifications/order_push_dispatcher.dart';
 import '../../../../core/notifications/system_alerts_service.dart';
 import '../../../../core/providers/settings_providers.dart';
 import '../../../../core/routing/app_routes.dart';
+import '../../../../core/utils/keyboard_layout_converter.dart';
 import '../../../../core/widgets/resizable_columns.dart';
 import '../../../../core/widgets/top_countdown_notification.dart';
 import '../../../../l10n/app_localizations.dart';
@@ -536,6 +537,14 @@ Future<List<Map<String, dynamic>>> _pageAdminProducts({
   return out;
 }
 
+/// [value] inside a PostgREST `or=` filter: LIKE wildcards escaped, and the
+/// commas / brackets that split the filter list dropped.
+String _orSafe(String value) => value
+    .replaceAll(r'\', r'\\')
+    .replaceAll('%', r'\%')
+    .replaceAll('_', r'\_')
+    .replaceAll(RegExp(r'[,()]'), '');
+
 PostgrestFilterBuilder _applyAdminProductFilters(
   PostgrestFilterBuilder request, {
   required String? namePart,
@@ -551,7 +560,13 @@ PostgrestFilterBuilder _applyAdminProductFilters(
             'barcode.ilike.%$code%,pos_item_ean.ilike.%$code%,'
             'name.ilike.%$code%',
           )
-        : request.ilike('name', '%$namePart%');
+        : switch (keyboardLayoutAlternate(namePart)) {
+            final alt? => request.or(
+                'name.ilike.*${_orSafe(namePart)}*,'
+                'name.ilike.*${_orSafe(alt)}*',
+              ),
+            null => request.ilike('name', '%$namePart%'),
+          };
   }
   if (isActiveFilter == 1) request = request.eq('is_active', true);
   if (isActiveFilter == 2) request = request.eq('is_active', false);
@@ -651,8 +666,8 @@ final adminProductsProvider =
 
   // فلترة ذكية: كل الكلمات المقطعة موجودة بغض النظر عن الترتيب
   return allProducts.where((product) {
-    final name = (product['name'] as String? ?? '').toLowerCase();
-    return words.every((word) => name.contains(word.toLowerCase()));
+    final name = product['name'] as String? ?? '';
+    return words.every((word) => arabicSearchContains(name, word));
   }).toList();
 });
 

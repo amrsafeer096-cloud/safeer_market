@@ -16,7 +16,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import VERSION
-from .arabic import build_search_text, normalize_ar, phone_digits, search_tokens
+from .arabic import (
+    build_search_text,
+    like_any_group,
+    normalize_ar,
+    phone_digits,
+    search_token_groups,
+    search_tokens,
+)
+from .keyboard_layout import layout_alternate
 from .auth import (
     ADMIN_ALL,
     LoginError,
@@ -211,15 +219,14 @@ def api_search_customers(
         return []
     digits = phone_digits(q) if all(t.isdigit() for t in tokens) else ""
     fts = h.db.has_fts
-    where, params = [], []
-    for tok in tokens[:6]:
-        where.append("f.search_text LIKE ?" if fts else "c.search_text LIKE ?")
-        params.append(f"%{tok}%")
+    where, params = like_any_group(
+        "f.search_text" if fts else "c.search_text", search_token_groups(q)
+    )
     sql = (
         "SELECT c.* FROM customers_fts f JOIN customers c ON c.rowid = f.rowid "
         if fts
         else "SELECT c.* FROM customers c "
-    ) + "WHERE " + " AND ".join(where)
+    ) + "WHERE " + where
     sql += (
         " AND COALESCE(c.is_deleted, 0) = 0"
         " AND NOT (c.pos_customer_id IS NULL AND EXISTS ("
@@ -449,9 +456,12 @@ def api_search_products(
     )
     where = ["COALESCE(p.is_active, 1) = 1"]
     params: list[Any] = []
-    for tok in tokens[:6]:
-        where.append("f.search_text LIKE ?" if fts else "p.search_text LIKE ?")
-        params.append(f"%{tok}%")
+    if tokens:
+        clause, like_params = like_any_group(
+            "f.search_text" if fts else "p.search_text", search_token_groups(q)
+        )
+        where.append(clause)
+        params.extend(like_params)
     if stock == "in":
         where.append("COALESCE(p.stock_quantity, 0) > 0")
     elif stock == "out":
@@ -519,12 +529,62 @@ def api_product_prices(
     return out
 
 
+def rank_suppliers(rows: list[dict[str, Any]], q: str) -> list[dict[str, Any]]:
+    """Same order as the app's `rankSupplierOptions`: a number lists the exact
+    supplier first, then numbers starting with it, then containing it (each
+    ascending numerically), then name matches; text matches names (either
+    keyboard layout), name-prefix first."""
+    query = normalize_ar(q)
+    if not query:
+        return sorted(rows, key=lambda r: r["supplier_no"])
+    ranked: list[tuple[int, int, dict[str, Any]]] = []
+    if query.isdigit():
+        digits = query.lstrip("0") or "0"
+        exact = int(digits)
+        for r in rows:
+            no = r["supplier_no"]
+            name = normalize_ar(r["name"])
+            if no == exact:
+                tier = 0
+            elif str(no).startswith(digits):
+                tier = 1
+            elif digits in str(no):
+                tier = 2
+            elif query in name:
+                tier = 3
+            else:
+                continue
+            ranked.append((tier, no, r))
+    else:
+        variants = [query]
+        alt = layout_alternate(q)
+        if alt and normalize_ar(alt) not in variants:
+            variants.append(normalize_ar(alt))
+        for r in rows:
+            name = normalize_ar(r["name"])
+            hit = [v for v in variants if all(w in name for w in v.split(" "))]
+            if not hit:
+                continue
+            tier = 0 if any(name.startswith(v) for v in hit) else 1
+            ranked.append((tier, r["supplier_no"], r))
+    ranked.sort(key=lambda t: (t[0], t[1]))
+    return [t[2] for t in ranked]
+
+
 @app.get("/api/suppliers")
 def api_suppliers(
+    q: str = Query(""),
+    refresh: bool = Query(False),
     _staff: dict[str, Any] = Depends(require_staff),
 ) -> list[dict[str, Any]]:
-    """«المورد» picker: suppliers that have products, with item counts."""
+    """«المورد» picker: every Fujitsu supplier with its item count.
+    `refresh=1` re-pulls `app_suppliers` from the cloud first."""
     h = hub()
+    if refresh and h.cloud.online:
+        try:
+            h.mirror.pull_suppliers()
+        except Exception as exc:
+            print(f"[hub] supplier refresh failed: {exc}", flush=True)
     counts: dict[int, int] = {}
     for r in h.db.query(
         "SELECT supplier_nos FROM products WHERE supplier_nos IS NOT NULL"
@@ -540,12 +600,11 @@ def api_suppliers(
         {
             "supplier_no": no,
             "name": names.get(no) or f"مورد #{no}",
-            "product_count": n,
+            "product_count": counts.get(no, 0),
         }
-        for no, n in counts.items()
+        for no in sorted(set(counts) | set(names))
     ]
-    rows.sort(key=lambda r: r["name"])
-    return rows
+    return rank_suppliers(rows, q)
 
 
 @app.get("/api/products/by-supplier")

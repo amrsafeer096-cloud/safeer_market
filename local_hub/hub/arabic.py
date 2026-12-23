@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from .keyboard_layout import layout_alternate
+
 _DIGITS = str.maketrans(
     "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
     "01234567890123456789",
@@ -59,6 +61,28 @@ def search_tokens(query: object) -> list[str]:
             tok = phone_digits(tok) or tok
         out.append(tok)
     return out
+
+
+def search_token_groups(query: object, max_tokens: int = 6) -> list[list[str]]:
+    """Tokens of [query] and, when it looks typed on the wrong keyboard
+    layout, of its alternate («pg,hkd» → «حلواني»). Match any one group."""
+    groups = [search_tokens(query)[:max_tokens]]
+    alt = layout_alternate(query)
+    if alt:
+        alt_tokens = search_tokens(alt)[:max_tokens]
+        if alt_tokens and alt_tokens != groups[0]:
+            groups.append(alt_tokens)
+    return [g for g in groups if g]
+
+
+def like_any_group(column: str, groups: list[list[str]]) -> tuple[str, list[str]]:
+    """`((col LIKE ? AND col LIKE ?) OR (col LIKE ?))` for [search_token_groups]."""
+    parts: list[str] = []
+    params: list[str] = []
+    for group in groups:
+        parts.append("(" + " AND ".join(f"{column} LIKE ?" for _ in group) + ")")
+        params.extend(f"%{tok}%" for tok in group)
+    return "(" + " OR ".join(parts) + ")", params
 
 
 def build_search_text(*parts: object) -> str:

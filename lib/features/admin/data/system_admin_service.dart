@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/backend/hub_backend.dart';
+import '../../../core/utils/keyboard_layout_converter.dart';
 import '../domain/admin_permissions.dart';
 import '../domain/repositories/admin_orders_repository.dart';
 
@@ -521,12 +522,24 @@ class SupabaseSystemAdminService implements SystemAdminService {
 
   @override
   Future<List<AdminCustomer>> searchCustomers(String query) => _guard(() async {
-        final rows = await _client.rpc('admin_search_customers', params: {
-          'p_query': query.trim(),
-          'p_limit': 40,
-        });
+        Future<List<Map<String, dynamic>>> fetch(String q) async =>
+            List<Map<String, dynamic>>.from(
+              await _client.rpc('admin_search_customers', params: {
+                'p_query': q,
+                'p_limit': 40,
+              }) as List,
+            );
+        final rows = await fetch(query.trim());
+        final alt = keyboardLayoutAlternate(query);
+        if (alt != null) {
+          final seen = {for (final r in rows) r['id']};
+          rows.addAll([
+            for (final r in await fetch(alt))
+              if (seen.add(r['id'])) r,
+          ]);
+        }
         return [
-          for (final row in List<Map<String, dynamic>>.from(rows as List))
+          for (final row in rows)
             AdminCustomer(
               id: (row['id'] as num).toInt(),
               name: _text(row['full_name']) ?? '—',

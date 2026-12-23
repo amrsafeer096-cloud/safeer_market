@@ -1,6 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/backend/hub_backend.dart';
+import '../../../core/utils/keyboard_layout_converter.dart';
 import '../../home/data/models/product_model.dart';
 import '../../home/domain/entities/product.dart';
 import '../domain/product_search_filter.dart';
@@ -135,11 +136,16 @@ class PromoProgramService {
           'barcode.ilike.$code*,name.ilike.*$code*,pos_item_ean.ilike.*$code*',
         );
       } else {
+        String clean(String v) =>
+            v.replaceAll(RegExp(r'[,()]'), ' ').replaceAll('%', '');
         for (final word in words) {
-          final escaped = word.replaceAll(',', ' ').replaceAll('%', '');
+          final escaped = clean(word);
+          final alt = keyboardLayoutAlternate(word);
+          final altEscaped = alt == null ? '' : clean(alt).trim();
           filter = filter.or(
             'name.ilike.*$escaped*,barcode.ilike.*$escaped*,'
-            'pos_item_ean.ilike.*$escaped*',
+            'pos_item_ean.ilike.*$escaped*'
+            '${altEscaped.isEmpty ? '' : ',name.ilike.*$altEscaped*'}',
           );
         }
       }
@@ -190,13 +196,17 @@ class PromoProgramService {
     }
   }
 
-  /// «المورد» picker: suppliers that have products (Local Hub first in hub
-  /// mode, else the `promo_supplier_options` RPC).
-  Future<List<PromoSupplierOption>> listSuppliers() async {
+  /// «المورد» picker: every Fujitsu supplier with its item count (Local Hub
+  /// first in hub mode, else the `promo_supplier_options` RPC). [refresh]
+  /// makes the hub re-pull `app_suppliers` from the cloud first.
+  Future<List<PromoSupplierOption>> listSuppliers({bool refresh = false}) async {
     final hub = HubApi.instance;
     if (hub.usable) {
       try {
-        final rows = await hub.list('/api/suppliers');
+        final rows = await hub.list(
+          '/api/suppliers',
+          query: refresh ? {'refresh': '1'} : null,
+        );
         if (rows.isNotEmpty || hub.cloudKnownOffline) {
           return [for (final row in rows) PromoSupplierOption.fromJson(row)];
         }
@@ -600,6 +610,64 @@ class PromoSupplierOption {
   final int supplierNo;
   final String name;
   final int productCount;
+}
+
+/// «المورد» search results in display order.
+///
+/// A number («52», «٥٢», «052») lists the exact supplier first, then numbers
+/// starting with it (520, 521 …), then numbers containing it, each ascending
+/// numerically; suppliers whose name contains the digits come last. Text
+/// matches the name (either keyboard layout), name-prefix matches first.
+List<PromoSupplierOption> rankSupplierOptions(
+  Iterable<PromoSupplierOption> all,
+  String query,
+) {
+  final q = latinDigits(query).trim();
+  int byNo(PromoSupplierOption a, PromoSupplierOption b) =>
+      a.supplierNo.compareTo(b.supplierNo);
+  if (q.isEmpty) return [...all]..sort(byNo);
+
+  final ranked = <(int, PromoSupplierOption)>[];
+  if (RegExp(r'^\d+$').hasMatch(q)) {
+    final digits = q.replaceFirst(RegExp(r'^0+(?=\d)'), '');
+    final exact = int.parse(digits);
+    for (final s in all) {
+      final no = '${s.supplierNo}';
+      final tier = s.supplierNo == exact
+          ? 0
+          : no.startsWith(digits)
+              ? 1
+              : no.contains(digits)
+                  ? 2
+                  : arabicSearchContains(s.name, q)
+                      ? 3
+                      : -1;
+      if (tier >= 0) ranked.add((tier, s));
+    }
+  } else {
+    final words =
+        q.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    for (final s in all) {
+      if (!words.every((w) => arabicSearchContains(s.name, w))) continue;
+      final starts = matchesWithLayout(
+        q,
+        (v) => normalizeArabicSearch(s.name)
+            .startsWith(normalizeArabicSearch(v)),
+      );
+      ranked.add((starts ? 0 : 1, s));
+    }
+  }
+  ranked.sort((a, b) {
+    final t = a.$1.compareTo(b.$1);
+    return t != 0 ? t : byNo(a.$2, b.$2);
+  });
+  return [for (final r in ranked) r.$2];
+}
+
+/// True when [query] is a number naming exactly [option] («52» / «٠٥٢»).
+bool isExactSupplierNumber(PromoSupplierOption option, String query) {
+  final q = latinDigits(query).trim();
+  return RegExp(r'^\d+$').hasMatch(q) && int.parse(q) == option.supplierNo;
 }
 
 /// Compact program row for the Product Management multi-select filter.

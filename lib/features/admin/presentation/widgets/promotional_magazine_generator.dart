@@ -28,8 +28,10 @@ import '../../../home/presentation/widgets/product_image.dart';
 import '../../data/promo_brand_ad_models.dart';
 import '../../data/promo_magazine_branding_store.dart';
 import '../../data/promo_magazine_studio_models.dart';
+import '../../data/promo_program_service.dart';
 import '../../data/promo_white_bg_cutout.dart';
 import '../../domain/product_search_filter.dart';
+import 'magazine_program_sources.dart';
 
 part 'promo_brand_zone_widgets.dart';
 part 'promo_flyer_badges.dart';
@@ -348,6 +350,10 @@ String _hexColor(Color color) {
   return '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
 }
 
+/// Opens «إنشاء مجلة عروض». With [programs], pages come from those promo
+/// programs in that order (program 1's pages, then program 2's, …) and more
+/// programs can be added, removed or reordered inside the studio; otherwise
+/// [products] are paginated as before until programs are picked.
 Future<void> showPromotionalMagazineGenerator(
   BuildContext context, {
   required List<Product> products,
@@ -356,19 +362,473 @@ Future<void> showPromotionalMagazineGenerator(
   Map<String, int>? programPageOf,
   Map<int, String> programPageNotes = const {},
   Map<int, String> programPageNames = const {},
+  List<MagazineProgramSource> programs = const [],
 }) {
   return showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _PromoMagazineDialog(
+    builder: (_) => _MagazineProgramsHost(
       products: products,
       initialStart: initialStart,
       initialEnd: initialEnd,
       programPageOf: programPageOf ?? const {},
       programPageNotes: programPageNotes,
       programPageNames: programPageNames,
+      programs: programs,
     ),
   );
+}
+
+/// Owns the ordered program selection; rebuilds the studio when it changes.
+class _MagazineProgramsHost extends StatefulWidget {
+  const _MagazineProgramsHost({
+    required this.products,
+    this.initialStart,
+    this.initialEnd,
+    this.programPageOf = const {},
+    this.programPageNotes = const {},
+    this.programPageNames = const {},
+    this.programs = const [],
+  });
+
+  final List<Product> products;
+  final DateTime? initialStart;
+  final DateTime? initialEnd;
+  final Map<String, int> programPageOf;
+  final Map<int, String> programPageNotes;
+  final Map<int, String> programPageNames;
+  final List<MagazineProgramSource> programs;
+
+  @override
+  State<_MagazineProgramsHost> createState() => _MagazineProgramsHostState();
+}
+
+class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
+  late List<MagazineProgramSource> _programs = [...widget.programs];
+  late MagazineProgramBundle? _bundle =
+      _programs.isEmpty ? null : combineMagazinePrograms(_programs);
+  final _edited = ValueNotifier<bool>(false);
+  var _generation = 0;
+  var _loading = false;
+
+  @override
+  void dispose() {
+    _edited.dispose();
+    super.dispose();
+  }
+
+  Future<bool> _confirmRebuild() async {
+    if (!_edited.value) return true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تغيير البرامج'),
+        content: const Text(
+          'سيعاد بناء صفحات المجلة بترتيب البرامج الجديد، وتضيع تعديلات '
+          'الصفحات الحالية غير المحفوظة. متابعة؟',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('متابعة'),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  void _apply(List<MagazineProgramSource> next) {
+    setState(() {
+      _programs = next;
+      _bundle = next.isEmpty ? null : combineMagazinePrograms(next);
+      _generation++;
+      _edited.value = false;
+    });
+  }
+
+  Future<void> _add() async {
+    final picked = await showDialog<List<PromoProgramFilterOption>>(
+      context: context,
+      builder: (_) => _MagazineProgramPickerDialog(
+        selectedIds: {for (final p in _programs) p.id},
+      ),
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    if (!await _confirmRebuild() || !mounted) return;
+    setState(() => _loading = true);
+    final loaded = <MagazineProgramSource>[];
+    String? error;
+    try {
+      final service = PromoProgramService();
+      for (final option in picked) {
+        final snapshot = await service.loadSnapshot(option.id);
+        if (snapshot != null) {
+          loaded.add(MagazineProgramSource.fromSnapshot(snapshot));
+        }
+      }
+    } catch (e) {
+      error = '$e';
+    }
+    if (!mounted) return;
+    setState(() => _loading = false);
+    if (error != null) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          content: Text('تعذر تحميل البرامج: $error'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('موافق'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (loaded.isNotEmpty) _apply([..._programs, ...loaded]);
+  }
+
+  Future<void> _remove(int index) async {
+    if (!await _confirmRebuild() || !mounted) return;
+    _apply([..._programs]..removeAt(index));
+  }
+
+  Future<void> _move(int index, int delta) async {
+    final target = index + delta;
+    if (target < 0 || target >= _programs.length) return;
+    if (!await _confirmRebuild() || !mounted) return;
+    final next = [..._programs];
+    final item = next.removeAt(index);
+    next.insert(target, item);
+    _apply(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bundle = _bundle;
+    final bar = _MagazineProgramBar(
+      programs: _programs,
+      loading: _loading,
+      skippedDuplicates: bundle?.skippedDuplicates ?? 0,
+      onAdd: () => unawaited(_add()),
+      onRemove: (i) => unawaited(_remove(i)),
+      onMove: (i, delta) => unawaited(_move(i, delta)),
+    );
+    if (bundle == null) {
+      return _PromoMagazineDialog(
+        key: ValueKey(_generation),
+        products: widget.products,
+        initialStart: widget.initialStart,
+        initialEnd: widget.initialEnd,
+        programPageOf: widget.programPageOf,
+        programPageNotes: widget.programPageNotes,
+        programPageNames: widget.programPageNames,
+        programBar: bar,
+        edited: _edited,
+      );
+    }
+    return _PromoMagazineDialog(
+      key: ValueKey(_generation),
+      products: bundle.products,
+      initialStart: bundle.startAt,
+      initialEnd: bundle.endAt,
+      programPageOf: bundle.pageOf,
+      programPageNotes: bundle.pageNotes,
+      programPageNames: bundle.pageNames,
+      programPageOrigins: bundle.pageOrigins,
+      programBar: bar,
+      edited: _edited,
+    );
+  }
+}
+
+/// «برامج المجلة»: ordered chips «1. #1715 — عروض الجبن» with reorder /
+/// remove, and «إضافة برنامج». Editor only (outside the printed pages).
+class _MagazineProgramBar extends StatelessWidget {
+  const _MagazineProgramBar({
+    required this.programs,
+    required this.loading,
+    required this.skippedDuplicates,
+    required this.onAdd,
+    required this.onRemove,
+    required this.onMove,
+  });
+
+  final List<MagazineProgramSource> programs;
+  final bool loading;
+  final int skippedDuplicates;
+  final VoidCallback onAdd;
+  final ValueChanged<int> onRemove;
+  final void Function(int index, int delta) onMove;
+
+  @override
+  Widget build(BuildContext context) {
+    const ink = Color(0xFF3730A3);
+    return Container(
+      key: const Key('magazine-program-bar'),
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF5F7FF),
+        border: Border.all(color: const Color(0xFFC7D2FE)),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.collections_bookmark_outlined, size: 18, color: ink),
+          const SizedBox(width: 6),
+          const Text(
+            'برامج المجلة:',
+            style: TextStyle(fontWeight: FontWeight.w800, color: ink),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  if (programs.isEmpty)
+                    const Text(
+                      'لا يوجد — الأصناف المحددة فقط',
+                      style: TextStyle(color: Color(0xFF6B7280)),
+                    ),
+                  for (var i = 0; i < programs.length; i++) ...[
+                    if (i > 0)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 2),
+                        child: Icon(Icons.arrow_back_rounded,
+                            size: 14, color: Color(0xFF9CA3AF)),
+                      ),
+                    _chip(i),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (skippedDuplicates > 0)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Tooltip(
+                message: 'الصنف يظهر مرة واحدة: في أول برنامج يحتويه',
+                child: Text(
+                  'تجاهل $skippedDuplicates صنف مكرر',
+                  style: const TextStyle(
+                      fontSize: 12, color: Color(0xFFB45309)),
+                ),
+              ),
+            ),
+          if (loading)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 8),
+              child: SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          OutlinedButton.icon(
+            key: const Key('magazine-program-add'),
+            onPressed: loading ? null : onAdd,
+            icon: const Icon(Icons.add_rounded, size: 18),
+            label: const Text('إضافة برنامج'),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _chip(int i) {
+    final program = programs[i];
+    Widget action(IconData icon, String tip, VoidCallback? onTap) => IconButton(
+          tooltip: tip,
+          onPressed: loading ? null : onTap,
+          icon: Icon(icon, size: 16),
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+        );
+    return Container(
+      key: Key('magazine-program-chip-$i'),
+      padding: const EdgeInsetsDirectional.only(start: 10, end: 2),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color(0xFFA5B4FC)),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 240),
+            child: Text(
+              '${i + 1}. ${program.label}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+          action(Icons.chevron_right_rounded, 'تقديم',
+              i > 0 ? () => onMove(i, -1) : null),
+          action(Icons.chevron_left_rounded, 'تأخير',
+              i < programs.length - 1 ? () => onMove(i, 1) : null),
+          action(Icons.close_rounded, 'إزالة', () => onRemove(i)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Multi-select of active / saved / draft programs, searchable by number or
+/// description; returns them in the order they were ticked.
+class _MagazineProgramPickerDialog extends StatefulWidget {
+  const _MagazineProgramPickerDialog({required this.selectedIds});
+
+  final Set<String> selectedIds;
+
+  @override
+  State<_MagazineProgramPickerDialog> createState() =>
+      _MagazineProgramPickerDialogState();
+}
+
+class _MagazineProgramPickerDialogState
+    extends State<_MagazineProgramPickerDialog> {
+  final _query = TextEditingController();
+  late final Future<List<PromoProgramFilterOption>> _future =
+      PromoProgramService().listProgramsForMagazineFilter(limit: 200);
+  final _picked = <PromoProgramFilterOption>[];
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  static String _statusLabel(String status) => switch (status) {
+        'draft' => 'مسودة',
+        'approved' || 'saved_fujitsu' => 'معتمد',
+        _ => status,
+      };
+
+  bool _matches(PromoProgramFilterOption p, String q) {
+    if (q.isEmpty) return true;
+    final digits = latinDigits(q).replaceAll('#', '').trim();
+    if (RegExp(r'^\d+$').hasMatch(digits)) {
+      return '${p.fujitsuPromId ?? ''}'.contains(digits) ||
+          arabicSearchContains(p.description, q);
+    }
+    return q
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .every((w) => arabicSearchContains(p.description, w));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.text.trim();
+    return AlertDialog(
+      title: const Text('إضافة برامج للمجلة'),
+      content: SizedBox(
+        width: 460,
+        height: 460,
+        child: Column(
+          children: [
+            TextField(
+              key: const Key('magazine-program-search'),
+              controller: _query,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'بحث برقم البرنامج أو الوصف',
+                isDense: true,
+                prefixIcon: Icon(Icons.search, size: 18),
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: FutureBuilder<List<PromoProgramFilterOption>>(
+                future: _future,
+                builder: (context, snap) {
+                  if (snap.connectionState != ConnectionState.done) {
+                    return const Center(
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    );
+                  }
+                  if (snap.hasError) {
+                    return Text('تعذر تحميل البرامج: ${snap.error}');
+                  }
+                  final list = [
+                    for (final p in snap.data ?? const <PromoProgramFilterOption>[])
+                      if (_matches(p, q)) p,
+                  ];
+                  if (list.isEmpty) {
+                    return const Center(child: Text('لا توجد برامج مطابقة'));
+                  }
+                  return ListView(
+                    children: [
+                      for (final p in list)
+                        _tile(p, already: widget.selectedIds.contains(p.id)),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('إلغاء'),
+        ),
+        FilledButton(
+          key: const Key('magazine-program-confirm'),
+          onPressed: _picked.isEmpty
+              ? null
+              : () => Navigator.pop(context, List.of(_picked)),
+          child: Text(_picked.isEmpty
+              ? 'إضافة'
+              : 'إضافة ${_picked.length} برنامج'),
+        ),
+      ],
+    );
+  }
+
+  Widget _tile(PromoProgramFilterOption p, {required bool already}) {
+    final order = _picked.indexWhere((x) => x.id == p.id);
+    return CheckboxListTile(
+      dense: true,
+      value: already || order >= 0,
+      onChanged: already
+          ? null
+          : (v) => setState(() {
+                if (v == true) {
+                  _picked.add(p);
+                } else {
+                  _picked.removeWhere((x) => x.id == p.id);
+                }
+              }),
+      title: Text(
+        p.label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text(
+        already
+            ? 'مضاف بالفعل'
+            : '${_statusLabel(p.status)} • ${p.itemCount} صنف'
+                '${order >= 0 ? ' • ترتيب ${order + 1}' : ''}',
+      ),
+    );
+  }
 }
 
 class _FlyerPageModel {
@@ -426,13 +886,21 @@ class _FlyerPageModel {
 /// Designer-only note for a program page. Lives outside the page's
 /// RepaintBoundary, so PNG / PDF / print never include it.
 class _DesignerNoteBanner extends StatelessWidget {
-  const _DesignerNoteBanner({required this.page, this.name, this.note});
+  const _DesignerNoteBanner({
+    required this.page,
+    this.name,
+    this.note,
+    this.origin,
+  });
 
   final int page;
 
   /// «حلواني» from ترويج صنف (page name), if set.
   final String? name;
   final String? note;
+
+  /// «برنامج #1716 • ص 1» when the magazine combines several programs.
+  final String? origin;
 
   @override
   Widget build(BuildContext context) {
@@ -453,7 +921,10 @@ class _DesignerNoteBanner extends StatelessWidget {
           Expanded(
             child: Text(
               [
-                name == null ? 'صفحة $page' : 'صفحة $page • $name',
+                [
+                  name == null ? 'صفحة $page' : 'صفحة $page • $name',
+                  if (origin != null) '($origin)',
+                ].join(' '),
                 if (note != null) 'ملاحظة للمصمم: $note',
               ].join(' — '),
               style: const TextStyle(
@@ -500,11 +971,24 @@ class _PromoMagazineDialog extends StatefulWidget {
     this.programPageOf = const {},
     this.programPageNotes = const {},
     this.programPageNames = const {},
+    this.programPageOrigins = const {},
+    this.programBar,
+    this.edited,
+    super.key,
   });
 
   final List<Product> products;
   final DateTime? initialStart;
   final DateTime? initialEnd;
+
+  /// Magazine page → «برنامج #1716 • ص 2» when several programs are combined.
+  final Map<int, String> programPageOrigins;
+
+  /// «برامج المجلة» selector shown under the title (not in the viewer).
+  final Widget? programBar;
+
+  /// Set to true once the user edits the studio (undo history grows).
+  final ValueNotifier<bool>? edited;
 
   /// Product id → promo-program page. Non-empty pins every program page to
   /// exactly one magazine page (no auto-split / category regrouping).
@@ -638,6 +1122,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (page == null) return null;
     final name = widget.programPageNames[page]?.trim();
     return name == null || name.isEmpty ? null : name;
+  }
+
+  String? _programOriginFor(List<_FlyerPageModel> pages, int index) {
+    if (index < 0 || index >= pages.length) return null;
+    final page = pages[index].programPage;
+    return page == null ? null : widget.programPageOrigins[page];
   }
 
   List<Product> get _sortedProducts {
@@ -934,6 +1424,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _history.removeRange(_historyIndex + 1, _history.length);
     }
     _history.add(snap);
+    if (_history.length > 1) widget.edited?.value = true;
     if (_history.length > _historyLimit) {
       final overflow = _history.length - _historyLimit;
       _history.removeRange(0, overflow);
@@ -5584,6 +6075,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                         ],
                       ),
                     ),
+                    if (!_viewerOpen && widget.programBar != null)
+                      widget.programBar!,
                     const Divider(height: 1),
                     Expanded(
                       child: Directionality(
@@ -6070,6 +6563,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                     if (_designerNoteFor(pages, safeIndex) !=
                                             null ||
                                         _programPageNameFor(pages, safeIndex) !=
+                                            null ||
+                                        _programOriginFor(pages, safeIndex) !=
                                             null)
                                       _DesignerNoteBanner(
                                         page: pages[safeIndex].programPage!,
@@ -6077,6 +6572,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                             pages, safeIndex),
                                         note:
                                             _designerNoteFor(pages, safeIndex),
+                                        origin: _programOriginFor(
+                                            pages, safeIndex),
                                       ),
                                     Expanded(
                                       child: ClipRect(

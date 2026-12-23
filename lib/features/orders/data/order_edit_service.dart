@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/backend/hub_backend.dart';
 import '../../../core/network/postgrest_helpers.dart';
 import '../../../core/network/supabase_providers.dart';
+import '../../../core/utils/keyboard_layout_converter.dart';
 import '../../admin/data/order_action_log_service.dart';
 import '../../admin/domain/product_search_filter.dart';
 import '../../admin/domain/staff_session.dart';
@@ -119,8 +120,12 @@ class OrderEditService {
     } else {
       for (final word in words) {
         final escaped = escapeLike(word);
-        request =
-            request.or('name.ilike.*$escaped*,barcode.ilike.*$escaped*');
+        final alt = keyboardLayoutAlternate(word);
+        final altEscaped = alt == null ? '' : escapeLike(alt);
+        request = request.or(
+          'name.ilike.*$escaped*,barcode.ilike.*$escaped*'
+          '${altEscaped.isEmpty ? '' : ',name.ilike.*$altEscaped*'}',
+        );
       }
     }
     final rows = await request.order('name').limit(80);

@@ -1,3 +1,4 @@
+import '../../../core/utils/keyboard_layout_converter.dart';
 import '../../home/domain/entities/product.dart';
 
 abstract final class ProductSearch {
@@ -18,7 +19,10 @@ abstract final class ProductSearch {
     return barcode != null && needle.isNotEmpty && normalize(barcode) == needle;
   }
 
-  static bool matches(Product product, String query) {
+  static bool matches(Product product, String query) =>
+      matchesWithLayout(query, (q) => _matches(product, q));
+
+  static bool _matches(Product product, String query) {
     final needle = normalize(query);
     if (needle.isEmpty) return false;
 

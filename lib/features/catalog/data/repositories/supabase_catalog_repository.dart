@@ -1,6 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/network/postgrest_helpers.dart';
+import '../../../../core/utils/keyboard_layout_converter.dart';
 import '../../../home/data/models/product_model.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../domain/entities/category_page.dart';
@@ -89,16 +90,21 @@ class SupabaseCatalogRepository implements CatalogRepository {
     final firstPart = words.isNotEmpty ? words.first : escaped;
 
     // Customer search is in-stock only (stock > 0 + active).
-    final [barcodeRows, nameRows] = await Future.wait([
+    final alt = keyboardLayoutAlternate(firstPart);
+    final [barcodeRows, nameRows, altRows] = await Future.wait([
       _products().inStock().ilike('barcode', escaped).limit(100),
       _products()
           .inStock()
           .ilike('name', '%$firstPart%')
           .order('name')
           .limit(100),
+      if (alt != null)
+        _products().inStock().ilike('name', '%$alt%').order('name').limit(100)
+      else
+        Future.value(const <Map<String, dynamic>>[]),
     ]);
 
-    final raw = [...barcodeRows, ...nameRows];
+    final raw = [...barcodeRows, ...nameRows, ...altRows];
     final rawProducts = raw.map(ProductModel.fromJson).toList();
     return _removeDuplicates(rawProducts);
   }

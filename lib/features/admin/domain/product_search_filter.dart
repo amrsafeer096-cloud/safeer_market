@@ -1,3 +1,5 @@
+import '../../../core/utils/keyboard_layout_converter.dart';
+
 /// Funnel modes for staff product search («تلقي الطلبات» / «تعديل الطلب»).
 enum ProductSearchFilterMode {
   /// Only products with positive stock (default, current behavior).
@@ -48,9 +50,38 @@ String normalizeArabicSearch(String input) {
   return out.toString();
 }
 
-/// True when [haystack] contains [needle] after [normalizeArabicSearch].
+/// True when [haystack] contains [needle] after [normalizeArabicSearch], or
+/// the same keystrokes typed on the other keyboard layout (`pg,hkd` finds
+/// «حلواني»).
 bool arabicSearchContains(String haystack, String needle) {
+  final needles = _normalizedNeedles(needle);
+  if (needles.isEmpty) return true;
+  final h = normalizeArabicSearch(haystack);
+  for (final n in needles) {
+    if (h.contains(n)) return true;
+  }
+  return false;
+}
+
+String? _lastNeedle;
+List<String> _lastNeedles = const [];
+
+/// Normalized [needle] plus its keyboard-layout alternate; empty when blank.
+/// Memoized because list filters call this once per row with the same needle.
+List<String> _normalizedNeedles(String needle) {
+  if (identical(needle, _lastNeedle) || needle == _lastNeedle) {
+    return _lastNeedles;
+  }
   final n = normalizeArabicSearch(needle);
-  if (n.isEmpty) return true;
-  return normalizeArabicSearch(haystack).contains(n);
+  final List<String> out;
+  if (n.isEmpty) {
+    out = const [];
+  } else {
+    final alt = keyboardLayoutAlternate(needle);
+    final altN = alt == null ? '' : normalizeArabicSearch(alt);
+    out = altN.isEmpty || altN == n ? [n] : [n, altN];
+  }
+  _lastNeedle = needle;
+  _lastNeedles = out;
+  return out;
 }

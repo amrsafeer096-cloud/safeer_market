@@ -193,19 +193,19 @@ def publish_suppliers(supabase: Client) -> int:
     finally:
         connection.close()
 
-    now = datetime.now().astimezone().isoformat()
+    # The live table is (id = supplierno, name); id is unique once migration
+    # 20261224000000 is applied.
     rows = [
         {
-            "supplier_no": supplier.number,
+            "id": supplier.number,
             "name": supplier.arabic_name.strip()
             or (supplier.latin_name or "").strip()
             or str(supplier.number),
-            "updated_at": now,
         }
         for supplier in suppliers
     ]
     try:
-        supabase.table("app_suppliers").upsert(rows, on_conflict="supplier_no").execute()
+        supabase.table("app_suppliers").upsert(rows, on_conflict="id").execute()
     except Exception as error:
         log.error("Could not publish suppliers: %s", error)
         return 1

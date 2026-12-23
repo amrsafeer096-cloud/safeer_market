@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
 import '../../../../core/theme/app_palette.dart';
+import '../../../../core/utils/keyboard_layout_converter.dart';
 import '../../data/order_action_log_service.dart';
 
 String? _text(Object? value) {
@@ -487,6 +488,22 @@ String _digits(String input) =>
 /// Instant local match on phone(s), address/street, customer name, short
 /// order code or POS receipt number.
 bool orderMatchesQuickSearch(
+  Map<String, dynamic> order,
+  String query, {
+  String? customerName,
+  String? customerPhone,
+}) =>
+    matchesWithLayout(
+      query,
+      (q) => _orderMatchesQuickSearch(
+        order,
+        q,
+        customerName: customerName,
+        customerPhone: customerPhone,
+      ),
+    );
+
+bool _orderMatchesQuickSearch(
   Map<String, dynamic> order,
   String query, {
   String? customerName,

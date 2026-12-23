@@ -30,6 +30,7 @@ ACTIVE_STATUSES = (
 STAFF_REFRESH_SECONDS = 60
 LOGS_REFRESH_SECONDS = 5
 CUSTOMERS_INCREMENTAL_SECONDS = 15
+SUPPLIERS_REFRESH_SECONDS = 180
 RECENT_WINDOW_HOURS = 36
 
 
@@ -105,6 +106,7 @@ class Mirror:
         self._last_customers_inc = 0.0
         self._last_customers_full = 0.0
         self._last_products_full = 0.0
+        self._last_suppliers = 0.0
         self._order_digests: dict[str, str] = {}
         self.last_error: Optional[str] = None
         self.bootstrapped = db.get_state("bootstrap_done") == "1"
@@ -281,7 +283,9 @@ class Mirror:
         return changed
 
     def pull_suppliers(self) -> int:
+        """Upsert every `app_suppliers` row (new Fujitsu suppliers included)."""
         rows = self.cloud.select_all("app_suppliers", "id, name", order="id")
+        self._last_suppliers = time.monotonic()
         now = utc_now_iso()
         with self.db.tx() as c:
             for r in rows:
@@ -579,6 +583,12 @@ class Mirror:
             self.pull_customers_full()
         if now - self._last_products_full >= self.s.products_refresh_minutes * 60:
             self.pull_products_full()
+        if now - self._last_suppliers >= SUPPLIERS_REFRESH_SECONDS:
+            try:
+                self.pull_suppliers()
+            except Exception as exc:  # optional table / older cloud schema
+                self._last_suppliers = time.monotonic()
+                print(f"[hub] suppliers pull skipped: {exc}", flush=True)
         self.db.set_state("last_pull_at", utc_now_iso())
         self.db.set_state("last_cloud_sync_ok_at", utc_now_iso())
 

@@ -6,6 +6,7 @@ import 'package:intl/intl.dart' hide TextDirection;
 import '../../../../core/network/supabase_providers.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
+import '../../../../core/utils/keyboard_layout_converter.dart';
 import '../../../../core/widgets/resizable_columns.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../notifications/domain/entities/app_notification.dart';
@@ -310,10 +311,13 @@ class _NotificationsHistory extends ConsumerWidget {
                     return false;
                   }
                   if (search.isNotEmpty) {
-                    final q = search.toLowerCase();
-                    final hay =
-                        '${n.title} ${n.body}'.toLowerCase();
-                    if (!hay.contains(q)) return false;
+                    final hay = '${n.title} ${n.body}'.toLowerCase();
+                    if (!matchesWithLayout(
+                      search,
+                      (q) => hay.contains(q.toLowerCase()),
+                    )) {
+                      return false;
+                    }
                   }
                   return true;
                 }).toList();

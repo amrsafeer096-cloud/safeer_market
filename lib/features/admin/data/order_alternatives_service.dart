@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/utils/keyboard_layout_converter.dart';
 import '../domain/order_item_alternative.dart';
 
 /// Reads / writes `order_item_alternatives` and notifies the right audience.
@@ -60,11 +61,17 @@ class OrderAlternativesService {
   Future<List<AlternativeProduct>> searchProducts(String query) async {
     final q = query.trim();
     if (q.length < 2) return const [];
+    String clean(String v) => v.replaceAll(RegExp(r'[,()]'), '');
+    final alt = keyboardLayoutAlternate(q);
+    final altClean = alt == null ? '' : clean(alt);
     final rows = await _client
         .from('products')
         .select('id, name, price, barcode, image_url')
         .eq('is_active', true)
-        .or('name.ilike.%$q%,barcode.ilike.%$q%')
+        .or(
+          'name.ilike.%${clean(q)}%,barcode.ilike.%${clean(q)}%'
+          '${altClean.isEmpty ? '' : ',name.ilike.%$altClean%'}',
+        )
         .limit(20);
     return [
       for (final row in rows) AlternativeProduct.fromProductRow(row),

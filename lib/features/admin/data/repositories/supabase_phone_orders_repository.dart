@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/backend/hub_backend.dart';
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/network/postgrest_helpers.dart';
+import '../../../../core/utils/keyboard_layout_converter.dart';
 import '../../../auth/domain/customer_phone.dart';
 import '../../../catalog/domain/main_categories.dart';
 import '../../../home/data/models/product_model.dart';
@@ -47,11 +48,25 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
         debugPrint('hub customer search failed, using cloud: $error');
       }
     }
-    final rows = await _rpc(
+    final rows = _rows(await _rpc(
       'search_phone_order_customers',
       {'p_query': trimmed, 'p_limit': 20},
-    );
-    return [for (final row in _rows(rows)) _toCustomer(row)];
+    ));
+    final alt = keyboardLayoutAlternate(trimmed);
+    if (alt != null) {
+      String key(Map<String, dynamic> r) =>
+          '${r['user_id']}|${r['pos_customer_id']}|${r['phone']}';
+      final seen = {for (final r in rows) key(r)};
+      final more = _rows(await _rpc(
+        'search_phone_order_customers',
+        {'p_query': alt, 'p_limit': 20},
+      ));
+      rows.addAll([
+        for (final r in more)
+          if (seen.add(key(r))) r,
+      ]);
+    }
+    return [for (final row in rows) _toCustomer(row)];
   }
 
   @override
@@ -350,8 +365,11 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
         // PostgREST `or=` filters use `*` as the LIKE wildcard (not `%`).
         for (final word in words) {
           final escaped = _escapeLike(word);
+          final alt = keyboardLayoutAlternate(word);
+          final altEscaped = alt == null ? '' : _escapeLike(alt);
           request = request.or(
-            'name.ilike.*$escaped*,barcode.ilike.*$escaped*',
+            'name.ilike.*$escaped*,barcode.ilike.*$escaped*'
+            '${altEscaped.isEmpty ? '' : ',name.ilike.*$altEscaped*'}',
           );
         }
       }

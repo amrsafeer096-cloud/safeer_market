@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from .arabic import build_search_text, search_tokens
+from .arabic import build_search_text, like_any_group, search_token_groups
 from .db import HubDB, utc_now_iso
 
 ACTIVE_STATUSES = (
@@ -136,9 +136,11 @@ class OrdersService:
             "AND origin != 'superseded'"
         )
         params: list[Any] = [cutoff]
-        for tok in search_tokens(query or "")[:5]:
-            sql += " AND search_text LIKE ?"
-            params.append(f"%{tok}%")
+        groups = search_token_groups(query or "", max_tokens=5)
+        if groups:
+            clause, like_params = like_any_group("search_text", groups)
+            sql += " AND " + clause
+            params.extend(like_params)
         sql += " ORDER BY created_at DESC LIMIT ?"
         params.append(max(1, min(int(limit), 1000)))
         out = []

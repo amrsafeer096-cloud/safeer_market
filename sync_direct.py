@@ -342,6 +342,69 @@ def _load_item_suppliers(cursor) -> dict[str, list[int]]:
     return {ean: sorted(nos) for ean, nos in out.items()}
 
 
+def _load_suppliers(cursor) -> dict[int, str]:
+    """Every Fujitsu supplier (``sys_supplier``, read-only), new ones included."""
+    out: dict[int, str] = {}
+    cursor.execute("SELECT supplierno, a_name, l_name FROM sys_supplier WITH (NOLOCK)")
+    for supplier_no, a_name, l_name in cursor.fetchall():
+        try:
+            no = int(supplier_no)
+        except (TypeError, ValueError):
+            continue
+        out[no] = (
+            str(a_name or "").strip() or str(l_name or "").strip() or str(no)
+        )
+    return out
+
+
+def _publish_suppliers(suppliers: dict[int, str]) -> None:
+    """Upsert into ``app_suppliers`` (id = supplierno). Never deletes.
+
+    Without the unique index on ``app_suppliers.id`` (migration
+    20261224000000) PostgREST cannot upsert, so missing suppliers are
+    inserted and renamed ones updated one by one instead.
+    """
+    if not suppliers:
+        return
+    rows = [{"id": no, "name": name} for no, name in sorted(suppliers.items())]
+    try:
+        for i in range(0, len(rows), 500):
+            supabase.table("app_suppliers").upsert(
+                rows[i : i + 500], on_conflict="id"
+            ).execute()
+        print(f"  suppliers published: {len(rows)}")
+        return
+    except Exception as exc:
+        print(f"  supplier upsert unavailable ({str(exc)[:120]}); inserting new ones")
+
+    existing: dict[int, str] = {}
+    start = 0
+    while True:
+        res = (
+            supabase.table("app_suppliers")
+            .select("id, name")
+            .order("id")
+            .range(start, start + 999)
+            .execute()
+        )
+        for r in res.data or []:
+            existing[int(r["id"])] = str(r.get("name") or "")
+        if len(res.data or []) < 1000:
+            break
+        start += 1000
+    new_rows = [r for r in rows if r["id"] not in existing]
+    if new_rows:
+        supabase.table("app_suppliers").insert(new_rows).execute()
+    renamed = [
+        r for r in rows if r["id"] in existing and existing[r["id"]] != r["name"]
+    ]
+    for r in renamed:
+        supabase.table("app_suppliers").update({"name": r["name"]}).eq(
+            "id", r["id"]
+        ).execute()
+    print(f"  suppliers: {len(new_rows)} new, {len(renamed)} renamed")
+
+
 def sync_active_with_categories(*, purge_missing: bool = False):
     """Trusty SyncItemCache parity: v_hd_items + Func_ItemBalanceOf + active Fujitsu promos.
 
@@ -565,6 +628,11 @@ def sync_active_with_categories(*, purge_missing: bool = False):
 
         suppliers_by_ean = _load_item_suppliers(cursor)
         print(f"  item suppliers: {len(suppliers_by_ean)} items")
+
+        try:
+            _publish_suppliers(_load_suppliers(cursor))
+        except Exception as exc:
+            print(f"  supplier list sync skipped: {exc}")
 
         data_to_upsert_dict = {}
         for row in item_rows:
