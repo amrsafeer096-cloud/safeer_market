@@ -9,6 +9,7 @@ import '../../../../core/constants/app_currency.dart';
 import '../../../../core/providers/settings_providers.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
+import '../../../../core/widgets/top_countdown_notification.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../auth/domain/customer_phone.dart';
 import '../../../cart/domain/weight_options.dart';
@@ -1431,6 +1432,7 @@ class _OrderBuilderState extends ConsumerState<_OrderBuilder> {
   bool _handleCartKey(KeyEvent event) {
     if (!mounted || event is! KeyDownEvent) return false;
     if (ModalRoute.of(context)?.isCurrent != true) return false;
+    if (TopCountdownNotification.claimsKey(event)) return false;
     final key = event.logicalKey;
     final isEnter = key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter;

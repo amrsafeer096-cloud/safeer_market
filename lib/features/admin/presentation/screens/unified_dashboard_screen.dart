@@ -21,6 +21,7 @@ import '../../../../core/notifications/system_alerts_service.dart';
 import '../../../../core/providers/settings_providers.dart';
 import '../../../../core/routing/app_routes.dart';
 import '../../../../core/widgets/resizable_columns.dart';
+import '../../../../core/widgets/top_countdown_notification.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../../core/widgets/barcode_scan_icon.dart';
 import '../../../catalog/presentation/screens/product_image_viewer.dart';
@@ -816,6 +817,7 @@ class _UnifiedDashboardScreenState
     if (event is! KeyDownEvent) return false;
     if (event.logicalKey != LogicalKeyboardKey.escape) return false;
     if (!mounted) return false;
+    if (TopCountdownNotification.claimsKey(event)) return true;
     _handleEscape();
     return true;
   }
@@ -937,20 +939,20 @@ class _UnifiedDashboardScreenState
         ? 'غيّر المحضر (${log.previousValue ?? '—'} ← ${log.newValue ?? '—'})'
         : 'بدّل الأوردر${log.reason == null ? '' : ' — ${log.reason}'}';
     AppSoundService.instance.playBeep();
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+    unawaited(TopCountdownNotification.show(
+      context,
       key: const Key('order-action-alert'),
-      behavior: SnackBarBehavior.floating,
-      duration: const Duration(seconds: 8),
-      backgroundColor: const Color(0xFF4A148C),
-      content: Text('🔔 ${log.actorName} $detail • #$shortId'),
-      action: SnackBarAction(
-        label: 'عرض',
-        textColor: Colors.amberAccent,
-        onPressed: () {
-          ref.read(adminMenuProvider.notifier).state = AdminMenu.orderStatus;
-          ref.read(selectedOrderIdProvider.notifier).state = log.orderId;
-        },
-      ),
+      tone: TopNotificationTone.info,
+      title: log.actionType == OrderActionType.changePreparer
+          ? 'تم تغيير المحضّر للأوردر'
+          : 'تم تبديل الأوردر',
+      message: '${log.actorName} $detail • #$shortId',
+      actionLabel: 'عرض',
+      onAction: () {
+        if (!mounted) return;
+        ref.read(adminMenuProvider.notifier).state = AdminMenu.orderStatus;
+        ref.read(selectedOrderIdProvider.notifier).state = log.orderId;
+      },
     ));
   }
 
@@ -984,65 +986,63 @@ class _UnifiedDashboardScreenState
       AppSoundService.instance.unlock();
       AppSoundService.instance.playBeep();
       final now = DateTime.now();
-      await showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => AlertDialog(
-          key: const Key('hold-reminder-dialog'),
-          title: const Text('تنبيه: يوجد أوردر معلق!'),
-          content: SizedBox(
-            width: 420,
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final o in held) ...[
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Colors.amber.shade50,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.amber.shade300),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
+      const detailStyle = TextStyle(fontSize: 13, color: Color(0xFF1F2937));
+      await TopCountdownNotification.show(
+        context,
+        key: const Key('hold-reminder-dialog'),
+        dismissKey: const Key('hold-reminder-ack'),
+        tone: TopNotificationTone.warning,
+        title: 'تنبيه: يوجد أوردر معلق!',
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final o in held)
+              Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade50,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.amber.shade300),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
                             'رقم الأوردر: ${_shortOrderId(o)}',
-                            style: const TextStyle(fontWeight: FontWeight.w900),
-                          ),
-                          Text(
-                            'العميل: ${orderCustomerOf(ref, o).name ?? '—'}',
-                          ),
-                          Text(
-                            'المحضّر: ${o['preparer_name'] ?? '—'}',
-                          ),
-                          Text(
-                            'سبب التعليق: ${orderHoldReason(o) ?? '—'}',
-                          ),
-                          Text(
-                            'معلق منذ ${formatHoldDurationLabel(orderHoldSeconds(o, now))}',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              color: Colors.orange.shade900,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              color: Color(0xFF111827),
                             ),
                           ),
-                        ],
-                      ),
+                        ),
+                        Text(
+                          'معلق منذ ${formatHoldDurationLabel(orderHoldSeconds(o, now))}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.orange.shade900,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      'العميل: ${orderCustomerOf(ref, o).name ?? '—'}'
+                      '  •  المحضّر: ${o['preparer_name'] ?? '—'}',
+                      style: detailStyle,
+                    ),
+                    Text(
+                      'سبب التعليق: ${orderHoldReason(o) ?? '—'}',
+                      style: detailStyle,
                     ),
                   ],
-                ],
+                ),
               ),
-            ),
-          ),
-          actions: [
-            FilledButton(
-              key: const Key('hold-reminder-ack'),
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('موافق'),
-            ),
           ],
         ),
       );
@@ -3529,6 +3529,7 @@ class _OrderDetailsView extends ConsumerWidget {
     );
     if (reason == null) return;
     final messenger = ScaffoldMessenger.of(context);
+    final overlay = TopCountdownNotification.overlayOf(context);
     final staff = ref.read(staffSessionProvider);
     final client = Supabase.instance.client;
     try {
@@ -3547,11 +3548,13 @@ class _OrderDetailsView extends ConsumerWidget {
         reason: reason,
       ));
       ref.read(selectedOrderIdProvider.notifier).state = null;
-      messenger.showSnackBar(const SnackBar(
-        content: Text(
-          'تم تبديل الأوردر — العداد يظل شغال عليه، ويمكنك بدء طلب آخر ثم الرجوع لاستكماله',
-        ),
-        backgroundColor: AppColors.success,
+      unawaited(TopCountdownNotification.show(
+        null,
+        overlay: overlay,
+        tone: TopNotificationTone.info,
+        title: 'تم تبديل الأوردر',
+        message:
+            'العداد يظل شغال عليه، ويمكنك بدء طلب آخر ثم الرجوع لاستكماله',
       ));
     } on PostgrestException catch (error) {
       messenger.showSnackBar(SnackBar(
@@ -3945,6 +3948,7 @@ class _OrderDetailsView extends ConsumerWidget {
     required StaffSession? staff,
   }) async {
     final messenger = ScaffoldMessenger.of(context);
+    final overlay = TopCountdownNotification.overlayOf(context);
     final client = Supabase.instance.client;
     final previous =
         previousPreparerName.trim().isEmpty ? null : previousPreparerName.trim();
@@ -3964,9 +3968,14 @@ class _OrderDetailsView extends ConsumerWidget {
         newValue: newPreparerName,
       ));
       // Status stays «preparing» — Fujitsu sync picks up the picker change.
-      messenger.showSnackBar(SnackBar(
-        backgroundColor: AppColors.success,
-        content: Text('تم تغيير المحضر إلى $newPreparerName'),
+      unawaited(TopCountdownNotification.show(
+        null,
+        overlay: overlay,
+        tone: TopNotificationTone.info,
+        title: 'تم تغيير المحضّر',
+        message: previous == null
+            ? 'المحضّر الحالي: $newPreparerName'
+            : 'من $previous إلى $newPreparerName',
       ));
     } on PostgrestException catch (error) {
       messenger.showSnackBar(SnackBar(
