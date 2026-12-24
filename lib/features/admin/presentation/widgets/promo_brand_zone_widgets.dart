@@ -347,35 +347,6 @@ class _BrandZoneCanvas extends StatelessWidget {
                     ),
                   ),
                 ),
-              if (selected && showSelection && interactive && !emptyBg)
-                Positioned(
-                  top: 8,
-                  left: 8,
-                  right: 8,
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    alignment: WrapAlignment.center,
-                    children: [
-                      _zoneQuickAction(
-                        label: 'تغيير التصميم',
-                        onTap: onZoneUpload,
-                      ),
-                      _zoneQuickAction(
-                        label: 'إضافة أصناف للمنطقة',
-                        onTap: onZoneAddProducts,
-                      ),
-                      _zoneQuickAction(
-                        label: 'إضافة سعر حر',
-                        onTap: onZoneAddOverlay,
-                      ),
-                      _zoneQuickAction(
-                        label: 'حذف التصميم',
-                        onTap: onZoneClearBg,
-                      ),
-                    ],
-                  ),
-                ),
               if (selected)
                 Positioned.fill(
                   child: IgnorePointer(
@@ -389,31 +360,6 @@ class _BrandZoneCanvas extends StatelessWidget {
             ],
           );
       },
-    );
-  }
-
-  Widget _zoneQuickAction({
-    required String label,
-    required VoidCallback onTap,
-  }) {
-    return Material(
-      color: Colors.black.withValues(alpha: 0.72),
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          child: Text(
-            label,
-            style: const TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.w800,
-              fontSize: 11,
-            ),
-          ),
-        ),
-      ),
     );
   }
 

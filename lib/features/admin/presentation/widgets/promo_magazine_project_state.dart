@@ -253,6 +253,7 @@ Map<String, dynamic> _pageOverrideJson(PageCustomOverride o) => {
       if (o.weightCorner != null) 'weightCorner': o.weightCorner!.name,
       if (o.weightScale != null) 'weightScale': o.weightScale,
       if (o.weightColor != null) 'weightColor': o.weightColor!.toARGB32(),
+      if (o.frame != null && !o.frame!.isEmpty) 'frame': o.frame!.toJson(),
     };
 
 PageCustomOverride _pageOverrideFromJson(Map<String, dynamic> j) {
@@ -283,6 +284,9 @@ PageCustomOverride _pageOverrideFromJson(Map<String, dynamic> j) {
         _enumByName(PromoWeightBadgeCorner.values, j['weightCorner']),
     weightScale: _jsonDouble(j['weightScale']),
     weightColor: _jsonColor(j['weightColor']),
+    frame: j['frame'] is Map
+        ? PromoPageFrame.fromJson(Map<String, dynamic>.from(j['frame'] as Map))
+        : null,
   );
 }
 

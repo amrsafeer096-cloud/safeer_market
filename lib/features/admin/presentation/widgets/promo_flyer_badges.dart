@@ -294,7 +294,11 @@ class _FlyerProductCard extends StatelessWidget {
     this.onPriceDragEnd,
     this.onWeightDrag,
     this.weightDefaults = const _WeightBadgeDefaults(),
+    this.surface,
   });
+
+  /// Card look on a company background; null = the normal white card.
+  final PromoCardSurface? surface;
 
   /// Selected card in the editor: dragging the price tag moves it.
   final ValueChanged<Offset>? onPriceDrag;
@@ -473,8 +477,14 @@ class _FlyerProductCard extends StatelessWidget {
     final badgePosition =
         itemOverride?.priceBadgePosition ?? priceBadgePosition;
     final decor = itemOverride?.seasonalDecor ?? seasonalDecor;
-    final cardBg = itemOverride?.cardBgColor ?? Colors.white;
-    final darkCard = _isDarkCardBg(cardBg);
+    final customBg = itemOverride?.cardBgColor;
+    final cardBg = customBg ??
+        switch (surface) {
+          PromoCardSurface.transparent => Colors.transparent,
+          PromoCardSurface.glass => Colors.white.withValues(alpha: 0.72),
+          _ => Colors.white,
+        };
+    final darkCard = customBg != null && _isDarkCardBg(customBg);
     final fg = darkCard ? Colors.white : _titleNavy;
     final pop = itemOverride?.isPoppedOut;
     final popScale = pop == true ? 1.10 : (pop == false ? 0.95 : 1.0);
@@ -657,10 +667,26 @@ class _FlyerProductCard extends StatelessWidget {
                 frameTop: frameTop,
                 ribbonOffset: showRibbon ? 18 : 0,
               );
+        final radius = surface == PromoCardSurface.white ? 14.0 : 12.0;
+        final restBorder = switch (surface) {
+          PromoCardSurface.transparent => Colors.transparent,
+          PromoCardSurface.white => const Color(0x14000000),
+          PromoCardSurface.glass => Colors.white.withValues(alpha: 0.65),
+          null => _cardBorder,
+        };
+        final restShadow = surface == PromoCardSurface.white && pop == null
+            ? const <BoxShadow>[
+                BoxShadow(
+                  color: Color(0x1F000000),
+                  blurRadius: 10,
+                  offset: Offset(0, 3),
+                ),
+              ]
+            : popShadow;
         Widget frame = DecoratedBox(
           decoration: BoxDecoration(
             color: cardBg,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(radius),
             border: Border.all(
               color: selected
                   ? (multiSelected
@@ -670,13 +696,13 @@ class _FlyerProductCard extends StatelessWidget {
                           : const Color(0xFF2563EB))
                   : (pop == true
                       ? Colors.white.withValues(alpha: 0.85)
-                      : _cardBorder),
+                      : restBorder),
               width: selected ? 3 : (pop == true ? 1.6 : 1.2),
             ),
-            boxShadow: popShadow,
+            boxShadow: restShadow,
           ),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(radius),
             child: OverflowBox(
               alignment: Alignment.center,
               minWidth: contentW,

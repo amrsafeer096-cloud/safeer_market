@@ -35,6 +35,7 @@ import '../../data/promo_brand_ad_models.dart';
 import '../../data/promo_free_layers.dart';
 import '../../data/promo_magazine_branding_store.dart';
 import '../../data/promo_magazine_studio_models.dart';
+import '../../data/promo_page_frame_models.dart';
 import '../../data/promo_program_service.dart';
 import '../../data/promo_white_bg_cutout.dart';
 import '../../domain/product_search_filter.dart';
@@ -47,6 +48,8 @@ part 'promo_magazine_history.dart';
 part 'promo_magazine_launcher.dart';
 part 'promo_magazine_project_state.dart';
 part 'promo_magazine_pickers.dart';
+part 'promo_page_frame_tools.dart';
+part 'promo_page_frame_widgets.dart';
 part 'promo_studio_layers.dart';
 part 'promo_studio_bento.dart';
 
@@ -330,7 +333,11 @@ class PageCustomOverride {
     this.weightCorner,
     this.weightScale,
     this.weightColor,
+    this.frame,
   });
+
+  /// Company background, safe area and brand zones of this page.
+  final PromoPageFrame? frame;
 
   /// «إظهار شارات الأوزان»; null = shown. Cards may override.
   final bool? showWeights;
@@ -385,7 +392,8 @@ class PageCustomOverride {
       weightShape == null &&
       weightCorner == null &&
       weightScale == null &&
-      weightColor == null;
+      weightColor == null &&
+      (frame == null || frame!.isEmpty);
 
   PageCustomOverride copyWith({
     Uint8List? headerBytes,
@@ -423,8 +431,11 @@ class PageCustomOverride {
     bool clearPriceBadgeScale = false,
     bool clearGridGap = false,
     bool clearPriceBadgeStyle = false,
+    PromoPageFrame? frame,
+    bool clearFrame = false,
   }) {
     return PageCustomOverride(
+      frame: clearFrame ? null : (frame ?? this.frame),
       headerBytes: clearHeader ? null : (headerBytes ?? this.headerBytes),
       headerAspect: clearHeader ? null : (headerAspect ?? this.headerAspect),
       footerBytes: clearFooter ? null : (footerBytes ?? this.footerBytes),
@@ -1573,6 +1584,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   var _exitConfirmed = false;
   var _projectGeneration = 0;
 
+  /// Selected brand zone of the current page («إعدادات المنطقة المحددة»).
+  int? _frameZone;
+
+  /// «لصق خلفية»: the next Ctrl+V image goes to this page / zone.
+  ({int page, int? zone})? _bgPasteTarget;
+
   /// Bumped when the save status changes (status pill / exit guard).
   final _saveTick = ValueNotifier<int>(0);
   static const _autoSaveDelay = Duration(milliseconds: 3500);
@@ -2570,6 +2587,189 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     await write(PromoMagazineBrandingStore.headerKey, _branding.headerBytes);
     await write(PromoMagazineBrandingStore.footerKey, _branding.footerBytes);
     await write(PromoMagazineBrandingStore.coverKey, _branding.coverBytes);
+  }
+
+  // ─────────── Company background, safe area, brand zones ───────────
+
+  /// Normal product pages only (not the cover or ready-made posters).
+  bool _canFramePage(int page) {
+    final pages = _pages;
+    if (page < 0 || page >= pages.length) return false;
+    final p = pages[page];
+    return !p.isCover && !p.halfHero && !_brandConfig(page).layout.isBrandAd;
+  }
+
+  PromoPageFrame _frameOf(int page) =>
+      _pageOverrides[page]?.frame ?? const PromoPageFrame();
+
+  void _putFrame(int page, PromoPageFrame frame) {
+    final o = _pageOverrides[page] ?? const PageCustomOverride();
+    final next =
+        frame.isEmpty ? o.copyWith(clearFrame: true) : o.copyWith(frame: frame);
+    if (next.isBlank) {
+      _pageOverrides.remove(page);
+    } else {
+      _pageOverrides[page] = next;
+    }
+  }
+
+  /// Sidebar edit: one undo step.
+  void _editFrame(int page, PromoPageFrame Function(PromoPageFrame f) patch) {
+    setState(() => _putFrame(page, patch(_frameOf(page))));
+    _pushHistory();
+    _markDirty();
+  }
+
+  /// Guide / divider drag on the canvas (history on release).
+  void _frameLive(int page, PromoPageFrame frame) =>
+      setState(() => _putFrame(page, frame));
+
+  void _frameCommit() {
+    _pushHistory();
+    _markDirty();
+  }
+
+  void _selectFrameZone(int? zone) {
+    if (_frameZone == zone) return;
+    setState(() => _frameZone = zone);
+  }
+
+  Future<void> _pickFrameBackground(int page, {int? zone}) async {
+    final images = await _pickArtworkImages(maxPages: 1);
+    if (images.isEmpty || !mounted) return;
+    _applyFrameImage(page, zone, images.first);
+  }
+
+  Future<void> _pasteFrameBackground(int page, {int? zone}) async {
+    final result = await WebImagePaste.readClipboard();
+    if (!mounted) return;
+    if (result.status == ClipboardImageStatus.image) {
+      _bgPasteTarget = null;
+      _applyFrameImage(page, zone, result.bytes!);
+      return;
+    }
+    setState(() => _bgPasteTarget = (page: page, zone: zone));
+    _showStudioMessage(result.status == ClipboardImageStatus.blocked
+        ? 'اضغط Ctrl+V الآن للصق الخلفية'
+        : 'لا توجد صورة في الحافظة — انسخ الخلفية ثم اضغط Ctrl+V');
+  }
+
+  /// Full-page company frames carry their own header / footer: hide Safeer's
+  /// and start with a safe area that clears typical bands.
+  void _applyFrameImage(int page, int? zone, Uint8List raw) {
+    if (!_canFramePage(page)) return;
+    final bytes = _shrinkRaster(raw, maxSide: 2000);
+    if (zone != null) {
+      _editFrame(
+        page,
+        (f) => f.withZone(zone, f.zoneAt(zone).copyWith(backgroundBytes: bytes)),
+      );
+      _showStudioMessage('تم تطبيق خلفية الشركة على المنطقة ${zone + 1}');
+      return;
+    }
+    _editFrame(page, (f) {
+      final fresh = !f.hasBackground &&
+          f.safeTop == 0 &&
+          f.safeBottom == 0 &&
+          f.safeLeft == 0 &&
+          f.safeRight == 0;
+      return f.copyWith(
+        backgroundBytes: bytes,
+        hideDefaultHeaderFooter: true,
+        adjustSafeArea: true,
+        safeTop: fresh ? PromoPageFrame.brandedTop : null,
+        safeBottom: fresh ? PromoPageFrame.brandedBottom : null,
+        safeLeft: fresh ? PromoPageFrame.brandedSide : null,
+        safeRight: fresh ? PromoPageFrame.brandedSide : null,
+        cardSurface: f.cardSurface ?? PromoCardSurface.transparent,
+      );
+    });
+    _showStudioMessage(
+      'تم تطبيق خلفية الشركة على هذه الصفحة — اسحب «حد علوي» و«حد سفلي» لضبط منطقة الأصناف',
+    );
+  }
+
+  Future<void> _pickZoneLogo(int page, int zone) async {
+    final bytes = await _pickImageBytes();
+    if (bytes == null || !mounted) return;
+    _editFrame(
+      page,
+      (f) => f.withZone(
+        zone,
+        f.zoneAt(zone).copyWith(logoBytes: _shrinkRaster(bytes, maxSide: 900)),
+      ),
+    );
+  }
+
+  List<({String id, String name})> _frameItems(int page) => [
+        for (final p in _slotsForPage(page, _pages[page]))
+          (id: p.id, name: p.name),
+      ];
+
+  void _setZoneSplit(int page, PromoZoneSplit split) {
+    final items = _frameItems(page);
+    _frameZone = split == PromoZoneSplit.none ? null : 0;
+    _editFrame(
+      page,
+      (f) => f.copyWith(
+        split: split,
+        ratios: split.defaultRatios,
+        zones: [for (var i = 0; i < split.zoneCount; i++) f.zoneAt(i)],
+        zoneOf: split == PromoZoneSplit.none
+            ? const {}
+            : promoDistributeZones(items, split.zoneCount),
+      ),
+    );
+  }
+
+  void _redistributeZones(int page, {required bool byBrand}) {
+    final items = _frameItems(page);
+    _editFrame(
+      page,
+      (f) => f.copyWith(
+        zoneOf: promoDistributeZones(items, f.split.zoneCount, byBrand: byBrand),
+      ),
+    );
+  }
+
+  void _moveToZone(int page, Iterable<String> ids, int zone) {
+    final primaries = {for (final id in ids) _primaryOf(id)};
+    _editFrame(
+      page,
+      (f) => f.copyWith(
+        zoneOf: {...f.zoneOf, for (final id in primaries) id: zone},
+      ),
+    );
+  }
+
+  /// «سحب أصناف من صفحة أخرى»: moves picked items onto [page] into [zone].
+  Future<void> _pullItemsIntoZone(int page, int zone) async {
+    final pages = _pages;
+    final options = <({int page, Product product})>[
+      for (var i = 0; i < pages.length; i++)
+        if (i != page && !pages[i].isCover)
+          for (final p in _slotsForPage(i, pages[i])) (page: i, product: p),
+    ];
+    if (options.isEmpty) {
+      _showStudioMessage('لا توجد أصناف في صفحات أخرى');
+      return;
+    }
+    final picked = await showDialog<Set<String>>(
+      context: context,
+      builder: (_) => _PullItemsDialog(
+        options: options,
+        pageName: (i) => _programPageNameFor(pages, i) == null
+            ? 'صفحة ${i + 1}'
+            : 'صفحة ${i + 1} • ${_programPageNameFor(pages, i)}',
+        zone: zone,
+      ),
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    for (final id in picked) {
+      _moveProductToPage(id, _pageIndex);
+    }
+    _moveToZone(_pageIndex, picked, zone);
+    _showStudioMessage('تم نقل ${picked.length} صنف إلى المنطقة ${zone + 1}');
   }
 
   // ───────────────────── Project save / resume ─────────────────────
@@ -3650,7 +3850,18 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
 
   void _onPastedImage(Uint8List bytes) {
     if (!mounted) return;
+    final bg = _bgPasteTarget;
+    if (bg != null) {
+      _bgPasteTarget = null;
+      _applyFrameImage(bg.page, bg.zone, bytes);
+      return;
+    }
     final id = _imageTargetId;
+    if (id == null && _inspectorTab == 0 && _canFramePage(_pageIndex)) {
+      final split = _frameOf(_pageIndex).split != PromoZoneSplit.none;
+      _applyFrameImage(_pageIndex, split ? _frameZone : null, bytes);
+      return;
+    }
     if (id == null) {
       _showStudioMessage('اختر كارت صنف أولاً ثم الصق الصورة (Ctrl+V)');
       return;
@@ -8989,6 +9200,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     return [
       ..._pageLayoutTab(safeIndex, canEditPage),
       const Divider(height: 20),
+      if (canEditPage) ..._pageFrameSections(safeIndex),
       _accordion(
         'شارات الأوزان وتسعير الوزن',
         icon: Icons.scale_outlined,
@@ -9097,7 +9309,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           ),
         ],
       ),
-      if (page != null)
+      if (page != null && brandLayout.isBrandAd)
         _accordion(
           'تقسيم صفحة الشركات (مناطق إعلانية)',
           icon: Icons.view_quilt_outlined,
@@ -9607,7 +9819,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final name = _programPageNameFor(pages, i);
     if (p.isPromoBlank) {
       if (_brandConfig(i).layout == PromoBrandPageLayout.fullBrand) {
-        return 'تصميم شركة';
+        return 'بوستر جاهز (أسعار فقط)';
       }
       return name ?? p.categoryLabel ?? 'صفحة فارغة';
     }
@@ -9662,8 +9874,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
               key: const Key('studio-add-artwork-page'),
               onPressed: _busy ? null : () => unawaited(_addArtworkPages()),
               icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
-              label: const Text('تصميم شركة',
-                  style: TextStyle(fontSize: 12)),
+              label: const Text('+ بوستر جاهز (أسعار فقط)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5)),
               style: OutlinedButton.styleFrom(
                 padding: const EdgeInsets.symmetric(horizontal: 6),
               ),
@@ -10289,6 +10503,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             ),
           ],
         ),
+        ..._zoneMoveChips(page, sel),
       ],
       const SizedBox(height: 8),
       TextField(
@@ -11050,7 +11265,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       ],
       const Divider(height: 22),
       const Text(
-        'وضع تصميم الشركة الجاهز وسحب الأسعار',
+        'بوستر جاهز (أسعار فقط)',
         style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
       ),
       const SizedBox(height: 6),
@@ -11058,11 +11273,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         key: const Key('studio-add-artwork'),
         onPressed: _busy ? null : () => unawaited(_addArtworkPages()),
         icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
-        label: const Text('رفع تصميم الشركة (صورة أو PDF)'),
+        label: const Text('+ بوستر جاهز (أسعار فقط)'),
       ),
       const SizedBox(height: 4),
       Text(
-        'كل صفحة من ملف PDF تصبح صفحة مستقلة في المجلة، ثم اسحب الأسعار عليها.',
+        'لملفات الموردين المرسوم فيها الأصناف بالفعل: كل صفحة PDF تصبح صفحة مستقلة وتضع عليها الأسعار فقط. '
+        'لوضع خلفية شركة على صفحة أصناف عادية استخدم «خلفية الشركة / إطار الصفحة» في تبويب الصفحة.',
         style: TextStyle(fontSize: 11, color: context.palette.muted),
       ),
       _sectionTitle('سحب الأسعار من صفحة الأصناف (بدون أخطاء كتابة)'),
@@ -11653,6 +11869,24 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                               onSpan: _setSpan,
                                                               onFreeMove:
                                                                   _freeMove,
+                                                              frameEditing: i ==
+                                                                      safeIndex &&
+                                                                  !_busy &&
+                                                                  !_viewerOpen,
+                                                              selectedZone:
+                                                                  _frameZone,
+                                                              onFrameLive: (f) =>
+                                                                  _frameLive(
+                                                                      i, f),
+                                                              onFrameCommit:
+                                                                  _frameCommit,
+                                                              onZoneSelect:
+                                                                  _selectFrameZone,
+                                                              onFrameDragActive:
+                                                                  (active) =>
+                                                                      _canvasPanLock
+                                                                              .value =
+                                                                          active,
                                                             )),
                                                     ),
                                                 ],
@@ -11802,7 +12036,24 @@ class _FlyerPage extends StatelessWidget {
     this.onSwap,
     this.onSpan,
     this.onFreeMove,
+    this.frameEditing = false,
+    this.selectedZone,
+    this.onFrameLive,
+    this.onFrameCommit,
+    this.onZoneSelect,
+    this.onFrameDragActive,
   });
+
+  /// Current page in the editor: safe-area guides, split handles and the
+  /// selected zone outline (never printed).
+  final bool frameEditing;
+  final int? selectedZone;
+
+  /// Live guide / divider drags (no history); [onFrameCommit] on release.
+  final ValueChanged<PromoPageFrame>? onFrameLive;
+  final VoidCallback? onFrameCommit;
+  final ValueChanged<int>? onZoneSelect;
+  final ValueChanged<bool>? onFrameDragActive;
 
   final bool snapFree;
 
@@ -11892,6 +12143,8 @@ class _FlyerPage extends StatelessWidget {
     final footerAspect = pageOverride?.footerBytes != null
         ? pageOverride?.footerAspect
         : (themeCustom.footerBytes != null ? null : globalFooterAspect);
+    final frame = pageOverride?.frame;
+    final chrome = !(frame?.hideDefaultHeaderFooter ?? false);
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -11904,6 +12157,7 @@ class _FlyerPage extends StatelessWidget {
             Positioned.fill(child: _backgroundLayer()),
             Column(
               children: [
+                if (chrome)
                 _buildHeaderBand(
                   large: model.halfHero,
                   customBytes: model.halfHero
@@ -11911,7 +12165,9 @@ class _FlyerPage extends StatelessWidget {
                       : headerBytes,
                   customAspect: model.halfHero ? null : headerAspect,
                 ),
-                if (sectionTitle != null && sectionTitle.trim().isNotEmpty)
+                if (chrome &&
+                    sectionTitle != null &&
+                    sectionTitle.trim().isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                     child: Center(
@@ -11934,8 +12190,12 @@ class _FlyerPage extends StatelessWidget {
                       ),
                     ),
                   ),
-                Expanded(child: ClipRect(child: _buildProductGrid())),
-                if (footerBytes != null)
+                Expanded(
+                  child: frame == null
+                      ? ClipRect(child: _buildProductGrid())
+                      : _framedContent(frame),
+                ),
+                if (chrome && footerBytes != null)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
                     child: Align(
@@ -11950,10 +12210,11 @@ class _FlyerPage extends StatelessWidget {
                       ),
                     ),
                   ),
-                _buildFooterBand(
-                  customBytes: footerBytes,
-                  customAspect: footerAspect,
-                ),
+                if (chrome)
+                  _buildFooterBand(
+                    customBytes: footerBytes,
+                    customAspect: footerAspect,
+                  ),
               ],
             ),
             if (_sticker != PromoPageSticker.none)
@@ -11972,6 +12233,21 @@ class _FlyerPage extends StatelessWidget {
   }
 
   Widget _backgroundLayer() {
+    final companyBg = pageOverride?.frame?.backgroundBytes;
+    if (companyBg != null) {
+      return ColoredBox(
+        color: Colors.white,
+        child: Image.memory(
+          companyBg,
+          key: const ValueKey('page-company-background'),
+          fit: _frameBoxFit(pageOverride!.frame!.bgFit),
+          width: _PromoMagazineDialogState._pageW,
+          height: _PromoMagazineDialogState._pageH,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.high,
+        ),
+      );
+    }
     final mode = themeCustom.backgroundStyle;
     if (mode == PromoPageBackgroundStyle.customImage &&
         themeCustom.backgroundBytes != null) {
@@ -12227,7 +12503,10 @@ class _FlyerPage extends StatelessWidget {
     required bool compact,
     required bool enlarged,
     bool allowImagePan = true,
+    double textScale = 1,
+    PromoCardSurface? surface,
   }) {
+    surface ??= pageOverride?.frame?.cardSurface;
     final merged = mergedByPrimary[product.id];
     final item = itemOverrides[product.id];
     final selected = showSelection &&
@@ -12250,6 +12529,8 @@ class _FlyerPage extends StatelessWidget {
           selected: selected,
           compact: compact,
           enlarged: enlarged,
+          textScale: textScale,
+          surface: surface,
           onPanUpdate: imagePan == null ||
                   !box.maxWidth.isFinite ||
                   !box.maxHeight.isFinite
@@ -12277,6 +12558,8 @@ class _FlyerPage extends StatelessWidget {
       selected: selected,
       compact: compact,
       enlarged: enlarged,
+      textScale: textScale,
+      surface: surface,
     );
   }
 
@@ -12287,6 +12570,8 @@ class _FlyerPage extends StatelessWidget {
     required bool selected,
     required bool compact,
     required bool enlarged,
+    double textScale = 1,
+    PromoCardSurface? surface,
     GestureDragUpdateCallback? onPanUpdate,
     GestureDragEndCallback? onPanEnd,
     ValueChanged<Offset>? onPriceDrag,
@@ -12305,8 +12590,10 @@ class _FlyerPage extends StatelessWidget {
       mergedProducts: merged ?? const [],
       variantOverrides: itemOverrides,
       imageScale: _imageScale,
-      nameFontSize: enlarged ? _nameFontSize + 2 : _nameFontSize,
-      priceBadgeScale: _badgeScale,
+      nameFontSize:
+          (enlarged ? _nameFontSize + 2 : _nameFontSize) * textScale,
+      priceBadgeScale: _badgeScale * textScale,
+      surface: surface,
       priceBadgeStyle: item?.priceBadgeStyle ?? _badgeStyle,
       priceBadgePosition:
           item?.priceBadgePosition ?? style.priceBadgePosition,
