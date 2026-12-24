@@ -64,3 +64,4 @@ local_hub/*.db
 local_hub/*.db-wal
 local_hub/*.db-shm
 local_hub/.env
+local_hub/magazine_assets/

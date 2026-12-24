@@ -183,6 +183,7 @@ class HubApi {
       final future = switch (method) {
         'POST' => http.post(uri, headers: _headers, body: encoded),
         'PATCH' => http.patch(uri, headers: _headers, body: encoded),
+        'PUT' => http.put(uri, headers: _headers, body: encoded),
         _ => http.get(uri, headers: _headers),
       };
       res = await future.timeout(timeout ?? _timeout);
@@ -220,6 +221,66 @@ class HubApi {
 
   Future<dynamic> patch(String path, Object body) =>
       _send('PATCH', path, body: body);
+
+  Future<dynamic> put(String path, Object body, {Duration? timeout}) =>
+      _send('PUT', path, body: body, timeout: timeout);
+
+  Future<dynamic> postJson(String path, Object body, {Duration? timeout}) =>
+      _send('POST', path, body: body, timeout: timeout);
+
+  /// Raw upload (image bytes); the response is JSON.
+  Future<dynamic> postBytes(
+    String path,
+    Uint8List bytes, {
+    Map<String, String>? query,
+    String contentType = 'application/octet-stream',
+    Duration timeout = const Duration(seconds: 60),
+  }) async {
+    final uri = _uri(path, query);
+    late http.Response res;
+    try {
+      res = await http
+          .post(
+            uri,
+            headers: {..._headers, 'Content-Type': contentType},
+            body: bytes,
+          )
+          .timeout(timeout);
+    } catch (error) {
+      throw HubApiException(0, 'unreachable', 'تعذّر الوصول للهب المحلي: $error');
+    }
+    final text = utf8.decode(res.bodyBytes);
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      return text.isEmpty ? null : _tryJson(text);
+    }
+    throw HubApiException(
+      res.statusCode,
+      'http_${res.statusCode}',
+      'خطأ من الهب المحلي (${res.statusCode})',
+    );
+  }
+
+  /// Raw download; null on 404.
+  Future<Uint8List?> getBytes(
+    String path, {
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    late http.Response res;
+    try {
+      res = await http.get(_uri(path), headers: _headers).timeout(timeout);
+    } catch (error) {
+      throw HubApiException(0, 'unreachable', 'تعذّر الوصول للهب المحلي: $error');
+    }
+    if (res.statusCode == 404) return null;
+    if (res.statusCode >= 400) {
+      throw HubApiException(
+        res.statusCode,
+        'http_${res.statusCode}',
+        'خطأ من الهب المحلي (${res.statusCode})',
+      );
+    }
+    return res.bodyBytes;
+  }
 
   Future<HubHealth> health() async {
     try {

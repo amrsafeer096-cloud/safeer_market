@@ -153,6 +153,48 @@ class Cloud:
         self._mark_online()
         return out
 
+    # ----------------------------------------------------------- storage
+    def storage_upload(
+        self, bucket: str, path: str, data: bytes, content_type: str
+    ) -> None:
+        """Upserts one object into a Storage bucket (service key)."""
+        try:
+            r = httpx.post(
+                f"{self.url}/storage/v1/object/{bucket}/{path}",
+                headers={
+                    "apikey": self._key,
+                    "Authorization": f"Bearer {self._key}",
+                    "Content-Type": content_type,
+                    "x-upsert": "true",
+                },
+                content=data,
+                timeout=httpx.Timeout(60.0, connect=4.0),
+            )
+        except Exception as exc:
+            if is_network_error(exc):
+                self._mark_offline(exc)
+            raise
+        if r.status_code >= 400:
+            raise RuntimeError(f"storage upload HTTP {r.status_code}: {r.text[:200]}")
+        self._mark_online()
+
+    def storage_download_public(self, bucket: str, path: str) -> Optional[bytes]:
+        try:
+            r = httpx.get(
+                f"{self.url}/storage/v1/object/public/{bucket}/{path}",
+                timeout=httpx.Timeout(30.0, connect=4.0),
+            )
+        except Exception as exc:
+            if is_network_error(exc):
+                self._mark_offline(exc)
+            raise
+        if r.status_code == 404 or r.status_code == 400:
+            return None
+        if r.status_code >= 400:
+            raise RuntimeError(f"storage download HTTP {r.status_code}")
+        self._mark_online()
+        return r.content
+
     def select_all(
         self,
         table: str,

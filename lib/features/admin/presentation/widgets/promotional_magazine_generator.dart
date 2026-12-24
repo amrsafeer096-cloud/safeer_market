@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -9,6 +10,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderScope;
 import 'package:http/http.dart' as http;
 import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart' hide TextDirection;
@@ -23,10 +25,12 @@ import '../../../../core/theme/app_palette.dart';
 import '../../../../core/web/web_file_download.dart';
 import '../../../../core/web/web_image_clipboard.dart';
 import '../../../../core/web/web_image_paste.dart';
+import '../../../../core/web/web_unload_guard.dart';
 import '../../../../core/widgets/app_logo.dart';
 import '../../../catalog/domain/main_categories.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../../home/presentation/widgets/product_image.dart';
+import '../../data/magazine_project_store.dart';
 import '../../data/promo_brand_ad_models.dart';
 import '../../data/promo_free_layers.dart';
 import '../../data/promo_magazine_branding_store.dart';
@@ -34,11 +38,14 @@ import '../../data/promo_magazine_studio_models.dart';
 import '../../data/promo_program_service.dart';
 import '../../data/promo_white_bg_cutout.dart';
 import '../../domain/product_search_filter.dart';
+import '../providers/staff_session_providers.dart';
 import 'magazine_program_sources.dart';
 
 part 'promo_brand_zone_widgets.dart';
 part 'promo_flyer_badges.dart';
 part 'promo_magazine_history.dart';
+part 'promo_magazine_launcher.dart';
+part 'promo_magazine_project_state.dart';
 part 'promo_magazine_pickers.dart';
 part 'promo_studio_layers.dart';
 part 'promo_studio_bento.dart';
@@ -489,6 +496,10 @@ String _hexColor(Color color) {
 /// programs in that order (program 1's pages, then program 2's, …) and more
 /// programs can be added, removed or reordered inside the studio; otherwise
 /// [products] are paginated as before until programs are picked.
+///
+/// With [chooseProject], saved projects are offered first («مشاريع مجلة
+/// العروض»); opened for specific [programs], only drafts containing one of
+/// them are offered.
 Future<void> showPromotionalMagazineGenerator(
   BuildContext context, {
   required List<Product> products,
@@ -498,7 +509,18 @@ Future<void> showPromotionalMagazineGenerator(
   Map<int, String> programPageNotes = const {},
   Map<int, String> programPageNames = const {},
   List<MagazineProgramSource> programs = const [],
-}) {
+  bool chooseProject = true,
+}) async {
+  if (chooseProject) {
+    final choice = await pickMagazineProject(
+      context,
+      programIds: [for (final p in programs) p.id],
+    );
+    if (choice == null || !context.mounted) return;
+    final resumeId = choice.resumeProjectId;
+    if (resumeId != null) return openMagazineProject(context, resumeId);
+  }
+  if (!context.mounted) return;
   return Navigator.of(context).push<void>(
     MaterialPageRoute(
       fullscreenDialog: true,
@@ -525,6 +547,7 @@ class _MagazineProgramsHost extends StatefulWidget {
     this.programPageNotes = const {},
     this.programPageNames = const {},
     this.programs = const [],
+    this.resumeProjectId,
   });
 
   final List<Product> products;
@@ -535,9 +558,36 @@ class _MagazineProgramsHost extends StatefulWidget {
   final Map<int, String> programPageNames;
   final List<MagazineProgramSource> programs;
 
+  /// Saved project to reopen exactly as it was (no page regeneration).
+  final String? resumeProjectId;
+
   @override
   State<_MagazineProgramsHost> createState() => _MagazineProgramsHostState();
 }
+
+/// The open magazine project (survives program changes in the studio).
+class _MagazineProjectSession {
+  _MagazineProjectSession({
+    required this.id,
+    required this.title,
+    this.persisted = false,
+  });
+
+  final String id;
+  String title;
+
+  /// Bumped when the host rebuilds the studio (program change), so the old
+  /// studio does not save over the new one while it is disposed.
+  int generation = 0;
+
+  /// False until the first save creates the row.
+  bool persisted;
+  DateTime? savedAt;
+  int? savedPageIndex;
+}
+
+String _defaultProjectTitle() =>
+    'مجلة عروض ${DateFormat('yyyy/MM/dd').format(DateTime.now())}';
 
 class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
   late List<MagazineProgramSource> _programs = [...widget.programs];
@@ -551,16 +601,154 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
   final _imagesTried = <String>{};
   var _imagesReady = false;
 
+  /// Magazine opened from loose products (no programs).
+  late List<Product> _looseProducts = widget.products;
+  late DateTime? _looseStart = widget.initialStart;
+  late DateTime? _looseEnd = widget.initialEnd;
+  late Map<String, int> _loosePageOf = widget.programPageOf;
+  late Map<int, String> _looseNotes = widget.programPageNotes;
+  late Map<int, String> _looseNames = widget.programPageNames;
+
+  late final _codec = MagazineAssetCodec(MagazineProjectRepository.active);
+  late final _MagazineProjectSession _session;
+
+  /// Saved `studio` block for the first studio build after a resume.
+  Map<String, dynamic>? _restoreStudio;
+  String? _resumeError;
+  String? _actor;
+
   @override
   void initState() {
     super.initState();
-    unawaited(_hydrate(_programs));
+    final resumeId = widget.resumeProjectId;
+    if (resumeId != null) {
+      _session = _MagazineProjectSession(
+        id: resumeId,
+        title: _defaultProjectTitle(),
+        persisted: true,
+      );
+      unawaited(_resume(resumeId));
+    } else {
+      _session = _MagazineProjectSession(
+        id: newMagazineProjectId(),
+        title: _defaultProjectTitle(),
+      );
+      unawaited(_hydrate(_programs));
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _actor ??= _activeStaffName(context);
   }
 
   @override
   void dispose() {
     _edited.dispose();
     super.dispose();
+  }
+
+  /// Opens a saved project straight from `state_json`: programs, photo urls
+  /// and the studio come back as saved (images downloaded once).
+  Future<void> _resume(String id) async {
+    try {
+      final project = await _codec.repository.load(id);
+      if (project == null) {
+        throw StateError('المشروع غير موجود أو تم حذفه');
+      }
+      final state = await _codec.hydrate(project.state);
+      final host = _MagazineHostState.fromJson(_jsonMap(state['host']));
+      final studio = _jsonMap(state['studio']);
+      final last = _jsonInt(state['last_active_page_index']);
+      if (last != null) studio['pageIndex'] = last;
+      if (!mounted) return;
+      setState(() {
+        _session
+          ..title = project.summary.title
+          ..savedAt = project.summary.updatedAt
+          ..savedPageIndex = last;
+        _programs = host.programs;
+        _imageUrls.addAll(host.imageUrls);
+        _imagesTried.addAll(host.imageUrls.keys);
+        if (host.programs.isEmpty) {
+          _looseProducts = host.products;
+          _looseStart = host.initialStart;
+          _looseEnd = host.initialEnd;
+          _loosePageOf = host.programPageOf;
+          _looseNotes = host.programPageNotes;
+          _looseNames = host.programPageNames;
+        }
+        _bundle = _programs.isEmpty
+            ? null
+            : combineMagazinePrograms(_programs, imageUrls: _imageUrls);
+        _restoreStudio = studio;
+        _imagesReady = true;
+      });
+    } catch (e) {
+      debugPrint('magazine resume $id: $e');
+      if (mounted) setState(() => _resumeError = '$e');
+    }
+  }
+
+  Map<String, dynamic> _hostStateJson() {
+    final barcodes = {
+      for (final p in _programs)
+        for (final l in p.lines) l.barcode.trim(),
+    };
+    return _MagazineHostState(
+      programs: _programs,
+      imageUrls: {
+        for (final e in _imageUrls.entries)
+          if (barcodes.contains(e.key)) e.key: e.value,
+      },
+      products: _looseProducts,
+      initialStart: _programs.isEmpty ? _looseStart : null,
+      initialEnd: _programs.isEmpty ? _looseEnd : null,
+      programPageOf: _programs.isEmpty ? _loosePageOf : const {},
+      programPageNotes: _programs.isEmpty ? _looseNotes : const {},
+      programPageNames: _programs.isEmpty ? _looseNames : const {},
+    ).toJson();
+  }
+
+  /// Magazine page → program id it comes from (programs laid out in order).
+  Map<int, String> get _pageSources {
+    final out = <int, String>{};
+    var offset = 0;
+    for (final program in _programs) {
+      for (var page = 1; page <= program.pageSpan; page++) {
+        out[offset + page] = program.id;
+      }
+      offset += program.pageSpan;
+    }
+    return out;
+  }
+
+  /// «تحديث الأسعار فقط»: latest retail / offer price per magazine product
+  /// from the saved programs. Program lines are updated in place so the next
+  /// save keeps them; nothing is rebuilt.
+  Future<Map<String, ({double price, double? offer})>>
+      _refreshProgramPrices() async {
+    final out = <String, ({double price, double? offer})>{};
+    final service = PromoProgramService();
+    for (final program in _programs) {
+      if (program.id == 'current') continue;
+      final snapshot = await service.loadSnapshot(program.id);
+      if (snapshot == null) continue;
+      final fresh = {
+        for (final line in snapshot.lines) line.productId ?? line.barcode: line,
+      };
+      for (final line in program.lines) {
+        final id = line.productId ?? line.barcode;
+        final latest = fresh[id];
+        if (latest == null) continue;
+        line
+          ..retailPrice = latest.retailPrice
+          ..offerPrice = latest.offerPrice;
+        out[id] = (price: latest.retailPrice, offer: latest.offerPrice);
+      }
+    }
+    return out;
   }
 
   /// Program lines have no photo; fetch `image_url` by barcode before the
@@ -621,7 +809,9 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
   }
 
   void _apply(List<MagazineProgramSource> next) {
+    _session.generation++;
     setState(() {
+      _restoreStudio = null;
       _programs = next;
       _bundle = next.isEmpty
           ? null
@@ -713,36 +903,72 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
       onRemove: (i) => unawaited(_remove(i)),
       onMove: (i, delta) => unawaited(_move(i, delta)),
     );
-    if (!_imagesReady) {
-      return const Material(
-        color: Color(0xFFF3F4F6),
+    final resumeError = _resumeError;
+    if (resumeError != null) {
+      return Material(
+        color: const Color(0xFFF3F4F6),
         child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              CircularProgressIndicator(),
-              SizedBox(height: 14),
+              const Icon(Icons.error_outline, size: 40, color: Colors.red),
+              const SizedBox(height: 10),
               Text(
-                'جاري تحميل صور الأصناف…',
+                'تعذّر فتح المجلة المحفوظة: $resumeError',
                 textDirection: TextDirection.rtl,
-                style: TextStyle(fontWeight: FontWeight.w800),
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 14),
+              FilledButton(
+                key: const Key('magazine-resume-back'),
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('رجوع'),
               ),
             ],
           ),
         ),
       );
     }
+    if (!_imagesReady) {
+      return Material(
+        color: const Color(0xFFF3F4F6),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(height: 14),
+              Text(
+                widget.resumeProjectId != null
+                    ? 'جاري فتح المجلة المحفوظة…'
+                    : 'جاري تحميل صور الأصناف…',
+                textDirection: TextDirection.rtl,
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    final restore = _restoreStudio;
     if (bundle == null) {
       return _PromoMagazineDialog(
         key: ValueKey(_generation),
-        products: widget.products,
-        initialStart: widget.initialStart,
-        initialEnd: widget.initialEnd,
-        programPageOf: widget.programPageOf,
-        programPageNotes: widget.programPageNotes,
-        programPageNames: widget.programPageNames,
+        products: _looseProducts,
+        initialStart: _looseStart,
+        initialEnd: _looseEnd,
+        programPageOf: _loosePageOf,
+        programPageNotes: _looseNotes,
+        programPageNames: _looseNames,
         programBar: bar,
         edited: _edited,
+        project: _session,
+        projectAssets: _codec,
+        projectActor: _actor,
+        restoreState: restore,
+        startDirty: _generation > 0,
+        hostState: _hostStateJson,
       );
     }
     return _PromoMagazineDialog(
@@ -756,6 +982,16 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
       programPageOrigins: bundle.pageOrigins,
       programBar: bar,
       edited: _edited,
+      project: _session,
+      projectAssets: _codec,
+      projectActor: _actor,
+      restoreState: restore,
+      startDirty: _generation > 0,
+      hostState: _hostStateJson,
+      programIds: [for (final p in _programs) p.id],
+      programLabels: [for (final p in _programs) p.label],
+      programPageSourceIds: _pageSources,
+      onRefreshPrices: _refreshProgramPrices,
     );
   }
 }
@@ -1180,8 +1416,41 @@ class _PromoMagazineDialog extends StatefulWidget {
     this.programPageOrigins = const {},
     this.programBar,
     this.edited,
+    this.project,
+    this.projectAssets,
+    this.projectActor,
+    this.restoreState,
+    this.startDirty = false,
+    this.hostState,
+    this.programIds = const [],
+    this.programLabels = const [],
+    this.programPageSourceIds = const {},
+    this.onRefreshPrices,
     super.key,
   });
+
+  /// Saved project this studio edits («حفظ واستكمال مشاريع المجلة»).
+  final _MagazineProjectSession? project;
+  final MagazineAssetCodec? projectAssets;
+
+  /// Active staff name for created_by / updated_by.
+  final String? projectActor;
+
+  /// Saved `studio` block: restored instead of loading defaults.
+  final Map<String, dynamic>? restoreState;
+
+  /// Programs changed in the host: the rebuilt magazine is unsaved.
+  final bool startDirty;
+  final Map<String, dynamic> Function()? hostState;
+  final List<String> programIds;
+  final List<String> programLabels;
+
+  /// Magazine program page → source program id.
+  final Map<int, String> programPageSourceIds;
+
+  /// «تحديث الأسعار فقط» in program mode: product id → latest prices.
+  final Future<Map<String, ({double price, double? offer})>> Function()?
+      onRefreshPrices;
 
   final List<Product> products;
   final DateTime? initialStart;
@@ -1293,6 +1562,20 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     super.setState(fn);
     _studioTick.value++;
   }
+
+  /// Project save state: unsaved edits, a save in flight, last error.
+  var _projectDirty = false;
+  var _projectArmed = false;
+  var _projectSaving = false;
+  String? _projectSaveError;
+  Timer? _autoSaveTimer;
+  Future<bool>? _saveInFlight;
+  var _exitConfirmed = false;
+  var _projectGeneration = 0;
+
+  /// Bumped when the save status changes (status pill / exit guard).
+  final _saveTick = ValueNotifier<int>(0);
+  static const _autoSaveDelay = Duration(milliseconds: 3500);
   PromoWeightUnit _pageWeightUnit = PromoWeightUnit.g250;
   PromoPriceRounding _pageWeightRounding = PromoPriceRounding.none;
 
@@ -1565,18 +1848,50 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _page1Layout = PromoMagazinePage1Layout.standard;
     }
     _orderedProducts = _sortedProducts;
-    _ensureKeys();
-    unawaited(_loadBranding());
-    unawaited(_loadStudioPrefs());
-    unawaited(_loadBrandPages());
-    unawaited(_loadLayers());
-    if (widget.initialStart == null && widget.initialEnd == null) {
-      unawaited(_loadDefaultPeriod());
+    _projectGeneration = widget.project?.generation ?? 0;
+    final restore = widget.restoreState;
+    if (restore != null) {
+      // Saved project: exactly as saved, no regenerated pages or defaults.
+      _restoreStudioState(restore);
+      unawaited(_measureBrandingAspects());
+    } else {
+      _ensureKeys();
+      unawaited(_loadBranding());
+      unawaited(_loadStudioPrefs());
+      if (widget.project == null) {
+        unawaited(_loadBrandPages());
+        unawaited(_loadLayers());
+      }
+      if (widget.initialStart == null && widget.initialEnd == null) {
+        unawaited(_loadDefaultPeriod());
+      }
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _pushHistory();
       _studioFocusNode.requestFocus();
+      _projectArmed = true;
+      if (widget.startDirty) _markDirty();
+    });
+  }
+
+  Future<void> _measureBrandingAspects() async {
+    final header = _branding.headerBytes;
+    final footer = _branding.footerBytes;
+    double? headerAspect;
+    double? footerAspect;
+    try {
+      if (header != null) {
+        headerAspect = _clampHeaderAspect((await _readImageAspect(header)).$2);
+      }
+      if (footer != null) {
+        footerAspect = _clampHeaderAspect((await _readImageAspect(footer)).$2);
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _globalHeaderAspect = headerAspect;
+      _globalFooterAspect = footerAspect;
     });
   }
 
@@ -1586,10 +1901,16 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _overrideSaveTimer?.cancel();
     _brandSaveTimer?.cancel();
     _historyDebounce?.cancel();
+    _autoSaveTimer?.cancel();
+    _saveOnLeave();
+    WebUnloadGuard.set(this, false);
+    _saveTick.dispose();
     if (_layerSaveTimer?.isActive ?? false) {
       _layerSaveTimer!.cancel();
-      unawaited(PromoFreeLayerStore.saveLayers(_pageLayers));
-      unawaited(PromoFreeLayerStore.saveHidden(_hiddenPages));
+      if (widget.project == null) {
+        unawaited(PromoFreeLayerStore.saveLayers(_pageLayers));
+        unawaited(PromoFreeLayerStore.saveHidden(_hiddenPages));
+      }
     }
     _canvasTransform.dispose();
     _studioFocusNode.dispose();
@@ -1601,7 +1922,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _activeDragPixelDelta.dispose();
     _activeResizeScaleMultiplier.dispose();
     _gestureLeaderId.dispose();
-    if (_brandDirty) _enqueueBrandSave();
+    if (_brandDirty && widget.project == null) _enqueueBrandSave();
     _coverTitleCtrl.dispose();
     super.dispose();
   }
@@ -1736,7 +2057,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _history.removeRange(_historyIndex + 1, _history.length);
     }
     _history.add(snap);
-    if (_history.length > 1) widget.edited?.value = true;
+    if (_history.length > 1) {
+      widget.edited?.value = true;
+      _markDirty();
+    }
     if (_history.length > _historyLimit) {
       final overflow = _history.length - _historyLimit;
       _history.removeRange(0, overflow);
@@ -1820,8 +2144,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       }
     }
     final custom = await PromoMagazineStudioStore.loadTheme(theme.name);
-    final savedPages = await PromoMagazineStudioStore.loadSavedPages();
-    final overrides = await PromoMagazineStudioStore.loadOverrides();
+    // A new project starts clean: only global style / theme carry over.
+    final standalone = widget.project == null;
+    final savedPages = standalone
+        ? await PromoMagazineStudioStore.loadSavedPages()
+        : <String>{};
+    final overrides = standalone
+        ? await PromoMagazineStudioStore.loadOverrides()
+        : const <String, PromoItemOverride>{};
     if (!mounted) return;
     setState(() {
       _style = style;
@@ -1852,6 +2182,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   void _scheduleBrandSave() {
+    if (widget.project != null) {
+      _markDirty();
+      return;
+    }
     _brandDirty = true;
     _brandSaveTimer?.cancel();
     _brandSaveTimer = Timer(const Duration(milliseconds: 350), () {
@@ -2203,6 +2537,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   void _rememberOverrides() {
+    if (widget.project != null) {
+      _markDirty();
+      return;
+    }
     _overrideSaveTimer?.cancel();
     _overrideSaveTimer = Timer(const Duration(milliseconds: 350), () {
       unawaited(PromoMagazineStudioStore.saveOverrides(_itemOverrides));
@@ -2210,6 +2548,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   void _persistMagazineDraft() {
+    _markDirty();
     _scheduleLayerSave();
     _rememberOverrides();
     _persistSavedPages();
@@ -2231,6 +2570,411 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     await write(PromoMagazineBrandingStore.headerKey, _branding.headerBytes);
     await write(PromoMagazineBrandingStore.footerKey, _branding.footerBytes);
     await write(PromoMagazineBrandingStore.coverKey, _branding.coverBytes);
+  }
+
+  // ───────────────────── Project save / resume ─────────────────────
+
+  /// Any edit: unsaved until the debounced auto-save (or «حفظ») runs.
+  void _markDirty() {
+    if (!_projectArmed || widget.project == null || _exitConfirmed) return;
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = Timer(_autoSaveDelay, () {
+      if (mounted) unawaited(_saveProject(silent: true));
+    });
+    if (_projectDirty) return;
+    _projectDirty = true;
+    WebUnloadGuard.set(this, true);
+    // Edits can land mid-build; the pill repaints right after.
+    Future.microtask(_bumpSaveStatus);
+  }
+
+  void _bumpSaveStatus() {
+    if (mounted) _saveTick.value++;
+  }
+
+  bool get _hasUnsavedWork =>
+      widget.project != null && (_projectDirty || _projectSaving);
+
+  /// Full `state_json` of the project as it is right now.
+  Map<String, dynamic> _projectStateSnapshot() => {
+        'version': _projectStateVersion,
+        'host': widget.hostState?.call() ?? const <String, dynamic>{},
+        'studio': _studioStateJson(),
+        'last_active_page_index': _pageIndex,
+        'pages_index': _pagesIndexJson(),
+      };
+
+  /// «حفظ المشروع» / Ctrl+S / auto-save. The state is captured now; uploads
+  /// and the write run after any save already in flight.
+  Future<bool> _saveProject({bool silent = false}) {
+    final project = widget.project;
+    final assets = widget.projectAssets;
+    if (project == null || assets == null) return Future.value(true);
+    _autoSaveTimer?.cancel();
+    if (silent && !_projectDirty && project.persisted) {
+      return _saveInFlight ?? Future.value(true);
+    }
+    final state = _projectStateSnapshot();
+    final pageIndex = _pageIndex;
+    final draft = (
+      title: project.title,
+      total: _pages.length,
+      saved: _savedPagesCount,
+    );
+    _projectDirty = false;
+    _projectSaving = true;
+    _projectSaveError = null;
+    _bumpSaveStatus();
+    final previous = _saveInFlight ?? Future<bool>.value(true);
+    late final Future<bool> next;
+    next = previous.then((_) async {
+      try {
+        final external = await assets.externalize(state, project.id);
+        final summary = await assets.repository.save(MagazineProjectDraft(
+          id: project.id,
+          title: draft.title,
+          state: external,
+          programIds: widget.programIds,
+          programLabels: widget.programLabels,
+          totalPages: draft.total,
+          savedPagesCount: draft.saved,
+          lastActivePageIndex: pageIndex,
+          actor: widget.projectActor,
+          isNew: !project.persisted,
+        ));
+        project
+          ..persisted = true
+          ..savedAt = summary.updatedAt ?? DateTime.now()
+          ..savedPageIndex = pageIndex;
+        if (!_projectDirty) WebUnloadGuard.set(this, false);
+        if (!silent) {
+          _showStudioMessage(assets.inlineFallbacks > 0
+              ? 'تم حفظ المشروع ✓ (${assets.inlineFallbacks} صورة محفوظة داخل المشروع لتعذّر رفعها)'
+              : 'تم حفظ المشروع ✓');
+        }
+        return true;
+      } catch (e) {
+        debugPrint('magazine project save: $e');
+        _projectDirty = true;
+        _projectSaveError = '$e';
+        WebUnloadGuard.set(this, true);
+        if (!silent) _showStudioMessage('تعذّر حفظ المشروع: $e');
+        return false;
+      }
+    }).whenComplete(() {
+      if (identical(_saveInFlight, next)) {
+        _saveInFlight = null;
+        _projectSaving = false;
+      }
+      _bumpSaveStatus();
+    });
+    _saveInFlight = next;
+    return next;
+  }
+
+  /// Leaving without the exit dialog (nothing unsaved): keep the page the
+  /// user was on, so the next open lands there.
+  void _saveOnLeave() {
+    final project = widget.project;
+    if (project == null || _exitConfirmed || !_projectArmed) return;
+    if (project.generation != _projectGeneration) return;
+    final pageMoved = project.persisted && project.savedPageIndex != _pageIndex;
+    if (_projectDirty || pageMoved) unawaited(_saveProject(silent: true));
+  }
+
+  /// «رجوع» with unsaved edits: حفظ وخروج | خروج بدون حفظ | إلغاء.
+  Future<void> _confirmExit() async {
+    final title = widget.project?.title ?? 'المجلة';
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          key: const Key('studio-exit-dialog'),
+          title: const Text('تعديلات غير محفوظة'),
+          content: Text('هل تريد حفظ التعديلات على «$title» قبل الخروج؟'),
+          actions: [
+            TextButton(
+              key: const Key('studio-exit-cancel'),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إلغاء'),
+            ),
+            OutlinedButton(
+              key: const Key('studio-exit-discard'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFFDC2626),
+              ),
+              onPressed: () => Navigator.pop(ctx, 'discard'),
+              child: const Text('خروج بدون حفظ'),
+            ),
+            FilledButton(
+              key: const Key('studio-exit-save'),
+              onPressed: () => Navigator.pop(ctx, 'save'),
+              child: const Text('حفظ وخروج'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'save' && !await _saveProject()) return;
+    if (!mounted) return;
+    _exitConfirmed = true;
+    _autoSaveTimer?.cancel();
+    WebUnloadGuard.set(this, false);
+    Navigator.of(context).pop();
+  }
+
+  /// «تحديث الأسعار فقط»: latest price / offer for the cards, linked price
+  /// stamps and weight bases. Images, merges, titles and layout stay.
+  Future<void> _refreshPricesOnly() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _progressLabel = 'جاري تحديث الأسعار من البرامج…';
+    });
+    String message;
+    try {
+      final latest = widget.onRefreshPrices != null
+          ? await widget.onRefreshPrices!()
+          : await _catalogPrices();
+      if (!mounted) return;
+      final updated = <String, Product>{};
+      for (final p in _orderedProducts) {
+        final row = latest[p.id];
+        if (row == null || row.price <= 0) continue;
+        final offer = row.offer != null && row.offer! > 0 ? row.offer : null;
+        if (p.price == row.price && p.discountPrice == offer) continue;
+        updated[p.id] = _productWithPrices(p, row.price, offer);
+      }
+      if (updated.isNotEmpty) {
+        _pushHistory();
+        setState(() {
+          _orderedProducts = [
+            for (final p in _orderedProducts) updated[p.id] ?? p,
+          ];
+          for (var i = 0; i < _extraPages.length; i++) {
+            final page = _extraPages[i];
+            if (!page.products.any((p) => updated.containsKey(p.id))) continue;
+            _extraPages[i] = _FlyerPageModel._(
+              isCover: page.isCover,
+              products: [for (final p in page.products) updated[p.id] ?? p],
+              halfHero: page.halfHero,
+              categoryLabel: page.categoryLabel,
+              isPromoBlank: page.isPromoBlank,
+              programPage: page.programPage,
+              subPage: page.subPage,
+            );
+          }
+          for (final entry in updated.entries) {
+            final o = _itemOverrides[entry.key];
+            if (o == null ||
+                (o.baseOfferPrice == null && o.baseOriginalPrice == null)) {
+              continue;
+            }
+            final p = entry.value;
+            _itemOverrides[entry.key] = o.copyWith(
+              baseOfferPrice:
+                  o.baseOfferPrice == null ? null : _magazineOfferPrice(p),
+              baseOriginalPrice: o.baseOriginalPrice == null
+                  ? null
+                  : (_magazineListPrice(p) ?? o.baseOriginalPrice),
+            );
+          }
+          for (final entry in _pageLayers.entries.toList()) {
+            _pageLayers[entry.key] = [
+              for (final l in entry.value)
+                if (l.kind == PromoLayerKind.price &&
+                    updated[l.linkedProductId] != null)
+                  () {
+                    final prices = _stampPrices(updated[l.linkedProductId]!);
+                    return l.copyWith(
+                      price: prices.price,
+                      oldPrice: prices.oldPrice,
+                      clearOldPrice: prices.oldPrice == null,
+                    );
+                  }()
+                else
+                  l,
+            ];
+          }
+        });
+        _pushHistory();
+        _markDirty();
+      }
+      message = updated.isEmpty
+          ? 'الأسعار محدّثة بالفعل — لا يوجد تغيير'
+          : 'تم تحديث أسعار ${updated.length} صنف — بدون تغيير الصور أو الدمج أو التخطيط';
+    } catch (e) {
+      message = 'تعذّر تحديث الأسعار: $e';
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progressLabel = null;
+        });
+      }
+    }
+    _showStudioMessage(message);
+  }
+
+  /// Loose-product magazines: latest prices from the catalog.
+  Future<Map<String, ({double price, double? offer})>> _catalogPrices() async {
+    final ids = [for (final p in _orderedProducts) p.id];
+    final out = <String, ({double price, double? offer})>{};
+    for (var i = 0; i < ids.length; i += 200) {
+      final rows = await Supabase.instance.client
+          .from('products')
+          .select('id, price, discount_price')
+          .inFilter('id', ids.sublist(i, math.min(i + 200, ids.length)));
+      for (final row in List<Map<String, dynamic>>.from(rows as List)) {
+        final price = (row['price'] as num?)?.toDouble();
+        if (price == null) continue;
+        out['${row['id']}'] = (
+          price: price,
+          offer: (row['discount_price'] as num?)?.toDouble(),
+        );
+      }
+    }
+    return out;
+  }
+
+  /// Top of the right rail: project name, save status, save / prices.
+  Widget _projectBar() {
+    final project = widget.project!;
+    return Column(
+      key: const Key('studio-project-bar'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _StudioTextField(
+          key: ValueKey('project-title-${project.id}'),
+          fieldKey: const Key('project-title-field'),
+          text: project.title,
+          labelText: 'اسم المجلة',
+          maxLines: 1,
+          prefixIcon: const Icon(Icons.edit_outlined, size: 16),
+          onChanged: (v) {
+            project.title = v.trim().isEmpty ? _defaultProjectTitle() : v.trim();
+            _markDirty();
+          },
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(child: _saveStatusPill()),
+            const SizedBox(width: 6),
+            ValueListenableBuilder<int>(
+              valueListenable: _saveTick,
+              builder: (context, _, __) => FilledButton.icon(
+                key: const Key('project-save'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  textStyle: const TextStyle(
+                      fontSize: 12.5, fontWeight: FontWeight.w800),
+                ),
+                onPressed: _projectSaving
+                    ? null
+                    : () => unawaited(_saveProject()),
+                icon: const Icon(Icons.save_outlined, size: 16),
+                label: const Text('حفظ المشروع'),
+              ),
+            ),
+          ],
+        ),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton.icon(
+            key: const Key('project-refresh-prices'),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              textStyle:
+                  const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+            onPressed: _busy ? null : () => unawaited(_refreshPricesOnly()),
+            icon: const Icon(Icons.price_change_outlined, size: 16),
+            label: const Text('تحديث الأسعار فقط'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _saveStatusPill() {
+    return ValueListenableBuilder<int>(
+      valueListenable: _saveTick,
+      builder: (context, _, __) {
+        final project = widget.project!;
+        final error = _projectSaveError;
+        final failed = error != null && _projectDirty;
+        Color color;
+        Widget? lead;
+        String text;
+        if (_projectSaving) {
+          color = const Color(0xFF475569);
+          lead = const SizedBox(
+            width: 12,
+            height: 12,
+            child: CircularProgressIndicator(strokeWidth: 1.6),
+          );
+          text = 'جاري الحفظ...';
+        } else if (failed) {
+          color = const Color(0xFFDC2626);
+          lead = Icon(Icons.error_outline, size: 14, color: color);
+          text = 'تعذّر الحفظ — اضغط للمحاولة';
+        } else if (_projectDirty) {
+          color = const Color(0xFFB45309);
+          text = 'تعديلات غير محفوظة •';
+        } else if (project.persisted) {
+          color = const Color(0xFF15803D);
+          final at = project.savedAt;
+          text = at == null
+              ? 'تم الحفظ ✓'
+              : 'تم الحفظ ✓ ${DateFormat('HH:mm').format(at)}';
+        } else {
+          color = const Color(0xFF64748B);
+          text = 'مشروع جديد — لم يُحفظ بعد';
+        }
+        final mode = widget.projectAssets?.repository.modeLabel ?? '';
+        return Tooltip(
+          message: error == null
+              ? 'يُحفظ تلقائياً بعد كل تعديل • $mode'
+              : 'آخر خطأ: $error',
+          child: InkWell(
+            key: const Key('project-save-status'),
+            borderRadius: BorderRadius.circular(999),
+            onTap: failed ? () => unawaited(_saveProject()) : null,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.08),
+                border: Border.all(color: color.withValues(alpha: 0.45)),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (lead != null) ...[lead, const SizedBox(width: 4)],
+                  Flexible(
+                    child: Text(
+                      text,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: color,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 
   void _showStudioMessage(String message) {
@@ -2428,6 +3172,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   void _persistSavedPages() {
+    if (widget.project != null) {
+      _markDirty();
+      return;
+    }
     unawaited(PromoMagazineStudioStore.saveSavedPages(_savedPageKeys));
   }
 
@@ -2442,6 +3190,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _pageIndex = later.isEmpty ? next.first : later.first;
     });
     _persistSavedPages();
+    if (widget.project != null) unawaited(_saveProject());
   }
 
   void _returnPageToEditor(int index) {
@@ -3541,8 +4290,16 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   /// Studio shortcuts. Keys typed into a text field always reach the field,
   /// so Backspace / Delete / Ctrl+Z edit text instead of the page.
   KeyEventResult _onStudioKey(FocusNode node, KeyEvent event) {
-    if (_textFieldFocused) return KeyEventResult.ignored;
     final key = event.logicalKey;
+    if (event is KeyDownEvent &&
+        key == LogicalKeyboardKey.keyS &&
+        (HardwareKeyboard.instance.isControlPressed ||
+            HardwareKeyboard.instance.isMetaPressed)) {
+      // Ctrl+S saves the project even while typing (never the browser page).
+      if (widget.project != null) unawaited(_saveProject());
+      return KeyEventResult.handled;
+    }
+    if (_textFieldFocused) return KeyEventResult.ignored;
     if (key == LogicalKeyboardKey.space) {
       final down = event is! KeyUpEvent;
       if (down != _spaceHeld) setState(() => _spaceHeld = down);
@@ -6741,6 +7498,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   void _scheduleLayerSave() {
+    if (widget.project != null) {
+      _markDirty();
+      return;
+    }
     _layerSaveTimer?.cancel();
     _layerSaveTimer = Timer(const Duration(milliseconds: 500), () {
       unawaited(PromoFreeLayerStore.saveLayers(_pageLayers));
@@ -8792,6 +9553,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
               ),
             ],
           ),
+          if (widget.project != null) ...[
+            const SizedBox(height: 6),
+            _projectBar(),
+          ],
           const SizedBox(height: 6),
           Row(
             children: [
@@ -10562,7 +11327,16 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       });
     }
 
-    return KeyedSubtree(
+    return ValueListenableBuilder<int>(
+      valueListenable: _saveTick,
+      builder: (context, _, child) => PopScope(
+        canPop: _exitConfirmed || !_hasUnsavedWork,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) unawaited(_confirmExit());
+        },
+        child: child!,
+      ),
+      child: KeyedSubtree(
       child: Focus(
         focusNode: _studioFocusNode,
         autofocus: true,
@@ -10932,6 +11706,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -12158,6 +12933,7 @@ class _StudioTextField extends StatefulWidget {
     this.hintText,
     this.labelText,
     this.maxLines = 2,
+    this.prefixIcon,
   });
 
   final String text;
@@ -12167,6 +12943,7 @@ class _StudioTextField extends StatefulWidget {
   final String? hintText;
   final String? labelText;
   final int maxLines;
+  final Widget? prefixIcon;
 
   @override
   State<_StudioTextField> createState() => _StudioTextFieldState();
@@ -12212,6 +12989,7 @@ class _StudioTextFieldState extends State<_StudioTextField> {
         labelText: widget.labelText,
         isDense: true,
         border: const OutlineInputBorder(),
+        prefixIcon: widget.prefixIcon,
         suffixIcon: IconButton(
           tooltip: 'مسح النص',
           visualDensity: VisualDensity.compact,

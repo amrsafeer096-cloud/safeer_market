@@ -5486,6 +5486,14 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
   }
 
   Future<void> _openMagazine({required bool selectedOnly}) async {
+    // «مشاريع مجلة العروض»: resume a saved magazine before loading anything.
+    final choice = await pickMagazineProject(context);
+    if (choice == null || !mounted) return;
+    final resumeId = choice.resumeProjectId;
+    if (resumeId != null) {
+      await openMagazineProject(context, resumeId);
+      return;
+    }
     List<Product> products;
     final programIds = ref.read(adminProductPromoProgramIdsProvider);
     if (selectedOnly) {
@@ -5526,6 +5534,7 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
         context,
         products: const [],
         programs: sources,
+        chooseProject: false,
       );
       return;
     } else {
@@ -5552,7 +5561,11 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
       }
     }
     if (!mounted) return;
-    await showPromotionalMagazineGenerator(context, products: products);
+    await showPromotionalMagazineGenerator(
+      context,
+      products: products,
+      chooseProject: false,
+    );
   }
 
   Future<void> _openPromoProgramsFilter() async {

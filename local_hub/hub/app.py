@@ -25,6 +25,7 @@ from .arabic import (
     search_tokens,
 )
 from .keyboard_layout import layout_alternate
+from .magazine import MagazineError, MagazineStore
 from .auth import (
     ADMIN_ALL,
     LoginError,
@@ -67,12 +68,14 @@ class Hub:
         self.orders = OrdersService(self.db)
         self.mirror = Mirror(settings, self.db, self.cloud)
         self.bridge = BridgeHost(settings, self.db, self.cloud, self.orders)
+        self.magazine = MagazineStore(self.db, self.cloud, settings.magazine_assets_dir)
         self.outbox = OutboxWorker(
             self.db,
             self.cloud,
             dry_run=settings.dry_run,
             pos_bridge_enabled=settings.run_orders_bridge,
             bridge_call=self.bridge.replay_bridge_call,
+            magazine=self.magazine,
         )
         self.tokens = TokenSigner(self.db, settings.session_secret)
         self._stop = threading.Event()
@@ -158,6 +161,14 @@ app.add_middleware(
 async def _order_error(_req: Request, exc: OrderError) -> JSONResponse:
     return JSONResponse(
         {"error": exc.code, "message": exc.message}, status_code=exc.status
+    )
+
+
+@app.exception_handler(MagazineError)
+async def _magazine_error(_req: Request, exc: MagazineError) -> JSONResponse:
+    return JSONResponse(
+        {"detail": {"error": exc.code, "message": exc.message}},
+        status_code=exc.status,
     )
 
 
@@ -821,6 +832,83 @@ def api_sync_trigger(_staff: dict[str, Any] = Depends(require_staff)) -> dict[st
     h.cloud.probe()
     h.trigger_sync()
     return {"ok": True, "retried_failed": retried, "cloud_online": h.cloud.online}
+
+
+# ------------------------------------------- «مشاريع مجلة العروض» (studio)
+@app.get("/api/magazine/projects")
+def api_magazine_projects(
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> list[dict[str, Any]]:
+    """Live projects, newest first (metadata only, no state_json)."""
+    return hub().magazine.list_projects()
+
+
+@app.get("/api/magazine/projects/{project_id}")
+def api_magazine_project(
+    project_id: str, _staff: dict[str, Any] = Depends(require_staff)
+) -> dict[str, Any]:
+    return hub().magazine.get_project(project_id)
+
+
+@app.post("/api/magazine/projects")
+def api_magazine_create(
+    body: dict[str, Any] = Body(...),
+    staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    h = hub()
+    out = h.magazine.save_project(body, staff)
+    h.trigger_sync()
+    return out
+
+
+@app.put("/api/magazine/projects/{project_id}")
+def api_magazine_update(
+    project_id: str,
+    body: dict[str, Any] = Body(...),
+    staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    h = hub()
+    out = h.magazine.save_project(body, staff, project_id)
+    h.trigger_sync()
+    return out
+
+
+@app.patch("/api/magazine/projects/{project_id}/soft-delete")
+def api_magazine_soft_delete(
+    project_id: str, staff: dict[str, Any] = Depends(require_staff)
+) -> dict[str, Any]:
+    h = hub()
+    out = h.magazine.soft_delete(project_id, staff)
+    h.trigger_sync()
+    return out
+
+
+@app.post("/api/magazine/assets/upload")
+async def api_magazine_asset_upload(
+    request: Request,
+    project_id: str = Query(...),
+    name: str = Query(...),
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    """Raw image bytes; `name` is `<content-hash>.<ext>` so re-uploads dedupe."""
+    h = hub()
+    data = await request.body()
+    out = h.magazine.save_asset(project_id, name, data)
+    h.trigger_sync()
+    return out
+
+
+@app.get("/api/magazine/assets/{project_id}/{name}")
+def api_magazine_asset(project_id: str, name: str) -> Any:
+    h = hub()
+    path = h.magazine.read_asset(project_id, name)
+    if path is None:
+        return JSONResponse({"error": "asset_not_found"}, status_code=404)
+    return FileResponse(
+        path,
+        media_type=h.magazine.content_type(path.name),
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
 
 
 @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])

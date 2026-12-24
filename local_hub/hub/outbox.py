@@ -62,7 +62,9 @@ class OutboxWorker:
         dry_run: bool,
         pos_bridge_enabled: bool,
         bridge_call: Optional[Callable[[str, dict[str, Any]], None]] = None,
+        magazine: Optional[Any] = None,
     ) -> None:
+        self.magazine = magazine
         self.db = db
         self.cloud = cloud
         self.dry_run = dry_run
@@ -227,6 +229,14 @@ class OutboxWorker:
                 .eq("id", customer_id)
                 .execute()
             )
+            return True
+        if entity == "magazine_projects" and action == "upsert":
+            if self.magazine is not None:
+                self.magazine.push_project(str(payload["id"]))
+            return True
+        if entity == "magazine_assets" and action == "upload":
+            if self.magazine is not None:
+                self.magazine.push_asset(str(payload["project_id"]), str(payload["name"]))
             return True
         if entity == "bridge_call":
             if self.bridge_call is None:

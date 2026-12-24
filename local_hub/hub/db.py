@@ -147,6 +147,29 @@ CREATE INDEX IF NOT EXISTS sync_outbox_pending_idx
 CREATE INDEX IF NOT EXISTS sync_outbox_record_idx
   ON sync_outbox(record_id, status);
 
+-- «مشاريع مجلة العروض» (mirror of Supabase public.magazine_projects).
+-- Soft delete only; cloud_synced = 0 until the outbox pushed the latest row.
+CREATE TABLE IF NOT EXISTS magazine_projects (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  program_ids_json TEXT NOT NULL DEFAULT '[]',
+  program_labels_json TEXT NOT NULL DEFAULT '[]',
+  state_json TEXT NOT NULL DEFAULT '{}',
+  total_pages INTEGER NOT NULL DEFAULT 0,
+  saved_pages_count INTEGER NOT NULL DEFAULT 0,
+  last_active_page_index INTEGER NOT NULL DEFAULT 0,
+  thumbnail_url TEXT,
+  created_by TEXT,
+  updated_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  is_deleted INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT,
+  cloud_synced INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS magazine_projects_live_idx
+  ON magazine_projects(is_deleted, updated_at);
+
 CREATE TABLE IF NOT EXISTS sync_state (
   key TEXT PRIMARY KEY,
   value TEXT

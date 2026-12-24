@@ -1,13 +1,17 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safeer_market/features/admin/data/magazine_project_store.dart';
 import 'package:safeer_market/features/admin/data/promo_magazine_studio_models.dart';
 import 'package:safeer_market/features/admin/data/promo_program_service.dart';
 import 'package:safeer_market/features/admin/presentation/widgets/magazine_program_sources.dart';
 import 'package:safeer_market/features/admin/presentation/widgets/promotional_magazine_generator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/memory_magazine_projects.dart';
 
 const _png1x1 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -44,11 +48,19 @@ MagazineProgramSource _program(
 }
 
 void main() {
+  late MemoryMagazineProjects repo;
+  setUp(() {
+    repo = MemoryMagazineProjects();
+    MagazineProjectRepository.debugOverride = repo;
+  });
+  tearDown(() => MagazineProjectRepository.debugOverride = null);
+
   testWidgets('studio keeps program pages 1:1 with a clean two-panel layout',
       (tester) async {
+    // A legacy per-magazine override must not leak into a new project.
     SharedPreferences.setMockInitialValues({
       'promo_magazine.item_overrides_v1': jsonEncode({
-        'a-1-0': {
+        'a-1-2': {
           'customImagesB64': ['data:image/png;base64,$_png1x1'],
         },
       }),
@@ -57,30 +69,66 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
+    late BuildContext home;
     await tester.pumpWidget(MaterialApp(
       home: Builder(
-        builder: (context) => Scaffold(
-          body: Center(
-            child: FilledButton(
-              onPressed: () => showPromotionalMagazineGenerator(
-                context,
-                products: const [],
-                programs: [
-                  _program('a', 1715, 'عروض الحلواني', {1: 12, 2: 8},
-                      {1: 'حلواني', 2: 'أطياب'}),
-                  _program('b', 1716, 'عروض الألبان', {1: 15}, {1: 'ألبان'}),
-                ],
+        builder: (context) {
+          home = context;
+          return Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => showPromotionalMagazineGenerator(
+                  context,
+                  products: const [],
+                  programs: [
+                    _program('a', 1715, 'عروض الحلواني', {1: 12, 2: 8},
+                        {1: 'حلواني', 2: 'أطياب'}),
+                    _program('b', 1716, 'عروض الألبان', {1: 15},
+                        {1: 'ألبان'}),
+                  ],
+                ),
+                child: const Text('open'),
               ),
-              child: const Text('open'),
             ),
-          ),
-        ),
+          );
+        },
       ),
     ));
-    await tester.tap(find.text('open'));
-    for (var i = 0; i < 20; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
+    Future<void> settle([int frames = 20]) async {
+      for (var i = 0; i < frames; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
     }
+
+    // No saved projects yet → straight into a new magazine.
+    await tester.tap(find.text('open'));
+    await settle();
+    expect(find.byKey(const Key('magazine-launcher')), findsNothing);
+    expect(find.byKey(const Key('studio-project-bar')), findsOneWidget);
+    expect(find.text('مشروع جديد — لم يُحفظ بعد'), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-custom-art-a-1-2')), findsNothing);
+
+    // Save, leave, attach a stored photo to card a-1-0, resume.
+    await tester.tap(find.byKey(const Key('project-save')));
+    await settle(5);
+    expect(repo.rows, hasLength(1));
+    expect(find.textContaining('تم الحفظ ✓'), findsOneWidget);
+    final projectId = repo.rows.keys.single;
+    expect(repo.rows[projectId]!['program_ids'], ['a', 'b']);
+    expect(repo.rows[projectId]!['total_pages'], 3);
+    await tester.tap(find.byTooltip('رجوع').first);
+    await settle(15);
+    expect(find.byKey(const Key('studio-exit-dialog')), findsNothing);
+    expect(find.byKey(const Key('studio-project-bar')), findsNothing);
+
+    repo.assets['$projectId/art.png'] = base64Decode(_png1x1);
+    final studioState =
+        repo.rows[projectId]!['state_json']['studio'] as Map<String, dynamic>;
+    (studioState['itemOverrides'] as Map)['a-1-0'] = {
+      'customImagesB64': ['asset:$projectId/art.png'],
+    };
+    unawaited(openMagazineProject(home, projectId));
+    await settle();
 
     expect(tester.takeException(), isNull);
     // Programs picker is visible at the top of the right rail.
@@ -302,6 +350,37 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const Key('quick-card-editor')), findsNothing);
     expect(find.byType(ErrorWidget), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // Edits are unsaved until «حفظ المشروع»; then exit and resume from the
+    // «فتح في مجلة العروض» quick choice: merge, title and weights are kept.
+    expect(find.text('تعديلات غير محفوظة •'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('project-save')));
+    await settle(5);
+    expect(find.textContaining('تم الحفظ ✓'), findsOneWidget);
+    final saved = jsonEncode(repo.rows[projectId]!['state_json']);
+    expect(saved, contains('لانشون حلواني'));
+    expect(saved, contains('"mergeGroups":[["a-1-0","a-1-1"]]'));
+    expect(saved, contains('"weightDisplayUnit":"g500"'));
+    expect(repo.rows, hasLength(1));
+    await tester.tap(find.byTooltip('رجوع').first);
+    await settle(15);
+    expect(find.byKey(const Key('studio-exit-dialog')), findsNothing);
+    expect(find.byKey(const Key('studio-project-bar')), findsNothing);
+
+    await tester.tap(find.text('open'));
+    await settle(5);
+    expect(find.byKey(const Key('magazine-program-draft-dialog')),
+        findsOneWidget);
+    await tester.tap(find.byKey(const Key('magazine-program-draft-resume')));
+    await settle();
+    expect(find.byKey(const Key('studio-project-bar')), findsOneWidget);
+    expect(find.text('لانشون حلواني'), findsWidgets);
+    expect(find.byKey(const ValueKey('card-merged-art-a-1-0')), findsWidgets);
+    expect(badge('500 GM'), findsWidgets);
+    expect(find.byKey(const Key('studio-page-row-2')), findsOneWidget);
+    expect(find.byKey(const Key('studio-page-row-3')), findsNothing);
+    expect(find.textContaining('تم الحفظ ✓'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // Picker dialog opens with the current programs ticked.

@@ -64,6 +64,7 @@ class Settings:
     products_refresh_minutes: float
     customers_refresh_minutes: float
     session_secret: str
+    magazine_assets_dir: Path
 
 
 def load_settings() -> Settings:
@@ -88,4 +89,5 @@ def load_settings() -> Settings:
             1.0, _float("HUB_CUSTOMERS_REFRESH_MINUTES", 30)
         ),
         session_secret=os.environ.get("HUB_SESSION_SECRET", "").strip(),
+        magazine_assets_dir=_path("HUB_MAGAZINE_ASSETS_DIR", "magazine_assets"),
     )
