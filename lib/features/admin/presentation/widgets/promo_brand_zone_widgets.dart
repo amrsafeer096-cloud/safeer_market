@@ -1098,10 +1098,10 @@ Widget _brandProductArt({
       filterQuality: FilterQuality.medium,
     );
   }
-  final custom = itemOverride?.customImageBytes;
-  if (custom != null && custom.isNotEmpty) {
+  final custom = itemOverride?.cardImages ?? const <Uint8List>[];
+  if (custom.isNotEmpty) {
     return Image.memory(
-      custom,
+      custom.first,
       fit: BoxFit.contain,
       gaplessPlayback: true,
       filterQuality: FilterQuality.medium,

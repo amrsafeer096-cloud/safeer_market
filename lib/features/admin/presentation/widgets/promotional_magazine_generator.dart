@@ -22,6 +22,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/web/web_file_download.dart';
 import '../../../../core/web/web_image_clipboard.dart';
+import '../../../../core/web/web_image_paste.dart';
 import '../../../../core/widgets/app_logo.dart';
 import '../../../catalog/domain/main_categories.dart';
 import '../../../home/domain/entities/product.dart';
@@ -1273,6 +1274,25 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   final _studioFocusNode = FocusNode();
   final _cardTitleFocus = FocusNode(debugLabel: 'card-title');
   final _layerTextFocus = FocusNode(debugLabel: 'layer-text');
+
+  /// Window paste / drop listener for card photos (web only).
+  VoidCallback? _stopImagePaste;
+
+  /// Ctrl+V adds next to the card's own photos instead of replacing them.
+  bool _pasteAppend = false;
+  String? _imageNotice;
+
+  /// Card open in «بيانات وتعديل الكارت»; pastes go there first.
+  String? _quickEditId;
+
+  /// Bumped on every studio rebuild so the quick editor dialog follows.
+  final _studioTick = ValueNotifier<int>(0);
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _studioTick.value++;
+  }
   PromoWeightUnit _pageWeightUnit = PromoWeightUnit.g250;
   PromoPriceRounding _pageWeightRounding = PromoPriceRounding.none;
 
@@ -1537,6 +1557,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   @override
   void initState() {
     super.initState();
+    _stopImagePaste = WebImagePaste.listen(_onPastedImage);
     _start = widget.initialStart;
     _end = widget.initialEnd;
     _untilStock = _start == null && _end == null;
@@ -1574,6 +1595,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _studioFocusNode.dispose();
     _cardTitleFocus.dispose();
     _layerTextFocus.dispose();
+    _stopImagePaste?.call();
+    _studioTick.dispose();
     _canvasPanLock.dispose();
     _activeDragPixelDelta.dispose();
     _activeResizeScaleMultiplier.dispose();
@@ -2584,8 +2607,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   Future<Uint8List?> _loadProductImageBytes(Product product) async {
-    final custom = _itemOverrides[product.id]?.customImageBytes;
-    if (custom != null && custom.isNotEmpty) return custom;
+    final custom = _itemOverrides[product.id]?.cardImages ?? const [];
+    if (custom.isNotEmpty) return custom.first;
     final url = product.imageUrl?.trim();
     if (!product.hasValidImageUrl || url == null || url.isEmpty) return null;
     final response = await http.get(Uri.parse(url));
@@ -2765,7 +2788,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   void _onProductTap(Product product) {
     _studioFocusNode.requestFocus();
     _selectedLayerId = null;
-    if (_inspectorTab != 1) _inspectorTab = 2;
+    _inspectorTab = 2;
+    _inspectorCollapsed = false;
+    if (_selectedProductId != product.id) _imageNotice = null;
     final multi = HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
     final now = DateTime.now();
@@ -2776,7 +2801,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _lastTapId = product.id;
     _lastTapAt = now;
     if (doubleTap) {
-      _focusCardTitle(product.id);
+      unawaited(_openQuickEditor(product.id));
       return;
     }
     if (!multi &&
@@ -2816,24 +2841,491 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     });
   }
 
-  /// Double-click on a card: open «التحرير» with the title selected.
-  void _focusCardTitle(String id) {
+  String _primaryOf(String id) => _mergeGroupFor(id)?.first ?? id;
+
+  /// Card that a paste / drop goes to: the quick editor's, else the
+  /// selected card (merge primary, since the card art lives there).
+  String? get _imageTargetId {
+    final id = _quickEditId ?? _selectedProductId;
+    return id == null ? null : _primaryOf(id);
+  }
+
+  void _noteImage(String message) {
+    setState(() => _imageNotice = message);
+    _showStudioMessage(message);
+  }
+
+  /// Sets the card's own photos. The first photo replaces every app photo
+  /// and placeholder; [append] adds next to the user's photos.
+  void _setCardImage(String id, Uint8List raw, {bool append = false}) {
+    final primary = _primaryOf(id);
+    final bytes = _shrinkRaster(raw, maxSide: 1400);
+    final had = (_itemOverrides[primary]?.cardImages ?? const []).isNotEmpty;
+    _patchIds([primary], (o) {
+      final current = o.cardImages;
+      return o.copyWith(
+        customImages:
+            append && current.isNotEmpty ? [...current, bytes] : [bytes],
+        clearImage: true,
+        clearImageUrl: true,
+      );
+    });
+    _noteImage(append && had
+        ? 'تمت إضافة الصورة بجانب صورك'
+        : 'تم لصق الصورة بنجاح — تم استبدال صور التطبيق');
+  }
+
+  void _removeCardImage(String primary, int index) {
+    _patchIds([primary], (o) {
+      final list = [...o.cardImages];
+      if (index < 0 || index >= list.length) return o;
+      list.removeAt(index);
+      return o.copyWith(customImages: list, clearImage: true);
+    });
+  }
+
+  void _restoreAppImages(String primary) {
+    _patchIds(
+      [primary],
+      (o) => o.copyWith(
+        customImages: const [],
+        clearImage: true,
+        clearImageUrl: true,
+      ),
+    );
     setState(() {
+      _pasteAppend = false;
+      _imageNotice = 'تم استرجاع صور التطبيق الأصلية';
+    });
+  }
+
+  void _onPastedImage(Uint8List bytes) {
+    if (!mounted) return;
+    final id = _imageTargetId;
+    if (id == null) {
+      _showStudioMessage('اختر كارت صنف أولاً ثم الصق الصورة (Ctrl+V)');
+      return;
+    }
+    _setCardImage(id, bytes, append: _pasteAppend);
+  }
+
+  Future<void> _pickCardImage(String id, {required bool append}) async {
+    final bytes = await _pickImageBytes();
+    if (bytes == null || !mounted) return;
+    _setCardImage(id, bytes, append: append);
+  }
+
+  /// «لصق صورة»: the async Clipboard API. Blocked on plain-HTTP LAN
+  /// addresses, where Ctrl+V (window paste event) still works.
+  Future<void> _pasteCardImageButton(String id) async {
+    final result = await WebImagePaste.readClipboard();
+    if (!mounted) return;
+    switch (result.status) {
+      case ClipboardImageStatus.image:
+        _setCardImage(id, result.bytes!, append: _pasteAppend);
+      case ClipboardImageStatus.noImage:
+        _noteImage('لا توجد صورة في الحافظة — انسخ صورة أولاً');
+      case ClipboardImageStatus.blocked:
+        _noteImage('اضغط Ctrl+V مباشرة من الكيبورد للصق الصورة');
+    }
+  }
+
+  Widget _imageThumb(Widget child, {VoidCallback? onRemove, Key? key}) {
+    return Padding(
+      key: key,
+      padding: const EdgeInsetsDirectional.only(end: 6),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Container(
+            width: 64,
+            height: 64,
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFFCBD5E1)),
+            ),
+            child: child,
+          ),
+          if (onRemove != null)
+            PositionedDirectional(
+              top: -6,
+              end: -6,
+              child: Material(
+                color: const Color(0xFFDC2626),
+                shape: const CircleBorder(),
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: onRemove,
+                  child: const Padding(
+                    padding: EdgeInsets.all(2),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 14,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Card photo box shared by «التحرير» and the quick editor.
+  List<Widget> _cardImageBox(String primary, {String keyPrefix = 'card'}) {
+    final po = _itemOverrides[primary] ?? const PromoItemOverride();
+    final custom = po.cardImages;
+    final members = [
+      for (final id in _mergeGroupFor(primary) ?? [primary]) _productById(id),
+    ].whereType<Product>().toList();
+    final muted = context.palette.muted;
+    return [
+      Material(
+        key: Key('$keyPrefix-image-box'),
+        color: const Color(0xFFF8FAFC),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: Color(0xFF93C5FD), width: 1.4),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.image_outlined, size: 18),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    custom.isNotEmpty
+                        ? 'صورك المخصصة (${custom.length}) — صور التطبيق مخفية'
+                        : po.imageUrl != null
+                            ? 'صورة من رابط — صور التطبيق مخفية'
+                            : 'صور التطبيق (${members.length})',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 70,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.only(top: 6),
+                children: [
+                  if (custom.isNotEmpty)
+                    for (var i = 0; i < custom.length; i++)
+                      _imageThumb(
+                        Image.memory(custom[i], fit: BoxFit.contain),
+                        key: Key('$keyPrefix-custom-thumb-$i'),
+                        onRemove: () => _removeCardImage(primary, i),
+                      )
+                  else
+                    for (final m in members)
+                      _imageThumb(
+                        ProductImage(
+                          imageUrl: po.imageUrl ??
+                              (m.hasValidImageUrl ? m.imageUrl : null),
+                          fit: BoxFit.contain,
+                          iconSize: 18,
+                        ),
+                      ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'انسخ أي صورة واضغط Ctrl+V هنا مباشرة أو اختر ملفاً من جهازك',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 11, color: muted),
+            ),
+            if (_imageNotice != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  _imageNotice!,
+                  key: Key('$keyPrefix-image-notice'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF15803D),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.icon(
+                  key: Key('$keyPrefix-paste-image'),
+                  onPressed: () => unawaited(_pasteCardImageButton(primary)),
+                  icon: const Icon(Icons.content_paste_rounded, size: 16),
+                  label: const Text('لصق صورة (Ctrl+V)'),
+                ),
+                OutlinedButton.icon(
+                  key: Key('$keyPrefix-pick-image'),
+                  onPressed: () =>
+                      unawaited(_pickCardImage(primary, append: false)),
+                  icon: const Icon(Icons.folder_open_rounded, size: 16),
+                  label: Text(
+                    custom.isEmpty ? 'اختيار من الملفات' : 'استبدال من الملفات',
+                  ),
+                ),
+                if (custom.isNotEmpty)
+                  OutlinedButton.icon(
+                    key: Key('$keyPrefix-add-image'),
+                    onPressed: () =>
+                        unawaited(_pickCardImage(primary, append: true)),
+                    icon: const Icon(
+                      Icons.add_photo_alternate_outlined,
+                      size: 16,
+                    ),
+                    label: const Text('+ إضافة صورة أخرى'),
+                  ),
+                TextButton.icon(
+                  onPressed: () => unawaited(_pasteCardImageUrl(primary)),
+                  icon: const Icon(Icons.link_rounded, size: 16),
+                  label: const Text('رابط صورة'),
+                ),
+              ],
+            ),
+            if (custom.isNotEmpty)
+              SwitchListTile(
+                key: Key('$keyPrefix-paste-append'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Ctrl+V يضيف صورة إضافية معها (بدل الاستبدال)',
+                  style: TextStyle(fontSize: 12),
+                ),
+                value: _pasteAppend,
+                onChanged: (v) => setState(() => _pasteAppend = v),
+              ),
+            if (custom.isNotEmpty || po.imageUrl != null)
+              TextButton.icon(
+                key: Key('$keyPrefix-restore-app-images'),
+                onPressed: () => _restoreAppImages(primary),
+                icon: const Icon(Icons.restore_rounded, size: 16),
+                label: const Text('استرجاع صور التطبيق الأصلية'),
+              ),
+          ],
+          ),
+        ),
+      ),
+    ];
+  }
+
+  /// Double-click on a card: «بيانات وتعديل الكارت».
+  Future<void> _openQuickEditor(String id) async {
+    final primary = _primaryOf(id);
+    if (_quickEditId != null || _productById(primary) == null) return;
+    setState(() {
+      _quickEditId = primary;
+      _imageNotice = null;
       _selectedLayerId = null;
-      _inspectorTab = 2;
       _swapMode = false;
       _selectedIds
         ..clear()
         ..add(id);
       _selectedProductId = id;
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _cardTitleFocus.requestFocus();
-      _cardTitleFocus.context
-          ?.findAncestorStateOfType<EditableTextState>()
-          ?.selectAll(SelectionChangedCause.keyboard);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: Dialog(
+          key: const Key('quick-card-editor'),
+          insetPadding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560, maxHeight: 760),
+            child: ValueListenableBuilder<int>(
+              valueListenable: _studioTick,
+              builder: (_, __, ___) => _quickEditorBody(ctx, primary),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(() {
+      _quickEditId = null;
+      _imageNotice = null;
     });
+  }
+
+  Widget _quickEditorBody(BuildContext ctx, String primary) {
+    final product = _productById(primary);
+    if (product == null) return const SizedBox.shrink();
+    final group = _mergeGroupFor(primary);
+    final po = _itemOverrides[primary] ?? const PromoItemOverride();
+    void patch(PromoItemOverride Function(PromoItemOverride) f,
+            {bool live = false}) =>
+        _patchIds([primary], f, debounce: live);
+    final members = [
+      for (final mid in group ?? [primary]) _productById(mid),
+    ].whereType<Product>().toList();
+    final defaultTitle = members.length > 1
+        ? mergedMagazineTitle([for (final m in members) m.name])
+        : product.name;
+    final prices = _cardPrices(product, po);
+    final unit = po.weightDisplayUnit;
+    final d = _weightDefaultsFor(_pageOverrides[_currentPage]);
+    final weightShown =
+        po.hideWeightPill ? false : (po.showWeightBadge ?? d.visible);
+    final w = po.colSpan ?? 1;
+    final h = po.rowSpan ?? 1;
+    Widget section(String title) => Padding(
+          padding: const EdgeInsets.only(top: 14, bottom: 6),
+          child: Text(
+            title,
+            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+          ),
+        );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.edit_note_rounded),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'بيانات وتعديل الكارت',
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17),
+                ),
+              ),
+              IconButton(
+                tooltip: 'إغلاق (Esc)',
+                onPressed: () => Navigator.pop(ctx),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+          Text(
+            group == null ? product.name : 'كارت مدمج: ${members.length} أصناف',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: context.palette.muted),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  section('1. صورة الكارت'),
+                  ..._cardImageBox(primary, keyPrefix: 'quick'),
+                  section('2. الاسم والوصف'),
+                  _StudioTextField(
+                    key: ValueKey('quick-title-$primary'),
+                    fieldKey: const Key('quick-title-field'),
+                    text: po.displayName ?? defaultTitle,
+                    hintText: defaultTitle,
+                    labelText: 'وصف الكارت',
+                    onChanged: (v) {
+                      final t = v.trim();
+                      patch(
+                        (p) => t.isEmpty || t == defaultTitle
+                            ? p.copyWith(clearName: true)
+                            : p.copyWith(displayName: v),
+                        live: true,
+                      );
+                    },
+                  ),
+                  section('3. الوزن والسعر'),
+                  _weightUnitSegments(
+                    id: 'quick-weight-unit',
+                    selected: unit ?? PromoWeightUnit.kg1,
+                    onPick: (u) => _applyWeightUnit([primary], u),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    key: const Key('quick-price-preview'),
+                    '${unit == null ? 'السعر' : 'سعر ${unit.label}'}: '
+                    '${prices.list == null ? '' : 'قبل ${prices.list!.toStringAsFixed(2)} ← '}'
+                    'العرض ${prices.offer.toStringAsFixed(2)}',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SwitchListTile(
+                          key: const Key('quick-show-weight'),
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('إظهار شارة الوزن'),
+                          value: weightShown,
+                          onChanged: (v) => patch(
+                            (p) => p.copyWith(
+                              showWeightBadge: v,
+                              hideWeightPill: false,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (unit != null)
+                        TextButton(
+                          onPressed: () => _applyWeightUnit([primary], null),
+                          child: const Text('إلغاء تسعير الوزن'),
+                        ),
+                    ],
+                  ),
+                  section('4. حجم الكارت'),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final s in const [
+                        ('عادي', 1, 1),
+                        ('عريض', 2, 1),
+                        ('طويل', 1, 2),
+                        ('بطل كبير', 2, 2),
+                      ])
+                        ChoiceChip(
+                          key: Key('quick-size-${s.$2}x${s.$3}'),
+                          label: Text(s.$1),
+                          selected: w == s.$2 && h == s.$3,
+                          onSelected: (_) => _setSpan(primary, s.$2, s.$3),
+                        ),
+                      if (group != null)
+                        OutlinedButton.icon(
+                          key: const Key('quick-unmerge'),
+                          onPressed: () => _unmerge(primary),
+                          icon: const Icon(Icons.call_split_rounded, size: 16),
+                          label: const Text('فك الدمج'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: FilledButton.icon(
+              key: const Key('quick-done'),
+              onPressed: () => Navigator.pop(ctx),
+              icon: const Icon(Icons.check_rounded),
+              label: const Text('تم / إغلاق'),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   void _nudgeSelected(int delta) {
@@ -4324,11 +4816,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                           () => draft = draft.copyWith(hideWeightPill: v),
                         ),
                       ),
-                      if (draft.customImageBytes != null)
+                      if (draft.cardImages.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 8),
                           child: Image.memory(
-                            draft.customImageBytes!,
+                            draft.cardImages.first,
                             height: 72,
                             fit: BoxFit.contain,
                           ),
@@ -4337,20 +4829,25 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                         onPressed: () async {
                           final bytes = await _pickImageBytes();
                           if (bytes == null) return;
-                          setLocal(() =>
-                              draft = draft.copyWith(customImageBytes: bytes));
+                          setLocal(() => draft = draft.copyWith(
+                                customImages: [bytes],
+                                clearImage: true,
+                              ));
                         },
                         icon: const Icon(Icons.image_rounded, size: 18),
                         label: Text(
-                          draft.customImageBytes == null
+                          draft.cardImages.isEmpty
                               ? 'صورة مخصصة للصنف'
                               : 'تغيير الصورة المخصصة',
                         ),
                       ),
-                      if (draft.customImageBytes != null)
+                      if (draft.cardImages.isNotEmpty)
                         TextButton(
                           onPressed: () => setLocal(
-                            () => draft = draft.copyWith(clearImage: true),
+                            () => draft = draft.copyWith(
+                              clearImage: true,
+                              customImages: const [],
+                            ),
                           ),
                           child: const Text('إزالة الصورة المخصصة'),
                         ),
@@ -7498,20 +7995,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _rememberOverrides();
   }
 
-  Future<void> _uploadCardImage() async {
-    final id = _selectedProductId;
-    if (id == null) return;
-    final bytes = await _pickImageBytes();
-    if (bytes == null || !mounted) return;
-    _patchIds([id], (o) => o.copyWith(
-          customImageBytes: _shrinkRaster(bytes, maxSide: 1000),
-          clearCutout: true,
-          clearImageUrl: true,
-        ));
-  }
-
-  Future<void> _pasteCardImageUrl() async {
-    final id = _selectedProductId;
+  Future<void> _pasteCardImageUrl([String? target]) async {
+    final id = target ?? _selectedProductId;
     if (id == null) return;
     final ctrl = TextEditingController(
       text: _itemOverrides[id]?.imageUrl ?? '',
@@ -7561,6 +8046,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           imageUrl: clean,
           clearImage: true,
           clearCutout: true,
+          customImages: const [],
         ));
   }
 
@@ -9218,7 +9704,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         ),
       ];
     }
-    final o = _itemOverrides[product.id] ?? const PromoItemOverride();
     final group = _mergeGroupFor(product.id);
     final primary = group?.first ?? product.id;
     final po = _itemOverrides[primary] ?? const PromoItemOverride();
@@ -9250,6 +9735,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           style: TextStyle(fontSize: 11),
         ),
       ),
+      const SizedBox(height: 8),
+      ..._cardImageBox(primary),
+      const SizedBox(height: 6),
       _accordion('1. الاسم والوصف', initiallyExpanded: true, [
       _StudioTextField(
         key: ValueKey('card-title-$primary'),
@@ -9340,57 +9828,29 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       ),
       ]),
       _accordion('2. الصورة والدمج', [
-      Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: [
-          FilledButton.tonalIcon(
-            onPressed: () => unawaited(_uploadCardImage()),
-            icon: const Icon(Icons.upload_rounded, size: 16),
-            label: Text(
-              o.customImageBytes == null
-                  ? 'رفع صورة من الجهاز'
-                  : 'استبدال الصورة',
-            ),
-          ),
-          OutlinedButton.icon(
-            onPressed: () => unawaited(_pasteCardImageUrl()),
-            icon: const Icon(Icons.link_rounded, size: 16),
-            label: const Text('رابط صورة'),
-          ),
-          if (o.customImageBytes != null || o.imageUrl != null)
-            TextButton(
-              onPressed: () => _patchIds(
-                [product.id],
-                (p) => p.copyWith(clearImage: true, clearImageUrl: true),
-              ),
-              child: const Text('صورة الصنف الأصلية'),
-            ),
-        ],
-      ),
       _slider(
         label: 'تكبير الصورة',
-        value: o.imageZoom,
+        value: po.imageZoom,
         min: 0.5,
         max: 2.5,
         onChanged: (v) =>
-            _patchIds([product.id], (p) => p.copyWith(imageZoom: v), debounce: true),
+            _patchIds([primary], (p) => p.copyWith(imageZoom: v), debounce: true),
       ),
       _slider(
         label: 'تدوير',
-        value: o.imageRotation,
+        value: po.imageRotation,
         min: -180,
         max: 180,
         format: (v) => '${v.round()}°',
         onChanged: (v) => _patchIds(
-          [product.id],
+          [primary],
           (p) => p.copyWith(imageRotation: v),
           debounce: true,
         ),
       ),
       TextButton.icon(
         onPressed: () => _patchIds(
-          [product.id],
+          [primary],
           (p) => p.copyWith(
             imageZoom: 1,
             imageRotation: 0,
@@ -11594,6 +12054,7 @@ class _HotPriceBadge extends StatelessWidget {
 
 class _MergedVariantArt extends StatelessWidget {
   const _MergedVariantArt({
+    super.key,
     required this.products,
     required this.overrides,
   });

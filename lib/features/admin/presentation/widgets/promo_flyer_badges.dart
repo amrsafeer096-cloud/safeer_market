@@ -501,47 +501,59 @@ class _FlyerProductCard extends StatelessWidget {
               ]
             : const <BoxShadow>[]);
     final pastedUrl = itemOverride?.imageUrl?.trim();
-    final photoUrl = Product.isValidImageUrl(pastedUrl)
-        ? pastedUrl
-        : (product.hasValidImageUrl ? product.imageUrl : null);
+    final customArt = itemOverride?.cardImages ?? const <Uint8List>[];
+    final hasUrlArt = Product.isValidImageUrl(pastedUrl);
+    final photoUrl =
+        hasUrlArt ? pastedUrl : (product.hasValidImageUrl ? product.imageUrl : null);
+    // User photos replace everything: app photos, merged art, placeholders.
+    final Widget art;
+    if (customArt.isNotEmpty) {
+      art = _CustomCardArt(
+        key: ValueKey('card-custom-art-${product.id}'),
+        images: customArt,
+      );
+    } else if (hasUrlArt) {
+      art = ProductImage(
+        imageUrl: pastedUrl,
+        fit: BoxFit.contain,
+        alignment: Alignment.bottomCenter,
+        placeholderBackground: false,
+      );
+    } else if (merged && artVariants.length > 1) {
+      art = _MergedVariantArt(
+        key: ValueKey('card-merged-art-${product.id}'),
+        products: artVariants,
+        overrides: variantOverrides,
+      );
+    } else if (merged && artVariants.first.id != product.id) {
+      art = ProductImage(
+        imageUrl: artVariants.first.hasValidImageUrl
+            ? artVariants.first.imageUrl
+            : null,
+        fit: BoxFit.contain,
+        alignment: Alignment.bottomCenter,
+        placeholderBackground: false,
+      );
+    } else if (itemOverride?.cutoutBytes != null &&
+        itemOverride!.cutoutBytes!.isNotEmpty) {
+      art = Image.memory(
+        itemOverride!.cutoutBytes!,
+        fit: BoxFit.contain,
+        alignment: Alignment.bottomCenter,
+        gaplessPlayback: true,
+      );
+    } else {
+      art = ProductImage(
+        imageUrl: photoUrl,
+        fit: BoxFit.contain,
+        alignment: Alignment.bottomCenter,
+        placeholderBackground: false,
+      );
+    }
     Widget photo = Transform.scale(
       scale: zoom.toDouble(),
       alignment: Alignment.bottomCenter,
-      child: merged && artVariants.length > 1
-          ? _MergedVariantArt(
-              products: artVariants,
-              overrides: variantOverrides,
-            )
-          : merged && artVariants.first.id != product.id
-          ? ProductImage(
-              imageUrl: artVariants.first.hasValidImageUrl
-                  ? artVariants.first.imageUrl
-                  : null,
-              fit: BoxFit.contain,
-              alignment: Alignment.bottomCenter,
-              placeholderBackground: false,
-            )
-          : (itemOverride?.cutoutBytes != null &&
-                  itemOverride!.cutoutBytes!.isNotEmpty)
-              ? Image.memory(
-                  itemOverride!.cutoutBytes!,
-                  fit: BoxFit.contain,
-                  alignment: Alignment.bottomCenter,
-                  gaplessPlayback: true,
-                )
-              : (itemOverride?.customImageBytes != null &&
-                      itemOverride!.customImageBytes!.isNotEmpty)
-                  ? Image.memory(
-                      itemOverride!.customImageBytes!,
-                      fit: BoxFit.contain,
-                      alignment: Alignment.bottomCenter,
-                    )
-                  : ProductImage(
-                      imageUrl: photoUrl,
-                      fit: BoxFit.contain,
-                      alignment: Alignment.bottomCenter,
-                      placeholderBackground: false,
-                    ),
+      child: art,
     );
     final rotation = itemOverride?.imageRotation ?? 0;
     if (rotation != 0) {
@@ -831,6 +843,49 @@ class _FlyerProductCard extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// User photos on a card: one fills the photo area, several sit side by
+/// side (two rows from four up).
+class _CustomCardArt extends StatelessWidget {
+  const _CustomCardArt({super.key, required this.images});
+
+  final List<Uint8List> images;
+
+  Widget _one(Uint8List bytes) => Image.memory(
+        bytes,
+        fit: BoxFit.contain,
+        alignment: Alignment.bottomCenter,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.medium,
+      );
+
+  Widget _row(List<Uint8List> row) => Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final bytes in row)
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: _one(bytes),
+              ),
+            ),
+        ],
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    if (images.length == 1) return SizedBox.expand(child: _one(images.first));
+    if (images.length <= 3) return _row(images);
+    final split = (images.length / 2).ceil();
+    return Column(
+      children: [
+        Expanded(child: _row(images.sublist(0, split))),
+        const SizedBox(height: 2),
+        Expanded(child: _row(images.sublist(split))),
+      ],
     );
   }
 }

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +8,9 @@ import 'package:safeer_market/features/admin/data/promo_program_service.dart';
 import 'package:safeer_market/features/admin/presentation/widgets/magazine_program_sources.dart';
 import 'package:safeer_market/features/admin/presentation/widgets/promotional_magazine_generator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+const _png1x1 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 PromoProgramLine _line(String barcode, int page) => PromoProgramLine(
       barcode: barcode,
@@ -41,7 +46,13 @@ MagazineProgramSource _program(
 void main() {
   testWidgets('studio keeps program pages 1:1 with a clean two-panel layout',
       (tester) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'promo_magazine.item_overrides_v1': jsonEncode({
+        'a-1-0': {
+          'customImagesB64': ['data:image/png;base64,$_png1x1'],
+        },
+      }),
+    });
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -108,7 +119,7 @@ void main() {
     await tester.tap(find.byKey(const Key('studio-tab-2')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('1. الاسم والوصف'), findsOneWidget);
-    expect(find.text('4. حجم الكارت'), findsOneWidget);
+    expect(find.byKey(const Key('card-image-box')), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // Merged card: select two items, merge, open every editor section.
@@ -166,6 +177,17 @@ void main() {
     }
     expect(find.byType(ErrorWidget), findsNothing);
     expect(tester.takeException(), isNull);
+
+    // The user photo replaces the merged art and its placeholders.
+    expect(find.byKey(const ValueKey('card-custom-art-a-1-0')), findsWidgets);
+    expect(find.byKey(const ValueKey('card-merged-art-a-1-0')), findsNothing);
+    final restore = find.byKey(const Key('card-restore-app-images'));
+    await reveal(restore, delta: -150);
+    await tester.tap(restore);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const ValueKey('card-custom-art-a-1-0')), findsNothing);
+    expect(find.byKey(const ValueKey('card-merged-art-a-1-0')), findsWidgets);
+    expect(find.byKey(const Key('card-restore-app-images')), findsNothing);
 
     // Card title is pre-filled and Backspace edits it.
     final title = find.byKey(const Key('card-title-field'));
@@ -248,6 +270,40 @@ void main() {
     expect(find.byType(ErrorWidget), findsNothing);
     expect(tester.takeException(), isNull);
 
+    // Single click on a canvas card jumps to «التحرير»; double click opens
+    // the quick card editor with the photo box first.
+    final card = find.text('صنف a-1-3').first;
+    await tester.tap(card, warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byKey(const ValueKey('studio-tab-body-2')), findsOneWidget);
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 450)),
+    );
+    await tester.tap(card, warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(card, warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const Key('quick-card-editor')), findsOneWidget);
+    expect(find.byKey(const Key('quick-image-box')), findsOneWidget);
+    expect(find.byKey(const Key('quick-paste-image')), findsOneWidget);
+    expect(find.text('انسخ أي صورة واضغط Ctrl+V هنا مباشرة أو اختر ملفاً من جهازك'),
+        findsWidgets);
+    final quickTitle = find.byKey(const Key('quick-title-field'));
+    expect(tester.widget<TextField>(quickTitle).controller!.text, 'صنف a-1-3');
+    await tester.ensureVisible(find.byKey(const ValueKey('quick-weight-unit-g250')));
+    await tester.tap(find.byKey(const ValueKey('quick-weight-unit-g250')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('قبل 5.00 ← العرض 3.75'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('quick-paste-image')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('اضغط Ctrl+V مباشرة من الكيبورد للصق الصورة'), findsWidgets);
+    await tester.tap(find.byKey(const Key('quick-done')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const Key('quick-card-editor')), findsNothing);
+    expect(find.byType(ErrorWidget), findsNothing);
+    expect(tester.takeException(), isNull);
+
     // Picker dialog opens with the current programs ticked.
     await tester.tap(find.byKey(const Key('magazine-program-add')));
     await tester.pump();
@@ -308,6 +364,22 @@ void main() {
       expect(cleared.weightDisplayUnit, isNull);
       expect(cleared.baseOfferPrice, isNull);
       expect(cleared.weightBadgeShape, PromoWeightBadgeShape.ribbon);
+    });
+
+    test('custom card images are kept apart from app images', () {
+      final png = base64Decode(_png1x1);
+      final o = PromoItemOverride(customImages: [png, png]);
+      final back = PromoItemOverride.fromJson(o.toJson());
+      expect(back.customImages, hasLength(2));
+      expect(back.cardImages, hasLength(2));
+      final legacy = PromoItemOverride(customImageBytes: png);
+      expect(legacy.cardImages, hasLength(1));
+      final restored = back.copyWith(customImages: const [], clearImage: true);
+      expect(restored.cardImages, isEmpty);
+      final dataUrl = PromoItemOverride.fromJson({
+        'customImagesB64': ['data:image/png;base64,$_png1x1', 'not base64!'],
+      });
+      expect(dataUrl.customImages, hasLength(1));
     });
   });
 }

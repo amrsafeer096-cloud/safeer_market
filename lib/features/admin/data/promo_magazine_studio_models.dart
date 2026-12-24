@@ -346,7 +346,19 @@ class PromoItemOverride {
     this.baseOriginalPrice,
     this.baseOfferPrice,
     this.weightPriceRounding = PromoPriceRounding.none,
+    this.customImages = const [],
   });
+
+  /// User photos for the whole card (pasted / uploaded). When non-empty the
+  /// card shows only these: no app photos, merged art, or placeholders.
+  final List<Uint8List> customImages;
+
+  /// [customImages], or the legacy single [customImageBytes].
+  List<Uint8List> get cardImages {
+    if (customImages.isNotEmpty) return customImages;
+    final legacy = customImageBytes;
+    return legacy != null && legacy.isNotEmpty ? [legacy] : const [];
+  }
 
   /// Null follows the page «إظهار شارات الأوزان» switch.
   final bool? showWeightBadge;
@@ -494,6 +506,7 @@ class PromoItemOverride {
     double? baseOriginalPrice,
     double? baseOfferPrice,
     PromoPriceRounding? weightPriceRounding,
+    List<Uint8List>? customImages,
     bool clearShowWeightBadge = false,
     bool clearWeightBadgeStyle = false,
     bool clearWeightPricing = false,
@@ -591,6 +604,7 @@ class PromoItemOverride {
       weightPriceRounding: clearWeightPricing
           ? PromoPriceRounding.none
           : (weightPriceRounding ?? this.weightPriceRounding),
+      customImages: customImages ?? this.customImages,
     );
   }
 
@@ -651,6 +665,8 @@ class PromoItemOverride {
         if (baseOfferPrice != null) 'baseOfferPrice': baseOfferPrice,
         if (weightPriceRounding != PromoPriceRounding.none)
           'weightPriceRounding': weightPriceRounding.name,
+        if (customImages.isNotEmpty)
+          'customImagesB64': [for (final b in customImages) base64Encode(b)],
       };
 
   factory PromoItemOverride.fromJson(Map<String, dynamic> json) {
@@ -755,7 +771,24 @@ class PromoItemOverride {
       baseOfferPrice: _optPrice(json['baseOfferPrice']),
       weightPriceRounding:
           PromoPriceRounding.parse(json['weightPriceRounding']),
+      customImages: _decodeImages(json['customImagesB64']),
     );
+  }
+
+  /// Base64 strings, with or without a `data:image/...;base64,` prefix.
+  static List<Uint8List> _decodeImages(Object? raw) {
+    if (raw is! List) return const [];
+    final out = <Uint8List>[];
+    for (final item in raw) {
+      var s = item?.toString() ?? '';
+      final comma = s.indexOf(',');
+      if (s.startsWith('data:') && comma > 0) s = s.substring(comma + 1);
+      if (s.isEmpty) continue;
+      try {
+        out.add(base64Decode(s));
+      } catch (_) {}
+    }
+    return out;
   }
 
   static double? _optPrice(Object? raw) {
@@ -1051,6 +1084,7 @@ abstract final class PromoMagazineStudioStore {
     overrides.forEach((id, override) {
       final json = override.toJson()
         ..remove('customImageB64')
+        ..remove('customImagesB64')
         ..remove('cutoutB64');
       if (json.isNotEmpty) encoded[id] = json;
     });
