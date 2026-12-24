@@ -1,71 +1,82 @@
 part of 'promotional_magazine_generator.dart';
 
-bool _flyerWeightUsesRibbon(String label) {
-  final lower = label.toLowerCase();
-  if (lower.contains('kg') ||
-      label.contains('كيلو') ||
-      label.contains('كجم')) {
-    return true;
-  }
-  final grams = RegExp(r'(\d+)').firstMatch(label);
-  if (grams == null) return false;
-  final amount = int.tryParse(grams.group(1)!);
-  if (amount == null || amount < 400) return false;
-  final upper = label.toUpperCase();
-  return upper.contains('GM') ||
-      upper.contains('G') ||
-      label.contains('جم') ||
-      label.contains('جرام');
+/// «250 GM» → (`250`, `GM`).
+(String, String) _splitWeightLabel(String label) {
+  final match =
+      RegExp(r'^(\d+(?:[.,]\d+)?)\s*(.*)$').firstMatch(label.trim());
+  if (match == null) return (label.trim(), '');
+  return (match.group(1)!, (match.group(2) ?? '').trim());
 }
 
-String _flyerRibbonLabel(String label) {
-  final amount =
-      RegExp(r'(\d+(?:[.,]\d+)?)').firstMatch(label)?.group(1) ?? '1';
-  if (label.toUpperCase().contains('KG') ||
-      label.contains('كيلو') ||
-      label.contains('كجم')) {
-    return '$amount كيلو';
-  }
-  return '$amount جرام';
-}
-
-class _FlyerWeightPill extends StatelessWidget {
-  const _FlyerWeightPill({required this.label});
+/// Weight badge in one of four shapes. Sizes follow [scale].
+class _WeightBadge extends StatelessWidget {
+  const _WeightBadge({
+    required this.label,
+    required this.shape,
+    required this.color,
+    required this.corner,
+    this.scale = 1,
+  });
 
   final String label;
+  final PromoWeightBadgeShape shape;
+  final Color color;
+  final PromoWeightBadgeCorner corner;
+  final double scale;
+
+  static const _green = Color(0xFF15803D);
 
   @override
   Widget build(BuildContext context) {
-    final match = RegExp(r'^(\d+(?:[.,]\d+)?)\s*(.*)$').firstMatch(label.trim());
-    final amount = match?.group(1) ?? label;
-    final unit = (match?.group(2) ?? '').trim();
+    final s = scale.isFinite ? scale.clamp(0.5, 2.0).toDouble() : 1.0;
+    final (amount, unit) = _splitWeightLabel(label);
+    return switch (shape) {
+      PromoWeightBadgeShape.circle => _circle(amount, unit, s),
+      PromoWeightBadgeShape.pill => _pill(amount, unit, s),
+      PromoWeightBadgeShape.ribbon => _ribbon(amount, unit, s),
+      PromoWeightBadgeShape.triangle => _triangle(amount, unit, s),
+    };
+  }
+
+  Widget _circle(String amount, String unit, double s) {
+    final d = 46 * s;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      width: d,
+      height: d,
+      padding: EdgeInsets.all(5 * s),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: const Color(0xFFE31E24), width: 1.15),
+        shape: BoxShape.circle,
+        border: Border.all(color: color, width: 2.4 * s),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.12),
+            blurRadius: 4 * s,
+            offset: Offset(0, 1.5 * s),
+          ),
+        ],
       ),
-      child: Text.rich(
-        TextSpan(
+      child: FittedBox(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            TextSpan(
-              text: amount,
-              style: const TextStyle(
-                color: Color(0xFF15803D),
+            Text(
+              amount,
+              style: TextStyle(
+                color: color == _green ? const Color(0xFFE31E24) : _green,
                 fontWeight: FontWeight.w900,
-                fontSize: 10,
+                fontSize: 16,
                 height: 1,
               ),
             ),
             if (unit.isNotEmpty)
-              TextSpan(
-                text: ' $unit',
-                style: const TextStyle(
-                  color: Color(0xFFE31E24),
+              Text(
+                unit,
+                style: TextStyle(
+                  color: color,
                   fontWeight: FontWeight.w900,
-                  fontSize: 9,
-                  height: 1,
+                  fontSize: 10,
+                  height: 1.1,
                 ),
               ),
           ],
@@ -73,38 +84,99 @@ class _FlyerWeightPill extends StatelessWidget {
       ),
     );
   }
-}
 
-class _FlyerWeightRibbon extends StatelessWidget {
-  const _FlyerWeightRibbon({required this.label});
+  Widget _pill(String amount, String unit, double s) {
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: 8 * s, vertical: 3.5 * s),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color, width: 1.4 * s),
+      ),
+      child: Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(
+              text: amount,
+              style: TextStyle(
+                color: _green,
+                fontWeight: FontWeight.w900,
+                fontSize: 11 * s,
+                height: 1,
+              ),
+            ),
+            if (unit.isNotEmpty)
+              TextSpan(
+                text: ' $unit',
+                style: TextStyle(
+                  color: color,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 9.5 * s,
+                  height: 1,
+                ),
+              ),
+          ],
+        ),
+        maxLines: 1,
+      ),
+    );
+  }
 
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 76,
-      height: 76,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          const CustomPaint(
-            size: Size(76, 76),
-            painter: _CornerRibbonPainter(),
+  Widget _ribbon(String amount, String unit, double s) {
+    return ClipPath(
+      clipper: _RibbonTagClipper(notchOnRight: !corner.isRight),
+      child: Container(
+        color: color,
+        padding: EdgeInsets.fromLTRB(
+          (corner.isRight ? 8 : 13) * s,
+          4 * s,
+          (corner.isRight ? 13 : 8) * s,
+          4 * s,
+        ),
+        child: Text(
+          unit.isEmpty ? amount : '$amount $unit',
+          maxLines: 1,
+          style: TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.w900,
+            fontSize: 11 * s,
+            height: 1,
           ),
-          Positioned(
-            left: 4,
-            top: 14,
+        ),
+      ),
+    );
+  }
+
+  Widget _triangle(String amount, String unit, double s) {
+    final side = 70 * s;
+    final sign = corner == PromoWeightBadgeCorner.topLeft ||
+            corner == PromoWeightBadgeCorner.bottomRight
+        ? -1.0
+        : 1.0;
+    return SizedBox(
+      width: side,
+      height: side,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: CustomPaint(
+              painter: _CornerTrianglePainter(color: color, corner: corner),
+            ),
+          ),
+          Align(
+            alignment: Alignment(
+              corner.isRight ? 0.38 : -0.38,
+              corner.isTop ? -0.38 : 0.38,
+            ),
             child: Transform.rotate(
-              angle: -0.78,
-              alignment: Alignment.centerLeft,
+              angle: sign * math.pi / 4,
               child: Text(
-                label,
+                unit.isEmpty ? amount : '$amount $unit',
                 maxLines: 1,
-                style: const TextStyle(
+                style: TextStyle(
                   color: Colors.white,
                   fontWeight: FontWeight.w900,
-                  fontSize: 9,
+                  fontSize: 10 * s,
                   height: 1,
                 ),
               ),
@@ -116,20 +188,68 @@ class _FlyerWeightRibbon extends StatelessWidget {
   }
 }
 
-class _CornerRibbonPainter extends CustomPainter {
-  const _CornerRibbonPainter();
+class _RibbonTagClipper extends CustomClipper<Path> {
+  const _RibbonTagClipper({required this.notchOnRight});
+
+  final bool notchOnRight;
+
+  @override
+  Path getClip(Size size) {
+    final notch = size.height * 0.32;
+    final w = size.width;
+    final h = size.height;
+    if (notchOnRight) {
+      return Path()
+        ..moveTo(0, 0)
+        ..lineTo(w, 0)
+        ..lineTo(w - notch, h / 2)
+        ..lineTo(w, h)
+        ..lineTo(0, h)
+        ..close();
+    }
+    return Path()
+      ..moveTo(0, 0)
+      ..lineTo(w, 0)
+      ..lineTo(w, h)
+      ..lineTo(0, h)
+      ..lineTo(notch, h / 2)
+      ..close();
+  }
+
+  @override
+  bool shouldReclip(covariant _RibbonTagClipper oldClipper) =>
+      oldClipper.notchOnRight != notchOnRight;
+}
+
+class _CornerTrianglePainter extends CustomPainter {
+  const _CornerTrianglePainter({required this.color, required this.corner});
+
+  final Color color;
+  final PromoWeightBadgeCorner corner;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final (a, b, c) = switch (corner) {
+      PromoWeightBadgeCorner.topLeft =>
+        (Offset.zero, Offset(w, 0), Offset(0, h)),
+      PromoWeightBadgeCorner.topRight =>
+        (Offset(w, 0), Offset.zero, Offset(w, h)),
+      PromoWeightBadgeCorner.bottomLeft =>
+        (Offset(0, h), Offset.zero, Offset(w, h)),
+      PromoWeightBadgeCorner.bottomRight =>
+        (Offset(w, h), Offset(w, 0), Offset(0, h)),
+    };
     final path = Path()
-      ..moveTo(0, 0)
-      ..lineTo(size.width, 0)
-      ..lineTo(0, size.height)
+      ..moveTo(a.dx, a.dy)
+      ..lineTo(b.dx, b.dy)
+      ..lineTo(c.dx, c.dy)
       ..close();
-    canvas.drawPath(path, Paint()..color = const Color(0xFFE31E24));
+    canvas.drawPath(path, Paint()..color = color);
     canvas.drawLine(
-      Offset(size.width, 0),
-      Offset(0, size.height),
+      b,
+      c,
       Paint()
         ..color = Colors.white
         ..strokeWidth = 1.4,
@@ -137,7 +257,8 @@ class _CornerRibbonPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _CornerTrianglePainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.corner != corner;
 }
 
 class _FlyerProductCard extends StatelessWidget {
@@ -171,11 +292,18 @@ class _FlyerProductCard extends StatelessWidget {
     this.resizeHandle,
     this.onPriceDrag,
     this.onPriceDragEnd,
+    this.onWeightDrag,
+    this.weightDefaults = const _WeightBadgeDefaults(),
   });
 
   /// Selected card in the editor: dragging the price tag moves it.
   final ValueChanged<Offset>? onPriceDrag;
   final VoidCallback? onPriceDragEnd;
+
+  /// Selected card: dragging the weight badge moves it (ends via
+  /// [onPriceDragEnd]).
+  final ValueChanged<Offset>? onWeightDrag;
+  final _WeightBadgeDefaults weightDefaults;
 
   final Product product;
   final bool compact;
@@ -241,14 +369,61 @@ class _FlyerProductCard extends StatelessWidget {
     return resize.value;
   }
 
+  Widget _positionedWeightBadge(
+    String label,
+    PromoPriceBadgePosition pricePosition, {
+    required double frameLeft,
+    required double frameTop,
+    required double ribbonOffset,
+  }) {
+    final o = itemOverride;
+    final corner = o?.weightBadgePosition ??
+        weightDefaults.corner ??
+        PromoWeightBadgeCorner.oppositeOf(pricePosition);
+    final shape = o?.weightBadgeShape ?? weightDefaults.shape;
+    Widget badge = _WeightBadge(
+      label: label,
+      shape: shape,
+      color: o?.weightBadgeColor ?? weightDefaults.color,
+      corner: corner,
+      scale: o?.weightBadgeScale ?? weightDefaults.scale,
+    );
+    final drag = onWeightDrag;
+    if (selected && drag != null) {
+      badge = MouseRegion(
+        cursor: SystemMouseCursors.move,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanUpdate: (d) => drag(d.delta),
+          onPanEnd: (_) => onPriceDragEnd?.call(),
+          child: badge,
+        ),
+      );
+    } else {
+      badge = IgnorePointer(child: badge);
+    }
+    final offset = Offset(o?.weightOffsetX ?? 0, o?.weightOffsetY ?? 0);
+    if (offset != Offset.zero) {
+      badge = Transform.translate(offset: offset, child: badge);
+    }
+    final inset = shape == PromoWeightBadgeShape.triangle ? 0.0 : 4.0;
+    final vertical = frameTop + inset + (corner.isTop ? ribbonOffset : 0);
+    final horizontal = frameLeft + inset;
+    return Positioned(
+      key: ValueKey('weight-badge-${product.id}-$label'),
+      top: corner.isTop ? vertical : null,
+      bottom: corner.isTop ? null : vertical,
+      right: corner.isRight ? horizontal : null,
+      left: corner.isRight ? null : horizontal,
+      child: badge,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final listPrice = product.discountPrice != null &&
-            product.discountPrice! > 0 &&
-            product.discountPrice! < product.price
-        ? product.price
-        : product.oldPrice;
-    final offerPrice = _magazineOfferPrice(product);
+    final prices = _cardPrices(product, itemOverride);
+    final listPrice = prices.list;
+    final offerPrice = prices.offer;
     final discountPercent = listPrice != null && listPrice > 0
         ? ((listPrice - offerPrice) / listPrice) * 100
         : 0.0;
@@ -274,11 +449,15 @@ class _FlyerProductCard extends StatelessWidget {
             ? mergedMagazineTitle([for (final item in variants) item.name])
             : product.name;
     final customWeight = itemOverride?.weightText?.trim();
-    final weightLabel = itemOverride?.hideWeightPill == true
+    final showWeight = itemOverride?.hideWeightPill == true
+        ? false
+        : (itemOverride?.showWeightBadge ?? weightDefaults.visible);
+    final weightLabel = !showWeight
         ? null
-        : ((customWeight != null && customWeight.isNotEmpty)
-            ? customWeight
-            : _packBadge);
+        : (itemOverride?.weightDisplayUnit?.badge ??
+            ((customWeight != null && customWeight.isNotEmpty)
+                ? customWeight
+                : _packBadge));
     final ribbonText = itemOverride?.ribbon?.trim();
     final showRibbon = ribbonText != null && ribbonText.isNotEmpty;
     final pounds = offerPrice.floor();
@@ -457,10 +636,15 @@ class _FlyerProductCard extends StatelessWidget {
         if (priceOffset != Offset.zero) {
           priceTag = Transform.translate(offset: priceOffset, child: priceTag);
         }
-        final weightRibbon = weightLabel != null &&
-                _flyerWeightUsesRibbon(weightLabel)
-            ? _FlyerWeightRibbon(label: _flyerRibbonLabel(weightLabel))
-            : null;
+        final weightBadge = weightLabel == null
+            ? null
+            : _positionedWeightBadge(
+                weightLabel,
+                badgePosition,
+                frameLeft: frameLeft,
+                frameTop: frameTop,
+                ribbonOffset: showRibbon ? 18 : 0,
+              );
         Widget frame = DecoratedBox(
           decoration: BoxDecoration(
             color: cardBg,
@@ -538,12 +722,6 @@ class _FlyerProductCard extends StatelessWidget {
                                   ),
                                 ),
                               ),
-                            if (weightLabel != null && weightRibbon == null)
-                              PositionedDirectional(
-                                top: showRibbon ? 20 : 2,
-                                start: 2,
-                                child: _FlyerWeightPill(label: weightLabel),
-                              ),
                             if (merged)
                               Positioned(
                                 left: 0,
@@ -607,12 +785,7 @@ class _FlyerProductCard extends StatelessWidget {
               height: frameH,
               child: IgnorePointer(child: frame),
             ),
-            if (weightRibbon != null)
-              Positioned(
-                left: frameLeft - 2,
-                top: frameTop - 2,
-                child: IgnorePointer(child: weightRibbon),
-              ),
+            if (weightBadge != null) weightBadge,
             _positionedPriceBadge(
               priceTag,
               badgePosition,

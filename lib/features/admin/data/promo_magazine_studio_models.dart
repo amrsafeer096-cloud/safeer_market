@@ -130,6 +130,118 @@ enum PromoPriceBadgePosition {
   }
 }
 
+/// Artwork of the weight badge on a product card.
+enum PromoWeightBadgeShape {
+  circle('دائرة سفير'),
+  pill('كبسولة'),
+  ribbon('شريط تاج'),
+  triangle('مثلث الزاوية');
+
+  const PromoWeightBadgeShape(this.label);
+  final String label;
+
+  static PromoWeightBadgeShape? tryParse(Object? raw) {
+    for (final value in values) {
+      if (value.name == raw) return value;
+    }
+    return null;
+  }
+}
+
+/// Card corner holding the weight badge.
+enum PromoWeightBadgeCorner {
+  topRight('أعلى اليمين'),
+  topLeft('أعلى اليسار'),
+  bottomRight('أسفل اليمين'),
+  bottomLeft('أسفل اليسار');
+
+  const PromoWeightBadgeCorner(this.label);
+  final String label;
+
+  bool get isTop => this == topRight || this == topLeft;
+  bool get isRight => this == topRight || this == bottomRight;
+
+  static PromoWeightBadgeCorner? tryParse(Object? raw) {
+    for (final value in values) {
+      if (value.name == raw) return value;
+    }
+    return null;
+  }
+
+  /// The top corner across from [price], so the two badges never overlap.
+  static PromoWeightBadgeCorner oppositeOf(PromoPriceBadgePosition price) =>
+      price == PromoPriceBadgePosition.topRight ? topLeft : topRight;
+}
+
+/// Weighted-item price unit. Prices are stored per 1 KG and divided.
+enum PromoWeightUnit {
+  g125(8, '125 جم', '125', 'GM'),
+  g250(4, '250 جم', '250', 'GM'),
+  g500(2, '500 جم', '500', 'GM'),
+  kg1(1, '1 كجم', '1', 'KG');
+
+  const PromoWeightUnit(this.divisor, this.label, this.amount, this.unit);
+  final int divisor;
+  final String label;
+  final String amount;
+  final String unit;
+
+  String get badge => '$amount $unit';
+
+  static PromoWeightUnit? tryParse(Object? raw) {
+    for (final value in values) {
+      if (value.name == raw) return value;
+    }
+    return null;
+  }
+}
+
+/// Optional rounding of a computed weight price.
+enum PromoPriceRounding {
+  none('بدون تقريب'),
+  whole('.00'),
+  quarter('.25'),
+  half('.50'),
+  ninetyFive('.95');
+
+  const PromoPriceRounding(this.label);
+  final String label;
+
+  static PromoPriceRounding parse(Object? raw) {
+    for (final value in values) {
+      if (value.name == raw) return value;
+    }
+    return none;
+  }
+
+  double apply(double v) {
+    final rounded = switch (this) {
+      none => v,
+      whole => v.roundToDouble(),
+      quarter => (v * 4).round() / 4,
+      half => (v * 2).round() / 2,
+      ninetyFive => v <= 0.95 ? v : v.ceil() - 0.05,
+    };
+    return (rounded * 100).round() / 100;
+  }
+}
+
+/// [base] is the 1 KG price; the result is the price for [unit].
+double promoWeightPrice(
+  double base,
+  PromoWeightUnit unit, [
+  PromoPriceRounding rounding = PromoPriceRounding.none,
+]) =>
+    rounding.apply(base / unit.divisor);
+
+const promoWeightBadgeColors = <(String, int)>[
+  ('أحمر سفير', 0xFFE31E24),
+  ('أخضر', 0xFF15803D),
+  ('كحلي', 0xFF0B3D6E),
+  ('ذهبي', 0xFFD4A017),
+  ('أسود', 0xFF111827),
+];
+
 /// Optional corner sticker on a page.
 enum PromoPageSticker {
   none('بدون'),
@@ -223,7 +335,37 @@ class PromoItemOverride {
     this.freeY,
     this.freeW,
     this.freeH,
+    this.showWeightBadge,
+    this.weightBadgeShape,
+    this.weightBadgePosition,
+    this.weightOffsetX = 0,
+    this.weightOffsetY = 0,
+    this.weightBadgeScale,
+    this.weightBadgeColor,
+    this.weightDisplayUnit,
+    this.baseOriginalPrice,
+    this.baseOfferPrice,
+    this.weightPriceRounding = PromoPriceRounding.none,
   });
+
+  /// Null follows the page «إظهار شارات الأوزان» switch.
+  final bool? showWeightBadge;
+
+  /// Null fields follow the page weight badge settings.
+  final PromoWeightBadgeShape? weightBadgeShape;
+  final PromoWeightBadgeCorner? weightBadgePosition;
+  final double? weightBadgeScale;
+  final Color? weightBadgeColor;
+
+  /// Weight badge drag offset in card pixels.
+  final double weightOffsetX;
+  final double weightOffsetY;
+
+  /// Weighted pricing: printed prices are the 1 KG base ÷ unit divisor.
+  final PromoWeightUnit? weightDisplayUnit;
+  final double? baseOriginalPrice;
+  final double? baseOfferPrice;
+  final PromoPriceRounding weightPriceRounding;
 
   /// Photo pan inside the card, as a fraction of the photo box (−0.6…0.6).
   final double imageOffsetX;
@@ -341,6 +483,20 @@ class PromoItemOverride {
     double? freeY,
     double? freeW,
     double? freeH,
+    bool? showWeightBadge,
+    PromoWeightBadgeShape? weightBadgeShape,
+    PromoWeightBadgeCorner? weightBadgePosition,
+    double? weightOffsetX,
+    double? weightOffsetY,
+    double? weightBadgeScale,
+    Color? weightBadgeColor,
+    PromoWeightUnit? weightDisplayUnit,
+    double? baseOriginalPrice,
+    double? baseOfferPrice,
+    PromoPriceRounding? weightPriceRounding,
+    bool clearShowWeightBadge = false,
+    bool clearWeightBadgeStyle = false,
+    bool clearWeightPricing = false,
     bool clearTitleStyle = false,
     bool clearCurrency = false,
     bool clearWeightText = false,
@@ -407,6 +563,34 @@ class PromoItemOverride {
       freeY: clearFree ? null : (freeY ?? this.freeY),
       freeW: clearFree ? null : (freeW ?? this.freeW),
       freeH: clearFree ? null : (freeH ?? this.freeH),
+      showWeightBadge: clearShowWeightBadge
+          ? null
+          : (showWeightBadge ?? this.showWeightBadge),
+      weightBadgeShape: clearWeightBadgeStyle
+          ? null
+          : (weightBadgeShape ?? this.weightBadgeShape),
+      weightBadgePosition: clearWeightBadgeStyle
+          ? null
+          : (weightBadgePosition ?? this.weightBadgePosition),
+      weightOffsetX: weightOffsetX ?? this.weightOffsetX,
+      weightOffsetY: weightOffsetY ?? this.weightOffsetY,
+      weightBadgeScale: clearWeightBadgeStyle
+          ? null
+          : (weightBadgeScale ?? this.weightBadgeScale),
+      weightBadgeColor: clearWeightBadgeStyle
+          ? null
+          : (weightBadgeColor ?? this.weightBadgeColor),
+      weightDisplayUnit: clearWeightPricing
+          ? null
+          : (weightDisplayUnit ?? this.weightDisplayUnit),
+      baseOriginalPrice: clearWeightPricing
+          ? null
+          : (baseOriginalPrice ?? this.baseOriginalPrice),
+      baseOfferPrice:
+          clearWeightPricing ? null : (baseOfferPrice ?? this.baseOfferPrice),
+      weightPriceRounding: clearWeightPricing
+          ? PromoPriceRounding.none
+          : (weightPriceRounding ?? this.weightPriceRounding),
     );
   }
 
@@ -451,6 +635,22 @@ class PromoItemOverride {
           'priceBadgePosition': priceBadgePosition!.name,
         if (hotPrice != null) 'hotPrice': hotPrice,
         if (seasonalDecor != null) 'seasonalDecor': seasonalDecor!.name,
+        if (showWeightBadge != null) 'showWeightBadge': showWeightBadge,
+        if (weightBadgeShape != null)
+          'weightBadgeShape': weightBadgeShape!.name,
+        if (weightBadgePosition != null)
+          'weightBadgePosition': weightBadgePosition!.name,
+        if (weightOffsetX != 0) 'weightOffsetX': weightOffsetX,
+        if (weightOffsetY != 0) 'weightOffsetY': weightOffsetY,
+        if (weightBadgeScale != null) 'weightBadgeScale': weightBadgeScale,
+        if (weightBadgeColor != null)
+          'weightBadgeColor': weightBadgeColor!.toARGB32(),
+        if (weightDisplayUnit != null)
+          'weightDisplayUnit': weightDisplayUnit!.name,
+        if (baseOriginalPrice != null) 'baseOriginalPrice': baseOriginalPrice,
+        if (baseOfferPrice != null) 'baseOfferPrice': baseOfferPrice,
+        if (weightPriceRounding != PromoPriceRounding.none)
+          'weightPriceRounding': weightPriceRounding.name,
       };
 
   factory PromoItemOverride.fromJson(Map<String, dynamic> json) {
@@ -536,7 +736,32 @@ class PromoItemOverride {
       seasonalDecor: json['seasonalDecor'] == null
           ? null
           : PromoSeasonalBadgeDecor.parse(json['seasonalDecor']?.toString()),
+      showWeightBadge: json['showWeightBadge'] is bool
+          ? json['showWeightBadge'] as bool
+          : null,
+      weightBadgeShape: PromoWeightBadgeShape.tryParse(json['weightBadgeShape']),
+      weightBadgePosition:
+          PromoWeightBadgeCorner.tryParse(json['weightBadgePosition']),
+      weightOffsetX: _finiteRange(json['weightOffsetX'], 0, -400, 400),
+      weightOffsetY: _finiteRange(json['weightOffsetY'], 0, -400, 400),
+      weightBadgeScale: json['weightBadgeScale'] == null
+          ? null
+          : _finiteRange(json['weightBadgeScale'], 1, 0.5, 2.0),
+      weightBadgeColor: json['weightBadgeColor'] is num
+          ? Color((json['weightBadgeColor'] as num).toInt())
+          : null,
+      weightDisplayUnit: PromoWeightUnit.tryParse(json['weightDisplayUnit']),
+      baseOriginalPrice: _optPrice(json['baseOriginalPrice']),
+      baseOfferPrice: _optPrice(json['baseOfferPrice']),
+      weightPriceRounding:
+          PromoPriceRounding.parse(json['weightPriceRounding']),
     );
+  }
+
+  static double? _optPrice(Object? raw) {
+    if (raw is! num) return null;
+    final v = raw.toDouble();
+    return v.isFinite && v >= 0 ? v : null;
   }
 }
 

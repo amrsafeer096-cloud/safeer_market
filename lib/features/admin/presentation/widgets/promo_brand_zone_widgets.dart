@@ -1135,17 +1135,14 @@ class _BrandFloatBadge extends StatelessWidget {
         : merged.length > 1
             ? mergedMagazineTitle([for (final item in merged) item.name])
             : product.name;
-    final offer = _magazineOfferPrice(product);
-    final listPrice = itemOverride?.hideOldPrice == true
+    final prices = _cardPrices(product, itemOverride);
+    final offer = prices.offer;
+    final listPrice = itemOverride?.hideOldPrice == true ? null : prices.list;
+    final weight = itemOverride?.hideWeightPill == true ||
+            itemOverride?.showWeightBadge == false
         ? null
-        : (product.discountPrice != null &&
-                product.discountPrice! > 0 &&
-                product.discountPrice! < product.price
-            ? product.price
-            : product.oldPrice);
-    final weight = itemOverride?.hideWeightPill == true
-        ? null
-        : _brandWeightLabel(product);
+        : (itemOverride?.weightDisplayUnit?.badge ??
+            _brandWeightLabel(product));
     final bg = placement.badgeColor ?? _offerPriceRed;
     final fg = placement.textColor ?? Colors.white;
     final shape = switch (placement.badgeShape) {

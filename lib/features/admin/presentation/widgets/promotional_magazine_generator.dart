@@ -73,6 +73,88 @@ double _magazineOfferPrice(Product product) {
 int _roundedMagazinePrice(Product product) =>
     _magazineOfferPrice(product).round();
 
+double? _magazineListPrice(Product product) {
+  final discount = product.discountPrice;
+  if (discount != null && discount > 0 && discount < product.price) {
+    return product.price;
+  }
+  return product.oldPrice;
+}
+
+/// Printed prices. With a weight unit, the 1 KG base is divided by it.
+({double offer, double? list}) _cardPrices(
+  Product product,
+  PromoItemOverride? o,
+) {
+  final offer = _magazineOfferPrice(product);
+  final list = _magazineListPrice(product);
+  final unit = o?.weightDisplayUnit;
+  if (o == null || unit == null) return (offer: offer, list: list);
+  final baseList = o.baseOriginalPrice ?? list;
+  return (
+    offer: promoWeightPrice(
+      o.baseOfferPrice ?? offer,
+      unit,
+      o.weightPriceRounding,
+    ),
+    list: baseList == null
+        ? null
+        : promoWeightPrice(baseList, unit, o.weightPriceRounding),
+  );
+}
+
+final _scaleBarcode = RegExp(r'^2\d{12}$');
+
+/// Sold by weight: flagged, scale barcode, kg unit, or «وزن» in the name.
+bool _isWeightedItem(Product product, [PromoItemOverride? o]) {
+  if (o?.weightDisplayUnit != null || product.isWeightBased) return true;
+  final unit = product.unit.toLowerCase();
+  if (unit.contains('كيلو') ||
+      unit.contains('كجم') ||
+      unit.contains('kg') ||
+      unit.contains('وزن')) {
+    return true;
+  }
+  if (product.name.contains('وزن')) return true;
+  final barcode = product.barcode?.trim() ?? '';
+  return _scaleBarcode.hasMatch(barcode);
+}
+
+/// Page defaults for the weight badge; cards override field by field.
+class _WeightBadgeDefaults {
+  const _WeightBadgeDefaults({
+    this.visible = true,
+    this.shape = PromoWeightBadgeShape.circle,
+    this.corner,
+    this.scale = 1,
+    this.color = const Color(0xFFE31E24),
+  });
+
+  final bool visible;
+  final PromoWeightBadgeShape shape;
+
+  /// Null = across from the price tag.
+  final PromoWeightBadgeCorner? corner;
+  final double scale;
+  final Color color;
+}
+
+_WeightBadgeDefaults _weightDefaultsFor(PageCustomOverride? page) {
+  if (page == null) return const _WeightBadgeDefaults();
+  return _WeightBadgeDefaults(
+    visible: page.showWeights ?? true,
+    shape: page.weightShape ?? PromoWeightBadgeShape.circle,
+    corner: page.weightCorner,
+    scale: page.weightScale ?? 1,
+    color: page.weightColor ?? const Color(0xFFE31E24),
+  );
+}
+
+typedef _OverridePatch = void Function(
+  PromoItemOverride Function(PromoItemOverride) f, {
+  bool live,
+});
+
 String _magazineNamePrefix(String name) {
   final parts = name.trim().split(RegExp(r'\s+'));
   if (parts.isEmpty) return '';
@@ -235,7 +317,19 @@ class PageCustomOverride {
     this.bentoCols,
     this.centerHero = false,
     this.freeform = false,
+    this.showWeights,
+    this.weightShape,
+    this.weightCorner,
+    this.weightScale,
+    this.weightColor,
   });
+
+  /// «إظهار شارات الأوزان»; null = shown. Cards may override.
+  final bool? showWeights;
+  final PromoWeightBadgeShape? weightShape;
+  final PromoWeightBadgeCorner? weightCorner;
+  final double? weightScale;
+  final Color? weightColor;
 
   /// Bento base columns (2–4) when the page layout is bento.
   final int? bentoCols;
@@ -278,7 +372,12 @@ class PageCustomOverride {
       priceBadgeStyle == null &&
       bentoCols == null &&
       !centerHero &&
-      !freeform;
+      !freeform &&
+      showWeights == null &&
+      weightShape == null &&
+      weightCorner == null &&
+      weightScale == null &&
+      weightColor == null;
 
   PageCustomOverride copyWith({
     Uint8List? headerBytes,
@@ -298,6 +397,13 @@ class PageCustomOverride {
     int? bentoCols,
     bool? centerHero,
     bool? freeform,
+    bool? showWeights,
+    PromoWeightBadgeShape? weightShape,
+    PromoWeightBadgeCorner? weightCorner,
+    double? weightScale,
+    Color? weightColor,
+    bool clearWeightStyle = false,
+    bool clearWeightCorner = false,
     bool clearHeader = false,
     bool clearFooter = false,
     bool clearTitle = false,
@@ -334,6 +440,16 @@ class PageCustomOverride {
       bentoCols: bentoCols ?? this.bentoCols,
       centerHero: centerHero ?? this.centerHero,
       freeform: freeform ?? this.freeform,
+      showWeights: showWeights ?? this.showWeights,
+      weightShape:
+          clearWeightStyle ? null : (weightShape ?? this.weightShape),
+      weightCorner: clearWeightStyle || clearWeightCorner
+          ? null
+          : (weightCorner ?? this.weightCorner),
+      weightScale:
+          clearWeightStyle ? null : (weightScale ?? this.weightScale),
+      weightColor:
+          clearWeightStyle ? null : (weightColor ?? this.weightColor),
     );
   }
 }
@@ -1155,6 +1271,15 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   var _historyLocked = false;
   Timer? _historyDebounce;
   final _studioFocusNode = FocusNode();
+  final _cardTitleFocus = FocusNode(debugLabel: 'card-title');
+  final _layerTextFocus = FocusNode(debugLabel: 'layer-text');
+  PromoWeightUnit _pageWeightUnit = PromoWeightUnit.g250;
+  PromoPriceRounding _pageWeightRounding = PromoPriceRounding.none;
+
+  /// Non-weighted cards the user switched to weight pricing.
+  final Set<String> _weightPricingOpen = {};
+  String? _lastTapId;
+  DateTime? _lastTapAt;
   final _canvasPanLock = ValueNotifier<bool>(false);
   final _activeDragPixelDelta = ValueNotifier<Offset>(Offset.zero);
   final _activeResizeScaleMultiplier = ValueNotifier<double>(1);
@@ -1447,6 +1572,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     }
     _canvasTransform.dispose();
     _studioFocusNode.dispose();
+    _cardTitleFocus.dispose();
+    _layerTextFocus.dispose();
     _canvasPanLock.dispose();
     _activeDragPixelDelta.dispose();
     _activeResizeScaleMultiplier.dispose();
@@ -2641,6 +2768,17 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (_inspectorTab != 1) _inspectorTab = 2;
     final multi = HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
+    final now = DateTime.now();
+    final doubleTap = !multi &&
+        _lastTapId == product.id &&
+        _lastTapAt != null &&
+        now.difference(_lastTapAt!) < const Duration(milliseconds: 400);
+    _lastTapId = product.id;
+    _lastTapAt = now;
+    if (doubleTap) {
+      _focusCardTitle(product.id);
+      return;
+    }
     if (!multi &&
         _swapMode &&
         _selectedProductId != null &&
@@ -2675,6 +2813,26 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         _selectedProductId = product.id;
       }
       _swapMode = false;
+    });
+  }
+
+  /// Double-click on a card: open «التحرير» with the title selected.
+  void _focusCardTitle(String id) {
+    setState(() {
+      _selectedLayerId = null;
+      _inspectorTab = 2;
+      _swapMode = false;
+      _selectedIds
+        ..clear()
+        ..add(id);
+      _selectedProductId = id;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _cardTitleFocus.requestFocus();
+      _cardTitleFocus.context
+          ?.findAncestorStateOfType<EditableTextState>()
+          ?.selectAll(SelectionChangedCause.keyboard);
     });
   }
 
@@ -2886,6 +3044,36 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     setState(() {
       _itemOverrides[id] = current.copyWith(hero: !current.hero);
     });
+  }
+
+  /// Studio shortcuts. Keys typed into a text field always reach the field,
+  /// so Backspace / Delete / Ctrl+Z edit text instead of the page.
+  KeyEventResult _onStudioKey(FocusNode node, KeyEvent event) {
+    if (_textFieldFocused) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.space) {
+      final down = event is! KeyUpEvent;
+      if (down != _spaceHeld) setState(() => _spaceHeld = down);
+      return KeyEventResult.handled;
+    }
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final keys = HardwareKeyboard.instance;
+    final ctrl = keys.isControlPressed || keys.isMetaPressed;
+    if (ctrl && key == LogicalKeyboardKey.keyZ) {
+      keys.isShiftPressed ? _redo() : _undo();
+      return KeyEventResult.handled;
+    }
+    if (ctrl && key == LogicalKeyboardKey.keyY) {
+      _redo();
+      return KeyEventResult.handled;
+    }
+    if (event is KeyDownEvent &&
+        (key == LogicalKeyboardKey.delete ||
+            key == LogicalKeyboardKey.backspace)) {
+      _deleteSelectedByKeyboard();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   void _deleteSelectedByKeyboard() {
@@ -6157,14 +6345,19 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _scheduleLayerSave();
   }
 
-  void _addTextLayer() => _addLayer(PromoFreeLayer(
-        id: _newLayerId(),
-        kind: PromoLayerKind.text,
-        text: 'اكتب النص هنا',
-        width: 0.5,
-        y: 0.3,
-        color: _effectivePrimary,
-      ));
+  void _addTextLayer() {
+    _addLayer(PromoFreeLayer(
+      id: _newLayerId(),
+      kind: PromoLayerKind.text,
+      text: '',
+      width: 0.5,
+      y: 0.3,
+      color: _effectivePrimary,
+    ));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _layerTextFocus.requestFocus();
+    });
+  }
 
   void _addFreePriceLayer() => _addLayer(PromoFreeLayer(
         id: _newLayerId(),
@@ -6244,12 +6437,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       };
 
   ({double price, double? oldPrice}) _stampPrices(Product p) {
-    final offer = _magazineOfferPrice(p);
-    final list = p.discountPrice != null &&
-            p.discountPrice! > 0 &&
-            p.discountPrice! < p.price
-        ? p.price
-        : p.oldPrice;
+    final prices = _cardPrices(p, _itemOverrides[p.id]);
+    final offer = prices.offer;
+    final list = prices.list;
     return (
       price: offer,
       oldPrice: list != null && list > offer + 0.009 ? list : null,
@@ -6774,6 +6964,523 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     });
   }
 
+  void _dragWeight(String id, Offset delta) {
+    final o = _itemOverrides[id] ?? const PromoItemOverride();
+    setState(() {
+      _itemOverrides[id] = o.copyWith(
+        weightOffsetX: (o.weightOffsetX + delta.dx).clamp(-400.0, 400.0),
+        weightOffsetY: (o.weightOffsetY + delta.dy).clamp(-400.0, 400.0),
+      );
+    });
+  }
+
+  /// Card ids (merge primaries) on the scoped pages that sell by weight.
+  List<String> _weightedIdsInScope() {
+    final pages = _pages;
+    final merged = _mergedByPrimary;
+    final ids = <String>[];
+    for (final i in _scopePages) {
+      if (i >= pages.length) continue;
+      for (final p in _slotsForPage(i, pages[i])) {
+        final members = merged[p.id] ?? [p];
+        if (members.any((m) => _isWeightedItem(m, _itemOverrides[m.id]))) {
+          ids.add(p.id);
+        }
+      }
+    }
+    return ids;
+  }
+
+  /// Sets the printed weight unit; the 1 KG prices are kept as the base so
+  /// switching units never compounds rounding. Null returns to 1 KG pricing.
+  void _applyWeightUnit(
+    Iterable<String> ids,
+    PromoWeightUnit? unit, {
+    PromoPriceRounding? rounding,
+  }) {
+    final list = ids.toList();
+    if (list.isEmpty) return;
+    setState(() {
+      for (final id in list) {
+        final product = _productById(id);
+        if (product == null) continue;
+        final prev = _itemOverrides[id] ?? const PromoItemOverride();
+        _itemOverrides[id] = unit == null
+            ? prev.copyWith(clearWeightPricing: true)
+            : prev.copyWith(
+                weightDisplayUnit: unit,
+                weightPriceRounding: rounding,
+                baseOfferPrice:
+                    prev.baseOfferPrice ?? _magazineOfferPrice(product),
+                baseOriginalPrice:
+                    prev.baseOriginalPrice ?? _magazineListPrice(product),
+              );
+      }
+    });
+    _pushHistory();
+    _rememberOverrides();
+  }
+
+  /// Page switch for weight badges. [resetCards] also drops per-card
+  /// show/hide choices so every card on the scoped pages follows it.
+  void _setWeightsVisible(bool visible, {bool resetCards = false}) {
+    if (resetCards) {
+      final pages = _pages;
+      for (final i in _scopePages) {
+        if (i >= pages.length) continue;
+        for (final p in _slotsForPage(i, pages[i])) {
+          final o = _itemOverrides[p.id];
+          if (o == null) continue;
+          _itemOverrides[p.id] =
+              o.copyWith(clearShowWeightBadge: true, hideWeightPill: false);
+        }
+      }
+      _rememberOverrides();
+    }
+    _patchPages((o) => o.copyWith(showWeights: visible));
+  }
+
+  /// Card inspector «تطبيق الشكل والمكان على الصفحة».
+  void _applyCardWeightStyleToPage(String id) {
+    final pages = _pages;
+    if (pages.isEmpty) return;
+    final page = _currentPage;
+    final src = _itemOverrides[id] ?? const PromoItemOverride();
+    final defaults = _weightDefaultsFor(_pageOverrides[page]);
+    setState(() {
+      _pageOverrides[page] =
+          (_pageOverrides[page] ?? const PageCustomOverride()).copyWith(
+        weightShape: src.weightBadgeShape ?? defaults.shape,
+        weightCorner: src.weightBadgePosition ?? defaults.corner,
+        weightScale: src.weightBadgeScale ?? defaults.scale,
+        weightColor: src.weightBadgeColor ?? defaults.color,
+      );
+      for (final p in _slotsForPage(page, pages[page])) {
+        final o = _itemOverrides[p.id] ?? const PromoItemOverride();
+        _itemOverrides[p.id] = o.copyWith(
+          clearWeightBadgeStyle: true,
+          weightOffsetX: src.weightOffsetX,
+          weightOffsetY: src.weightOffsetY,
+        );
+      }
+    });
+    _pushHistory();
+    _rememberOverrides();
+  }
+
+  Widget _weightColorRow(Color selected, ValueChanged<Color> onPick) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final c in promoWeightBadgeColors)
+          Tooltip(
+            message: c.$1,
+            child: InkWell(
+              onTap: () => onPick(Color(c.$2)),
+              child: Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: Color(c.$2),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: selected.toARGB32() == c.$2
+                        ? const Color(0xFF2563EB)
+                        : Colors.white,
+                    width: selected.toARGB32() == c.$2 ? 3 : 1,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _weightUnitSegments({
+    required String id,
+    required PromoWeightUnit selected,
+    required ValueChanged<PromoWeightUnit> onPick,
+  }) {
+    return SizedBox(
+      width: double.infinity,
+      child: SegmentedButton<PromoWeightUnit>(
+        key: ValueKey(id),
+        showSelectedIcon: false,
+        style: const ButtonStyle(
+          visualDensity: VisualDensity.compact,
+          padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 2)),
+        ),
+        segments: [
+          for (final u in PromoWeightUnit.values)
+            ButtonSegment(
+              value: u,
+              label: FittedBox(
+                key: ValueKey('$id-${u.name}'),
+                child: Text(u.label, style: const TextStyle(fontSize: 12)),
+              ),
+            ),
+        ],
+        selected: {selected},
+        onSelectionChanged: (s) => onPick(s.first),
+      ),
+    );
+  }
+
+  /// «الصفحة» tab: weight badge switches and the page weight-pricing bar.
+  List<Widget> _pageWeightTools(int page) {
+    final o = _pageOverrides[page];
+    final d = _weightDefaultsFor(o);
+    final weighted = _weightedIdsInScope();
+    final converted = weighted
+        .where((id) => _itemOverrides[id]?.weightDisplayUnit != null)
+        .length;
+    return [
+      SwitchListTile(
+        key: const Key('studio-show-weights'),
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        title: const Text('إظهار شارات الأوزان'),
+        subtitle: Text(_scopeAllPages ? 'لكل الصفحات' : 'للصفحة الحالية'),
+        value: d.visible,
+        onChanged: (v) => _setWeightsVisible(v),
+      ),
+      Row(
+        children: [
+          Expanded(
+            child: OutlinedButton(
+              key: const Key('studio-weights-show-all'),
+              onPressed: () => _setWeightsVisible(true, resetCards: true),
+              child: const FittedBox(child: Text('إظهار كل الأوزان')),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: OutlinedButton(
+              key: const Key('studio-weights-hide-all'),
+              onPressed: () => _setWeightsVisible(false, resetCards: true),
+              child: const FittedBox(child: Text('إخفاء كل الأوزان')),
+            ),
+          ),
+        ],
+      ),
+      _sectionTitle('شكل الشارة'),
+      Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: [
+          for (final s in PromoWeightBadgeShape.values)
+            ChoiceChip(
+              label: Text(s.label, style: const TextStyle(fontSize: 11)),
+              selected: d.shape == s,
+              visualDensity: VisualDensity.compact,
+              onSelected: (_) => _patchPages((p) => p.copyWith(weightShape: s)),
+            ),
+        ],
+      ),
+      _sectionTitle('مكان الشارة'),
+      Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: [
+          ChoiceChip(
+            label: const Text('تلقائي (عكس السعر)', style: TextStyle(fontSize: 11)),
+            selected: d.corner == null,
+            visualDensity: VisualDensity.compact,
+            onSelected: (_) =>
+                _patchPages((p) => p.copyWith(clearWeightCorner: true)),
+          ),
+          for (final c in PromoWeightBadgeCorner.values)
+            ChoiceChip(
+              label: Text(c.label, style: const TextStyle(fontSize: 11)),
+              selected: d.corner == c,
+              visualDensity: VisualDensity.compact,
+              onSelected: (_) =>
+                  _patchPages((p) => p.copyWith(weightCorner: c)),
+            ),
+        ],
+      ),
+      _slider(
+        label: 'حجم الشارة',
+        value: d.scale,
+        min: 0.5,
+        max: 2.0,
+        onChanged: (v) => setState(() {
+          for (final i in _scopePages) {
+            _pageOverrides[i] = (_pageOverrides[i] ?? const PageCustomOverride())
+                .copyWith(weightScale: v);
+          }
+        }),
+      ),
+      _weightColorRow(
+        d.color,
+        (c) => _patchPages((p) => p.copyWith(weightColor: c)),
+      ),
+      TextButton(
+        onPressed: () => _patchPages((p) => p.copyWith(clearWeightStyle: true)),
+        child: const Text('شكل الشارة الافتراضي'),
+      ),
+      const SizedBox(height: 6),
+      Container(
+        key: const Key('studio-weight-pricing-bar'),
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF0FDF4),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: const Color(0xFFBBF7D0)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'تسعير أصناف الوزن في الصفحة',
+              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              weighted.isEmpty
+                  ? 'لا توجد أصناف وزن ${_scopeAllPages ? 'في المجلة' : 'في هذه الصفحة'}.'
+                  : '${weighted.length} صنف وزن • محوّل منها $converted. '
+                      'الأسعار الأصلية لكل 1 كجم تبقى محفوظة.',
+              style: TextStyle(fontSize: 11, color: context.palette.muted),
+            ),
+            const SizedBox(height: 6),
+            _weightUnitSegments(
+              id: 'page-weight-unit',
+              selected: _pageWeightUnit,
+              onPick: (u) => setState(() => _pageWeightUnit = u),
+            ),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                for (final r in PromoPriceRounding.values)
+                  ChoiceChip(
+                    label: Text(r.label, style: const TextStyle(fontSize: 11)),
+                    selected: _pageWeightRounding == r,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() => _pageWeightRounding = r),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            FilledButton.icon(
+              key: const Key('studio-weight-convert-all'),
+              onPressed: weighted.isEmpty
+                  ? null
+                  : () => _applyWeightUnit(
+                        weighted,
+                        _pageWeightUnit,
+                        rounding: _pageWeightRounding,
+                      ),
+              icon: const Icon(Icons.calculate_outlined, size: 16),
+              label: Text('تحويل الكل إلى ${_pageWeightUnit.label}'),
+            ),
+            TextButton(
+              onPressed: converted == 0
+                  ? null
+                  : () => _applyWeightUnit(weighted, null),
+              child: const Text('إرجاع الكل لسعر 1 كجم'),
+            ),
+          ],
+        ),
+      ),
+    ];
+  }
+
+  /// Card inspector: weighted price calculator.
+  List<Widget> _weightPricingCard(
+    Product product,
+    PromoItemOverride po,
+    _OverridePatch patch,
+  ) {
+    final id = product.id;
+    final unit = po.weightDisplayUnit;
+    final weighted = _isWeightedItem(product, po);
+    if (!weighted && !_weightPricingOpen.contains(id)) {
+      return [
+        SwitchListTile(
+          key: const Key('card-weight-pricing-switch'),
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('تسعير بالوزن'),
+          subtitle: const Text('الصنف غير مسجل كوزن — فعّل لتسعيره بالوزن'),
+          value: false,
+          onChanged: (v) => setState(() {
+            if (v) _weightPricingOpen.add(id);
+          }),
+        ),
+      ];
+    }
+    final baseOffer = po.baseOfferPrice ?? _magazineOfferPrice(product);
+    final baseList = po.baseOriginalPrice ?? _magazineListPrice(product);
+    final shown = _cardPrices(product, po);
+    return [
+      const Text(
+        'سعر العرض حسب الوزن',
+        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+      ),
+      const SizedBox(height: 4),
+      _weightUnitSegments(
+        id: 'card-weight-unit',
+        selected: unit ?? PromoWeightUnit.kg1,
+        onPick: (u) => _applyWeightUnit([id], u),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        'سعر 1 كجم: ${baseList == null ? '' : '${baseList.toStringAsFixed(2)} ← '}'
+        '${baseOffer.toStringAsFixed(2)}',
+        style: TextStyle(fontSize: 11, color: context.palette.muted),
+      ),
+      Text(
+        key: const Key('card-weight-price-preview'),
+        'المطبوع (${(unit ?? PromoWeightUnit.kg1).label}): '
+        '${shown.list == null ? '' : '${shown.list!.toStringAsFixed(2)} ← '}'
+        '${shown.offer.toStringAsFixed(2)}',
+        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+      ),
+      const SizedBox(height: 4),
+      Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: [
+          for (final r in PromoPriceRounding.values)
+            ChoiceChip(
+              label: Text(r.label, style: const TextStyle(fontSize: 11)),
+              selected: po.weightPriceRounding == r,
+              visualDensity: VisualDensity.compact,
+              onSelected: unit == null
+                  ? null
+                  : (_) => patch((p) => p.copyWith(weightPriceRounding: r)),
+            ),
+        ],
+      ),
+      if (unit != null)
+        TextButton(
+          onPressed: () {
+            _weightPricingOpen.remove(id);
+            _applyWeightUnit([id], null);
+          },
+          child: const Text('إلغاء تسعير الوزن (سعر 1 كجم الأصلي)'),
+        ),
+    ];
+  }
+
+  /// Card inspector: weight badge visibility, shape, corner, size, colour.
+  List<Widget> _weightBadgeCard(
+    String primary,
+    PromoItemOverride po,
+    _OverridePatch patch,
+  ) {
+    final d = _weightDefaultsFor(_pageOverrides[_currentPage]);
+    final visible =
+        po.hideWeightPill ? false : (po.showWeightBadge ?? d.visible);
+    final shape = po.weightBadgeShape ?? d.shape;
+    final pricePos = po.priceBadgePosition ?? _style.priceBadgePosition;
+    final corner = po.weightBadgePosition ??
+        d.corner ??
+        PromoWeightBadgeCorner.oppositeOf(pricePos);
+    return [
+      SwitchListTile(
+        key: const Key('card-show-weight'),
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        title: const Text('إظهار الوزن'),
+        value: visible,
+        onChanged: (v) => patch(
+          (p) => p.copyWith(showWeightBadge: v, hideWeightPill: false),
+        ),
+      ),
+      if (visible) ...[
+        Wrap(
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            for (final s in PromoWeightBadgeShape.values)
+              ChoiceChip(
+                label: Text(s.label, style: const TextStyle(fontSize: 11)),
+                selected: shape == s,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) =>
+                    patch((p) => p.copyWith(weightBadgeShape: s)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            for (final c in PromoWeightBadgeCorner.values)
+              ChoiceChip(
+                label: Text(c.label, style: const TextStyle(fontSize: 11)),
+                selected: corner == c,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) => patch(
+                  (p) => p.copyWith(
+                    weightBadgePosition: c,
+                    weightOffsetX: 0,
+                    weightOffsetY: 0,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        _slider(
+          label: 'حجم الشارة',
+          value: po.weightBadgeScale ?? d.scale,
+          min: 0.5,
+          max: 2.0,
+          onChanged: (v) =>
+              patch((p) => p.copyWith(weightBadgeScale: v), live: true),
+        ),
+        _weightColorRow(
+          po.weightBadgeColor ?? d.color,
+          (c) => patch((p) => p.copyWith(weightBadgeColor: c)),
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'اسحب الشارة على الكارت لتحريكها بحرية.',
+                style: TextStyle(fontSize: 11, color: context.palette.muted),
+              ),
+            ),
+            TextButton(
+              key: const Key('card-weight-reset'),
+              onPressed: () => patch(
+                (p) => p.copyWith(weightOffsetX: 0, weightOffsetY: 0),
+              ),
+              child: const Text('إعادة ضبط'),
+            ),
+          ],
+        ),
+        _StudioTextField(
+          key: ValueKey('card-weight-$primary'),
+          text: po.weightText ?? '',
+          labelText: 'نص شارة الوزن (اختياري)',
+          hintText: 'مثال: 500 جم',
+          maxLines: 1,
+          onChanged: (v) => patch(
+            (p) => v.trim().isEmpty
+                ? p.copyWith(clearWeightText: true)
+                : p.copyWith(weightText: v),
+            live: true,
+          ),
+        ),
+        const SizedBox(height: 6),
+        OutlinedButton.icon(
+          key: const Key('card-weight-apply-page'),
+          onPressed: () => _applyCardWeightStyleToPage(primary),
+          icon: const Icon(Icons.copy_all_rounded, size: 16),
+          label: const Text('تطبيق الشكل والمكان على الصفحة'),
+        ),
+      ],
+    ];
+  }
+
   void _freeMove(String id, Rect rect) {
     final o = _itemOverrides[id] ?? const PromoItemOverride();
     setState(() {
@@ -6986,7 +7693,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             const Divider(height: 1),
             Expanded(
               child: ListView(
-                key: PageStorageKey('studio-tab-body-$tab'),
+                key: ValueKey('studio-tab-body-$tab'),
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
                 children: switch (tab) {
                   1 => _itemsTab(safeIndex),
@@ -7035,6 +7742,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     return [
       ..._pageLayoutTab(safeIndex, canEditPage),
       const Divider(height: 20),
+      _accordion(
+        'شارات الأوزان وتسعير الوزن',
+        icon: Icons.scale_outlined,
+        [..._pageWeightTools(safeIndex)],
+      ),
       _accordion(
         'الثيم والهوية',
         icon: Icons.palette_outlined,
@@ -7550,6 +8262,15 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           padding: EdgeInsets.zero,
           constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
         );
+    const compact = ButtonStyle(
+      padding: WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      ),
+      visualDensity: VisualDensity.compact,
+      textStyle: WidgetStatePropertyAll(
+        TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(6, 10, 6, 8),
       child: Column(
@@ -7589,29 +8310,37 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           Row(
             children: [
               Expanded(
+                flex: 2,
                 child: FilledButton.icon(
                   key: const Key('studio-save-page'),
+                  style: compact,
                   onPressed: _busy || _viewerOpen ? null : _saveCurrentPage,
-                  icon: const Icon(Icons.check_circle_outline, size: 18),
-                  label: const Text('حفظ'),
+                  icon: const Icon(Icons.check_circle_outline, size: 16),
+                  label: const Text('حفظ', softWrap: false, maxLines: 1),
                 ),
               ),
               const SizedBox(width: 6),
               Expanded(
-                flex: 2,
+                flex: 3,
                 child: _viewerOpen
                     ? OutlinedButton.icon(
+                        style: compact,
                         onPressed: () => setState(() => _viewerOpen = false),
-                        icon: const Icon(Icons.edit_rounded, size: 18),
-                        label: const Text('رجوع للتحرير'),
+                        icon: const Icon(Icons.edit_rounded, size: 16),
+                        label: const FittedBox(
+                          child: Text('رجوع للتحرير', softWrap: false),
+                        ),
                       )
                     : FilledButton.tonalIcon(
                         key: const Key('studio-open-viewer'),
+                        style: compact,
                         onPressed: pageCount == 0
                             ? null
                             : () => _openViewer(savedIndices),
-                        icon: const Icon(Icons.auto_stories_rounded, size: 18),
-                        label: const Text('عرض وتصدير'),
+                        icon: const Icon(Icons.auto_stories_rounded, size: 16),
+                        label: const FittedBox(
+                          child: Text('عرض وتصدير', softWrap: false),
+                        ),
                       ),
               ),
             ],
@@ -8051,7 +8780,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     required ValueChanged<double> onChanged,
     String Function(double v)? format,
   }) {
-    final v = value.clamp(min, max).toDouble();
+    final v = value.isFinite ? value.clamp(min, max).toDouble() : min;
     return Row(
       children: [
         SizedBox(
@@ -8496,6 +9225,13 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     void patch(PromoItemOverride Function(PromoItemOverride) f,
             {bool live = false}) =>
         _patchIds([primary], f, debounce: live);
+    final members = [
+      for (final mid in group ?? [primary]) _productById(mid),
+    ].whereType<Product>().toList();
+    final primaryProduct = _productById(primary) ?? product;
+    final defaultTitle = members.length > 1
+        ? mergedMagazineTitle([for (final m in members) m.name])
+        : primaryProduct.name;
     return [
       Text(
         product.name,
@@ -8515,20 +9251,22 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         ),
       ),
       _accordion('1. الاسم والوصف', initiallyExpanded: true, [
-      TextFormField(
+      _StudioTextField(
         key: ValueKey('card-title-$primary'),
-        initialValue: po.displayName ?? '',
-        decoration: InputDecoration(
-          hintText: product.name,
-          isDense: true,
-          border: const OutlineInputBorder(),
-        ),
-        onChanged: (v) => patch(
-          (p) => v.trim().isEmpty
-              ? p.copyWith(clearName: true)
-              : p.copyWith(displayName: v),
-          live: true,
-        ),
+        fieldKey: const Key('card-title-field'),
+        focusNode: _cardTitleFocus,
+        text: po.displayName ?? defaultTitle,
+        hintText: defaultTitle,
+        labelText: 'وصف الكارت (نقرتين على الكارت للتعديل)',
+        onChanged: (v) {
+          final t = v.trim();
+          patch(
+            (p) => t.isEmpty || t == defaultTitle
+                ? p.copyWith(clearName: true)
+                : p.copyWith(displayName: v),
+            live: true,
+          );
+        },
       ),
       _slider(
         label: 'حجم الخط',
@@ -8609,7 +9347,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           FilledButton.tonalIcon(
             onPressed: () => unawaited(_uploadCardImage()),
             icon: const Icon(Icons.upload_rounded, size: 16),
-            label: Text(o.customImageBytes == null ? 'رفع صورة' : 'استبدال الصورة'),
+            label: Text(
+              o.customImageBytes == null
+                  ? 'رفع صورة من الجهاز'
+                  : 'استبدال الصورة',
+            ),
           ),
           OutlinedButton.icon(
             onPressed: () => unawaited(_pasteCardImageUrl()),
@@ -8723,7 +9465,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             children: [
               Icon(Icons.add_photo_alternate_outlined, size: 18),
               SizedBox(width: 6),
-              Text('إضافة صورة صنف آخر للكارت (دمج)'),
+              Expanded(
+                child: Text(
+                  'إضافة صورة صنف آخر للكارت (دمج)',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
         ),
@@ -8769,11 +9516,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
               selected: (po.currency ?? 'EGP') == c.$1,
               onSelected: (_) => patch((p) => p.copyWith(currency: c.$1)),
             ),
-          FilterChip(
-            label: const Text('شارة الوزن'),
-            selected: !po.hideWeightPill,
-            onSelected: (v) => patch((p) => p.copyWith(hideWeightPill: !v)),
-          ),
           TextButton(
             onPressed: () => patch((p) => p.copyWith(
                   priceOffsetX: 0,
@@ -8784,23 +9526,17 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           ),
         ],
       ),
-      TextFormField(
-        key: ValueKey('card-weight-$primary'),
-        initialValue: po.weightText ?? '',
-        decoration: const InputDecoration(
-          labelText: 'نص شارة الوزن (اختياري)',
-          hintText: 'مثال: 500 جم',
-          isDense: true,
-          border: OutlineInputBorder(),
-        ),
-        onChanged: (v) => patch(
-          (p) => v.trim().isEmpty
-              ? p.copyWith(clearWeightText: true)
-              : p.copyWith(weightText: v),
-          live: true,
-        ),
-      ),
       ]),
+      _accordion(
+        'شارة الوزن وتسعير الوزن',
+        icon: Icons.scale_outlined,
+        initiallyExpanded: _isWeightedItem(primaryProduct, po),
+        [
+          ..._weightPricingCard(primaryProduct, po, patch),
+          const Divider(height: 18),
+          ..._weightBadgeCard(primary, po, patch),
+        ],
+      ),
       _accordion('4. حجم الكارت', [
       Wrap(
         spacing: 4,
@@ -8855,15 +9591,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         ],
       ),
       if (layer.kind == PromoLayerKind.text) ...[
-        TextFormField(
+        _StudioTextField(
           key: ValueKey('layer-text-${layer.id}'),
-          initialValue: layer.text,
+          fieldKey: const Key('layer-text-field'),
+          focusNode: _layerTextFocus,
+          text: layer.text,
+          labelText: 'النص',
+          hintText: 'اكتب النص هنا',
           maxLines: 3,
-          decoration: const InputDecoration(
-            labelText: 'النص',
-            border: OutlineInputBorder(),
-            isDense: true,
-          ),
           onChanged: (v) => upd((l) => l.copyWith(text: v)),
         ),
         _slider(
@@ -9197,7 +9932,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           const SizedBox(width: 92, child: Text('الحجم', style: TextStyle(fontSize: 12))),
           Expanded(
             child: Slider(
-              value: _stampScale,
+              value: _stampScale.clamp(0.4, 3.0),
               min: 0.4,
               max: 3.0,
               onChanged: (v) => setState(() => _stampScale = v),
@@ -9367,29 +10102,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       });
     }
 
-    return CallbackShortcuts(
-      bindings: <ShortcutActivator, VoidCallback>{
-        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): _undo,
-        const SingleActivator(LogicalKeyboardKey.keyY, control: true): _redo,
-        const SingleActivator(LogicalKeyboardKey.keyZ,
-            control: true, shift: true): _redo,
-        const SingleActivator(LogicalKeyboardKey.delete):
-            _deleteSelectedByKeyboard,
-        const SingleActivator(LogicalKeyboardKey.backspace):
-            _deleteSelectedByKeyboard,
-      },
+    return KeyedSubtree(
       child: Focus(
         focusNode: _studioFocusNode,
         autofocus: true,
-        onKeyEvent: (node, event) {
-          if (event.logicalKey != LogicalKeyboardKey.space ||
-              _textFieldFocused) {
-            return KeyEventResult.ignored;
-          }
-          final down = event is! KeyUpEvent;
-          if (down != _spaceHeld) setState(() => _spaceHeld = down);
-          return KeyEventResult.handled;
-        },
+        onKeyEvent: _onStudioKey,
         child: Material(
           color: Colors.white,
           child: SizedBox.expand(
@@ -9693,6 +10410,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                                   _panImage,
                                                               onPriceDrag:
                                                                   _dragPrice,
+                                                              onWeightDrag:
+                                                                  _dragWeight,
                                                               onCardGestureEnd:
                                                                   _onCardGestureEnd,
                                                               onSwap:
@@ -9843,6 +10562,7 @@ class _FlyerPage extends StatelessWidget {
     this.snapFree = true,
     this.onImagePan,
     this.onPriceDrag,
+    this.onWeightDrag,
     this.onCardGestureEnd,
     this.onSwap,
     this.onSpan,
@@ -9850,6 +10570,9 @@ class _FlyerPage extends StatelessWidget {
   });
 
   final bool snapFree;
+
+  /// Selected card: drag the weight badge (card pixels).
+  final void Function(String id, Offset delta)? onWeightDrag;
 
   /// Selected card: drag moves the photo inside the card (photo fractions).
   final void Function(String id, Offset fractionDelta)? onImagePan;
@@ -9914,6 +10637,8 @@ class _FlyerPage extends StatelessWidget {
       pageOverride?.sticker ?? PromoPageSticker.none;
 
   Color get _pillColor => pageOverride?.sectionPillColor ?? effectivePrimary;
+
+  _WeightBadgeDefaults get _weightDefaults => _weightDefaultsFor(pageOverride);
 
   @override
   Widget build(BuildContext context) {
@@ -10280,7 +11005,8 @@ class _FlyerPage extends StatelessWidget {
     final single = selected && selectedIds.length <= 1;
     final imagePan = single && allowImagePan ? onImagePan : null;
     final priceDrag = single ? onPriceDrag : null;
-    if (imagePan != null || priceDrag != null) {
+    final weightDrag = single ? onWeightDrag : null;
+    if (imagePan != null || priceDrag != null || weightDrag != null) {
       return LayoutBuilder(
         builder: (context, box) => _cardWidget(
           product,
@@ -10303,6 +11029,9 @@ class _FlyerPage extends StatelessWidget {
           onPanEnd: imagePan == null ? null : (_) => onCardGestureEnd?.call(),
           onPriceDrag:
               priceDrag == null ? null : (delta) => priceDrag(product.id, delta),
+          onWeightDrag: weightDrag == null
+              ? null
+              : (delta) => weightDrag(product.id, delta),
         ),
       );
     }
@@ -10326,11 +11055,14 @@ class _FlyerPage extends StatelessWidget {
     GestureDragUpdateCallback? onPanUpdate,
     GestureDragEndCallback? onPanEnd,
     ValueChanged<Offset>? onPriceDrag,
+    ValueChanged<Offset>? onWeightDrag,
   }) {
     return _FlyerProductCard(
       onPanUpdate: onPanUpdate,
       onPanEnd: onPanEnd,
       onPriceDrag: onPriceDrag,
+      onWeightDrag: onWeightDrag,
+      weightDefaults: _weightDefaults,
       onPriceDragEnd: onCardGestureEnd,
       product: product,
       compact: compact && !enlarged,
@@ -10948,6 +11680,89 @@ class _MergedVariantArt extends StatelessWidget {
         ],
       ),
       child: image,
+    );
+  }
+}
+
+/// Inspector text box with its own persistent controller. Key it by the
+/// edited card / layer id: a new id builds a fresh, pre-filled controller.
+/// [text] only re-syncs (undo, redo) while the field is not being typed in.
+class _StudioTextField extends StatefulWidget {
+  const _StudioTextField({
+    super.key,
+    required this.text,
+    required this.onChanged,
+    this.fieldKey,
+    this.focusNode,
+    this.hintText,
+    this.labelText,
+    this.maxLines = 2,
+  });
+
+  final String text;
+  final ValueChanged<String> onChanged;
+  final Key? fieldKey;
+  final FocusNode? focusNode;
+  final String? hintText;
+  final String? labelText;
+  final int maxLines;
+
+  @override
+  State<_StudioTextField> createState() => _StudioTextFieldState();
+}
+
+class _StudioTextFieldState extends State<_StudioTextField> {
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.text);
+  FocusNode? _ownFocus;
+
+  FocusNode get _focus => widget.focusNode ?? (_ownFocus ??= FocusNode());
+
+  @override
+  void didUpdateWidget(covariant _StudioTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.text != oldWidget.text &&
+        widget.text != _controller.text &&
+        !_focus.hasFocus) {
+      _controller.value = TextEditingValue(
+        text: widget.text,
+        selection: TextSelection.collapsed(offset: widget.text.length),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _ownFocus?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      key: widget.fieldKey,
+      controller: _controller,
+      focusNode: _focus,
+      minLines: 1,
+      maxLines: widget.maxLines,
+      decoration: InputDecoration(
+        hintText: widget.hintText,
+        labelText: widget.labelText,
+        isDense: true,
+        border: const OutlineInputBorder(),
+        suffixIcon: IconButton(
+          tooltip: 'مسح النص',
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.backspace_outlined, size: 16),
+          onPressed: () {
+            _controller.clear();
+            widget.onChanged('');
+            _focus.requestFocus();
+          },
+        ),
+      ),
+      onChanged: widget.onChanged,
     );
   }
 }

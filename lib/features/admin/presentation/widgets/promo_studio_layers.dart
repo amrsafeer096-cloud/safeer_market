@@ -92,7 +92,11 @@ class _FreeLayersOverlay extends StatelessWidget {
 
   Widget _layer(PromoFreeLayer layer, double w, double h) {
     final selected = interactive && layer.id == selectedId;
-    Widget content = _FreeLayerContent(layer: layer, pageWidth: w);
+    Widget content = _FreeLayerContent(
+      layer: layer,
+      pageWidth: w,
+      showPlaceholder: interactive,
+    );
     if (layer.rotation != 0) {
       content = Transform.rotate(
         angle: layer.rotation * math.pi / 180,
@@ -164,10 +168,18 @@ class _FreeLayersOverlay extends StatelessWidget {
 }
 
 class _FreeLayerContent extends StatelessWidget {
-  const _FreeLayerContent({required this.layer, required this.pageWidth});
+  const _FreeLayerContent({
+    required this.layer,
+    required this.pageWidth,
+    this.showPlaceholder = false,
+  });
 
   final PromoFreeLayer layer;
   final double pageWidth;
+
+  /// Empty text layers show a faint hint while editing; exports print
+  /// nothing.
+  final bool showPlaceholder;
 
   @override
   Widget build(BuildContext context) {
@@ -183,11 +195,15 @@ class _FreeLayerContent extends StatelessWidget {
                   borderRadius: BorderRadius.circular(8),
                 ),
           child: Text(
-            layer.text.isEmpty ? 'نص' : layer.text,
+            layer.text.isEmpty
+                ? (showPlaceholder ? 'اكتب النص هنا' : '')
+                : layer.text,
             textAlign: TextAlign.center,
             textDirection: TextDirection.rtl,
             style: TextStyle(
-              color: layer.color,
+              color: layer.text.isEmpty
+                  ? layer.color.withValues(alpha: 0.35)
+                  : layer.color,
               fontSize: layer.fontSize,
               fontWeight: layer.bold ? FontWeight.w900 : FontWeight.w500,
               height: 1.2,

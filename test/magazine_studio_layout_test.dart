@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safeer_market/features/admin/data/promo_magazine_studio_models.dart';
 import 'package:safeer_market/features/admin/data/promo_program_service.dart';
 import 'package:safeer_market/features/admin/presentation/widgets/magazine_program_sources.dart';
 import 'package:safeer_market/features/admin/presentation/widgets/promotional_magazine_generator.dart';
@@ -109,6 +111,143 @@ void main() {
     expect(find.text('4. حجم الكارت'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
+    // Merged card: select two items, merge, open every editor section.
+    Future<void> reveal(Finder target, {double delta = 150}) async {
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 200));
+      }
+      final body = find.byWidgetPredicate((w) {
+        final key = w.key;
+        return key is ValueKey && '${key.value}'.startsWith('studio-tab-body-');
+      });
+      if (target.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          target,
+          delta,
+          scrollable: find
+              .descendant(of: body, matching: find.byType(Scrollable))
+              .first,
+        );
+        for (var i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 200));
+        }
+      }
+      await tester.ensureVisible(target);
+      await tester.pump();
+    }
+
+    await tester.tap(find.byKey(const Key('studio-tab-1')));
+    await tester.pump(const Duration(milliseconds: 300));
+    final checks = find.descendant(
+      of: find.byKey(const Key('studio-items-list')),
+      matching: find.byType(Checkbox),
+    );
+    await tester.tap(checks.at(1));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('studio-merge-selected')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.descendant(
+      of: find.byKey(const Key('studio-items-list')),
+      matching: find.text('صنف a-1-1'),
+    ));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byKey(const Key('studio-tab-2')));
+    await tester.pump(const Duration(milliseconds: 300));
+    for (final title in const [
+      '2. الصورة والدمج',
+      '3. شارة السعر والوزن',
+      'شارة الوزن وتسعير الوزن',
+      '4. حجم الكارت',
+      'خيارات متقدمة (الأصناف المحددة)',
+    ]) {
+      await reveal(find.text(title));
+      await tester.tap(find.text(title));
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+    expect(find.byType(ErrorWidget), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // Card title is pre-filled and Backspace edits it.
+    final title = find.byKey(const Key('card-title-field'));
+    await reveal(title, delta: -150);
+    expect(
+      tester.widget<TextField>(title).controller!.text,
+      isNotEmpty,
+    );
+    await tester.tap(title);
+    await tester.pump();
+    final before = tester.widget<TextField>(title).controller!.text;
+    await tester.sendKeyEvent(LogicalKeyboardKey.end);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pump();
+    expect(tester.widget<TextField>(title).controller!.text,
+        before.substring(0, before.length - 1));
+    await tester.enterText(title, 'لانشون حلواني');
+    await tester.pump();
+    expect(tester.widget<TextField>(title).controller!.text, 'لانشون حلواني');
+    expect(find.text('لانشون حلواني'), findsWidgets);
+
+    // Weight pricing on a non-weighted card: 20 → 15 per KG.
+    Finder badge(String label) => find.byWidgetPredicate((w) {
+          final key = w.key;
+          return key is ValueKey &&
+              '${key.value}'.startsWith('weight-badge-') &&
+              '${key.value}'.endsWith(label);
+        });
+    final pricingSwitch = find.byKey(const Key('card-weight-pricing-switch'));
+    await reveal(pricingSwitch);
+    await tester.tap(pricingSwitch);
+    await tester.pump(const Duration(milliseconds: 300));
+    final g250 = find.byKey(const ValueKey('card-weight-unit-g250'));
+    await reveal(g250);
+    await tester.tap(g250);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('5.00 ← 3.75'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('card-weight-unit-g500')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('10.00 ← 7.50'), findsOneWidget);
+    expect(badge('500 GM'), findsWidgets);
+    await reveal(find.byKey(const Key('card-weight-reset')));
+    await tester.tap(find.byKey(const Key('card-weight-apply-page')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+
+    // Free text layer: empty with a hint, Backspace edits, trash deletes.
+    await reveal(find.byKey(const Key('layer-add-text')), delta: -150);
+    await tester.tap(find.byKey(const Key('layer-add-text')));
+    await tester.pump(const Duration(milliseconds: 300));
+    final layerField = find.byKey(const Key('layer-text-field'));
+    expect(tester.widget<TextField>(layerField).controller!.text, isEmpty);
+    expect(tester.widget<TextField>(layerField).decoration!.hintText,
+        'اكتب النص هنا');
+    await tester.enterText(layerField, 'عرض خاص');
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pump();
+    expect(tester.widget<TextField>(layerField).controller!.text, 'عرض خا');
+    expect(find.byKey(const Key('layer-text-field')), findsOneWidget);
+    await tester.tap(find.byTooltip('حذف (Delete)'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const Key('layer-text-field')), findsNothing);
+
+    // «الصفحة» tab: weight switches and the page pricing bar.
+    await tester.tap(find.byKey(const Key('studio-tab-0')));
+    await tester.pump(const Duration(milliseconds: 300));
+    final weightsSection = find.text('شارات الأوزان وتسعير الوزن');
+    await reveal(weightsSection);
+    await tester.tap(weightsSection);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const Key('studio-weight-pricing-bar')), findsOneWidget);
+    await reveal(find.byKey(const Key('studio-weights-hide-all')));
+    await tester.tap(find.byKey(const Key('studio-weights-hide-all')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(badge(''), findsNothing);
+    await tester.tap(find.byKey(const Key('studio-weights-show-all')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(badge('500 GM'), findsWidgets);
+    expect(find.byType(ErrorWidget), findsNothing);
+    expect(tester.takeException(), isNull);
+
     // Picker dialog opens with the current programs ticked.
     await tester.tap(find.byKey(const Key('magazine-program-add')));
     await tester.pump();
@@ -116,5 +255,59 @@ void main() {
     expect(find.text('اختيار برامج العروض'), findsNWidgets(2));
     expect(find.text('تطبيق'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  group('weight pricing', () {
+    test('divides the 1 KG base losslessly', () {
+      String p(double base, PromoWeightUnit u) =>
+          promoWeightPrice(base, u).toStringAsFixed(2);
+      expect(p(400, PromoWeightUnit.g500), '200.00');
+      expect(p(350, PromoWeightUnit.g500), '175.00');
+      expect(p(400, PromoWeightUnit.g250), '100.00');
+      expect(p(350, PromoWeightUnit.g250), '87.50');
+      expect(p(400, PromoWeightUnit.g125), '50.00');
+      expect(p(350, PromoWeightUnit.g125), '43.75');
+      expect(p(350, PromoWeightUnit.kg1), '350.00');
+    });
+
+    test('optional rounding', () {
+      double r(double base, PromoPriceRounding mode) =>
+          promoWeightPrice(base, PromoWeightUnit.g250, mode);
+      expect(r(350, PromoPriceRounding.none), 87.5);
+      expect(r(349, PromoPriceRounding.whole), 87);
+      expect(r(349, PromoPriceRounding.quarter), 87.25);
+      expect(r(349, PromoPriceRounding.half), 87.5);
+      expect(r(349, PromoPriceRounding.ninetyFive), 87.95);
+    });
+
+    test('override JSON keeps weight badge and pricing fields', () {
+      const o = PromoItemOverride(
+        showWeightBadge: false,
+        weightBadgeShape: PromoWeightBadgeShape.ribbon,
+        weightBadgePosition: PromoWeightBadgeCorner.bottomLeft,
+        weightOffsetX: 12,
+        weightOffsetY: -4,
+        weightBadgeScale: 1.4,
+        weightDisplayUnit: PromoWeightUnit.g250,
+        baseOriginalPrice: 400,
+        baseOfferPrice: 350,
+        weightPriceRounding: PromoPriceRounding.quarter,
+      );
+      final back = PromoItemOverride.fromJson(o.toJson());
+      expect(back.showWeightBadge, isFalse);
+      expect(back.weightBadgeShape, PromoWeightBadgeShape.ribbon);
+      expect(back.weightBadgePosition, PromoWeightBadgeCorner.bottomLeft);
+      expect(back.weightOffsetX, 12);
+      expect(back.weightOffsetY, -4);
+      expect(back.weightBadgeScale, 1.4);
+      expect(back.weightDisplayUnit, PromoWeightUnit.g250);
+      expect(back.baseOriginalPrice, 400);
+      expect(back.baseOfferPrice, 350);
+      expect(back.weightPriceRounding, PromoPriceRounding.quarter);
+      final cleared = back.copyWith(clearWeightPricing: true);
+      expect(cleared.weightDisplayUnit, isNull);
+      expect(cleared.baseOfferPrice, isNull);
+      expect(cleared.weightBadgeShape, PromoWeightBadgeShape.ribbon);
+    });
   });
 }
