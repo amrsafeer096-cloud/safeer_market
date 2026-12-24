@@ -44,6 +44,16 @@ enum PromoZoneSplit {
       };
 }
 
+/// «محاذاة الصف الأخير»: where an incomplete row sits (RTL: start = right).
+enum PromoRowAlign {
+  start('يمين'),
+  center('توسيط'),
+  end('يسار');
+
+  const PromoRowAlign(this.label);
+  final String label;
+}
+
 enum PromoZoneLogoAlign {
   start('يمين'),
   center('وسط'),
@@ -100,10 +110,14 @@ class PromoPageZone {
     this.columns = 0,
     this.heroFirst = false,
     this.surface,
+    this.lastRowAlign,
   });
 
   final Uint8List? backgroundBytes;
   final PromoPageBgFit bgFit;
+
+  /// Null = the page's «محاذاة الصف الأخير».
+  final PromoRowAlign? lastRowAlign;
 
   /// Solid brand colour; with [bgColor2] a top → bottom gradient.
   final Color? bgColor;
@@ -148,14 +162,18 @@ class PromoPageZone {
     int? columns,
     bool? heroFirst,
     PromoCardSurface? surface,
+    PromoRowAlign? lastRowAlign,
     bool clearBackground = false,
     bool clearColors = false,
     bool clearColor2 = false,
     bool clearLogo = false,
     bool clearBorderColor = false,
     bool clearSurface = false,
+    bool clearLastRowAlign = false,
   }) {
     return PromoPageZone(
+      lastRowAlign:
+          clearLastRowAlign ? null : (lastRowAlign ?? this.lastRowAlign),
       backgroundBytes:
           clearBackground ? null : (backgroundBytes ?? this.backgroundBytes),
       bgFit: bgFit ?? this.bgFit,
@@ -196,9 +214,11 @@ class PromoPageZone {
         'columns': columns,
         if (heroFirst) 'heroFirst': true,
         if (surface != null) 'surface': surface!.name,
+        if (lastRowAlign != null) 'lastRowAlignment': lastRowAlign!.name,
       };
 
   factory PromoPageZone.fromJson(Map<String, dynamic> j) => PromoPageZone(
+        lastRowAlign: _enum(PromoRowAlign.values, j['lastRowAlignment']),
         backgroundBytes: _bytes(j['bgB64']),
         bgFit: _enum(PromoPageBgFit.values, j['bgFit']) ?? PromoPageBgFit.cover,
         bgColor: _c(j['bgColor']),
@@ -220,13 +240,114 @@ class PromoPageZone {
       );
 }
 
-/// «خلفية الشركة / إطار الصفحة» + «منطقة أمان الأصناف» + «مناطق الشركات»
+/// One company design image on a page («صور التصميم والخلفيات»). Position
+/// and size are fractions of the whole page, so a layer can sit anywhere
+/// (even partly off the page) and export matches the canvas.
+class PromoDesignLayer {
+  const PromoDesignLayer({
+    required this.id,
+    required this.bytes,
+    this.x = 0,
+    this.y = 0,
+    this.width = 1,
+    this.height = 1,
+    this.aspect = 0,
+    this.lockAspect = true,
+    this.fit = PromoPageBgFit.contain,
+    this.opacity = 1,
+    this.locked = false,
+  });
+
+  final String id;
+  final Uint8List bytes;
+  final double x;
+  final double y;
+  final double width;
+  final double height;
+
+  /// Natural image width / height; 0 = unknown (legacy backgrounds).
+  final double aspect;
+  final bool lockAspect;
+  final PromoPageBgFit fit;
+  final double opacity;
+
+  /// «قفل الطبقة»: not movable on the canvas.
+  final bool locked;
+
+  static const minSize = 0.04;
+
+  /// Page-height fraction that shows the image unstretched at [w] page widths.
+  static double naturalHeight(double aspect, double w, double pageAspect) =>
+      aspect > 0 ? w * pageAspect / aspect : 1;
+
+  PromoDesignLayer copyWith({
+    String? id,
+    double? x,
+    double? y,
+    double? width,
+    double? height,
+    double? aspect,
+    bool? lockAspect,
+    PromoPageBgFit? fit,
+    double? opacity,
+    bool? locked,
+  }) {
+    return PromoDesignLayer(
+      id: id ?? this.id,
+      bytes: bytes,
+      x: (x ?? this.x).clamp(-1.0, 1.0).toDouble(),
+      y: (y ?? this.y).clamp(-1.0, 1.0).toDouble(),
+      width: (width ?? this.width).clamp(minSize, 2.0).toDouble(),
+      height: (height ?? this.height).clamp(minSize, 2.0).toDouble(),
+      aspect: aspect ?? this.aspect,
+      lockAspect: lockAspect ?? this.lockAspect,
+      fit: fit ?? this.fit,
+      opacity: (opacity ?? this.opacity).clamp(0.0, 1.0).toDouble(),
+      locked: locked ?? this.locked,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'imageB64': base64Encode(bytes),
+        'x': x,
+        'y': y,
+        'width': width,
+        'height': height,
+        if (aspect > 0) 'naturalAspectRatio': aspect,
+        'lockAspectRatio': lockAspect,
+        'fit': fit.name,
+        'opacity': opacity,
+        if (locked) 'isLocked': true,
+      };
+
+  static PromoDesignLayer? fromJson(Map<String, dynamic> j) {
+    final bytes = _bytes(j['imageB64']);
+    if (bytes == null) return null;
+    return PromoDesignLayer(
+      id: '${j['id'] ?? 'layer-${bytes.length}'}',
+      bytes: bytes,
+      x: _d(j['x'], 0, -1, 1),
+      y: _d(j['y'], 0, -1, 1),
+      width: _d(j['width'], 1, minSize, 2),
+      height: _d(j['height'], 1, minSize, 2),
+      aspect: _d(j['naturalAspectRatio'], 0, 0, 100),
+      lockAspect: j['lockAspectRatio'] != false,
+      fit: _enum(PromoPageBgFit.values, j['fit']) ?? PromoPageBgFit.contain,
+      opacity: _d(j['opacity'], 1, 0, 1),
+      locked: j['isLocked'] == true,
+    );
+  }
+}
+
+/// «صور التصميم والخلفيات» + «منطقة أمان الأصناف» + «مناطق الشركات»
 /// of one normal promotion page. Safe insets are fractions (0–0.45) of the
 /// page content area, so canvas and PNG / PDF export match exactly.
 class PromoPageFrame {
   const PromoPageFrame({
-    this.backgroundBytes,
-    this.bgFit = PromoPageBgFit.fill,
+    this.designLayers = const [],
+    this.pageBaseColor,
+    this.lastRowAlign = PromoRowAlign.center,
     this.hideDefaultHeaderFooter = false,
     this.safeTop = 0,
     this.safeBottom = 0,
@@ -248,8 +369,14 @@ class PromoPageFrame {
   static const brandedBottom = 0.10;
   static const brandedSide = 0.03;
 
-  final Uint8List? backgroundBytes;
-  final PromoPageBgFit bgFit;
+  /// Company design images, bottom → top («صور التصميم والخلفيات»).
+  final List<PromoDesignLayer> designLayers;
+
+  /// Solid colour behind the design layers; null = white.
+  final Color? pageBaseColor;
+
+  /// «محاذاة الصف الأخير» of the page grid.
+  final PromoRowAlign lastRowAlign;
   final bool hideDefaultHeaderFooter;
   final double safeTop;
   final double safeBottom;
@@ -271,12 +398,14 @@ class PromoPageFrame {
   /// Product id → zone index (unassigned items go to the emptiest zone).
   final Map<String, int> zoneOf;
 
-  bool get hasBackground => backgroundBytes != null;
+  bool get hasBackground => designLayers.isNotEmpty;
 
   bool get showsGuides => hasBackground || adjustSafeArea;
 
   bool get isEmpty =>
-      backgroundBytes == null &&
+      designLayers.isEmpty &&
+      pageBaseColor == null &&
+      lastRowAlign == PromoRowAlign.center &&
       !hideDefaultHeaderFooter &&
       safeTop == 0 &&
       safeBottom == 0 &&
@@ -291,9 +420,24 @@ class PromoPageFrame {
   PromoPageZone zoneAt(int i) =>
       i < zones.length ? zones[i] : const PromoPageZone();
 
+  PromoDesignLayer? layer(String id) {
+    for (final l in designLayers) {
+      if (l.id == id) return l;
+    }
+    return null;
+  }
+
+  PromoPageFrame withLayer(PromoDesignLayer next) => copyWith(
+        designLayers: [
+          for (final l in designLayers) l.id == next.id ? next : l,
+        ],
+      );
+
   PromoPageFrame copyWith({
-    Uint8List? backgroundBytes,
-    PromoPageBgFit? bgFit,
+    List<PromoDesignLayer>? designLayers,
+    Color? pageBaseColor,
+    PromoRowAlign? lastRowAlign,
+    bool clearBaseColor = false,
     bool? hideDefaultHeaderFooter,
     double? safeTop,
     double? safeBottom,
@@ -306,15 +450,15 @@ class PromoPageFrame {
     double? zoneGap,
     List<PromoPageZone>? zones,
     Map<String, int>? zoneOf,
-    bool clearBackground = false,
     bool clearCardSurface = false,
   }) {
     double inset(double? v, double old) =>
         (v ?? old).clamp(0.0, maxInset).toDouble();
     return PromoPageFrame(
-      backgroundBytes:
-          clearBackground ? null : (backgroundBytes ?? this.backgroundBytes),
-      bgFit: bgFit ?? this.bgFit,
+      designLayers: designLayers ?? this.designLayers,
+      pageBaseColor:
+          clearBaseColor ? null : (pageBaseColor ?? this.pageBaseColor),
+      lastRowAlign: lastRowAlign ?? this.lastRowAlign,
       hideDefaultHeaderFooter:
           hideDefaultHeaderFooter ?? this.hideDefaultHeaderFooter,
       safeTop: inset(safeTop, this.safeTop),
@@ -364,8 +508,12 @@ class PromoPageFrame {
   }
 
   Map<String, dynamic> toJson() => {
-        if (backgroundBytes != null) 'bgB64': base64Encode(backgroundBytes!),
-        'bgFit': bgFit.name,
+        if (designLayers.isNotEmpty)
+          'designBackgroundLayers': [
+            for (final l in designLayers) l.toJson(),
+          ],
+        if (pageBaseColor != null) 'pageBaseColor': pageBaseColor!.toARGB32(),
+        'lastRowAlignment': lastRowAlign.name,
         if (hideDefaultHeaderFooter) 'hideDefaultHeaderFooter': true,
         'safeTop': safeTop,
         'safeBottom': safeBottom,
@@ -395,9 +543,31 @@ class PromoPageFrame {
     ];
     final rawZones = j['brandZones'];
     final rawOf = j['zoneOf'];
+    final rawLayers = j['designBackgroundLayers'];
+    final layers = <PromoDesignLayer>[
+      if (rawLayers is List)
+        for (final l in rawLayers)
+          if (l is Map)
+            if (PromoDesignLayer.fromJson(Map<String, dynamic>.from(l))
+                case final layer?)
+              layer,
+    ];
+    // Single full-page background of earlier projects → one design layer
+    // with the same look.
+    final legacy = _bytes(j['bgB64'] ?? j['customPageBackground']);
+    if (layers.isEmpty && legacy != null) {
+      layers.add(PromoDesignLayer(
+        id: 'legacy-bg',
+        bytes: legacy,
+        lockAspect: false,
+        fit: _enum(PromoPageBgFit.values, j['bgFit']) ?? PromoPageBgFit.fill,
+      ));
+    }
     return PromoPageFrame(
-      backgroundBytes: _bytes(j['bgB64']),
-      bgFit: _enum(PromoPageBgFit.values, j['bgFit']) ?? PromoPageBgFit.fill,
+      designLayers: layers,
+      pageBaseColor: _c(j['pageBaseColor']),
+      lastRowAlign: _enum(PromoRowAlign.values, j['lastRowAlignment']) ??
+          PromoRowAlign.center,
       hideDefaultHeaderFooter: j['hideDefaultHeaderFooter'] == true,
       safeTop: _d(j['safeTop'], 0, 0, maxInset),
       safeBottom: _d(j['safeBottom'], 0, 0, maxInset),
@@ -623,4 +793,123 @@ Map<String, int> promoDistributeZones(
     for (var i = 0; i < items.length; i++)
       items[i].id: math.min(i ~/ per, zones - 1),
   };
+}
+
+/// A new design image at full page width and its natural height (never
+/// stretched). When a design already sits near the top, the new one goes to
+/// the bottom so «top banner + bottom banner» takes one click.
+PromoDesignLayer promoPlaceDesignLayer({
+  required String id,
+  required Uint8List bytes,
+  required double aspect,
+  required double pageAspect,
+  List<PromoDesignLayer> existing = const [],
+}) {
+  var w = 1.0;
+  var h = aspect > 0 ? pageAspect / aspect : 1.0;
+  if (h > 1) {
+    // Taller than the page: full height, natural width, centred.
+    w = (aspect / pageAspect).clamp(PromoDesignLayer.minSize, 1.0);
+    h = 1;
+  }
+  h = h.clamp(0.15, 1.0);
+  final topTaken = existing.any((l) => l.y < 0.35);
+  return PromoDesignLayer(
+    id: id,
+    bytes: bytes,
+    x: (1 - w) / 2,
+    y: topTaken ? 1 - h : 0,
+    width: w,
+    height: h,
+    aspect: aspect,
+  );
+}
+
+/// One-click positions for the selected design image.
+enum PromoLayerPreset {
+  top('أعلى الصفحة'),
+  middle('منتصف الصفحة'),
+  bottom('أسفل الصفحة'),
+  topHalf('نصف علوي'),
+  bottomHalf('نصف سفلي'),
+  cover('تعبئة كاملة (بدون مط)');
+
+  const PromoLayerPreset(this.label);
+  final String label;
+}
+
+PromoDesignLayer promoApplyLayerPreset(
+  PromoDesignLayer l,
+  PromoLayerPreset preset,
+  double pageAspect,
+) {
+  final natural = l.aspect > 0
+      ? PromoDesignLayer.naturalHeight(l.aspect, 1, pageAspect).clamp(0.05, 1.0)
+      : l.height;
+  return switch (preset) {
+    PromoLayerPreset.top => l.copyWith(
+        x: 0, y: 0, width: 1, height: natural, fit: PromoPageBgFit.contain),
+    PromoLayerPreset.bottom => l.copyWith(
+        x: 0,
+        y: 1 - natural,
+        width: 1,
+        height: natural,
+        fit: PromoPageBgFit.contain),
+    PromoLayerPreset.middle =>
+      l.copyWith(x: (1 - l.width) / 2, y: (1 - l.height) / 2),
+    PromoLayerPreset.topHalf => l.copyWith(
+        x: 0, y: 0, width: 1, height: 0.5, fit: PromoPageBgFit.cover),
+    PromoLayerPreset.bottomHalf => l.copyWith(
+        x: 0, y: 0.5, width: 1, height: 0.5, fit: PromoPageBgFit.cover),
+    PromoLayerPreset.cover => l.copyWith(
+        x: 0, y: 0, width: 1, height: 1, fit: PromoPageBgFit.cover),
+  };
+}
+
+/// Resize from a handle. [hx] / [hy] are −1 (left / top edge), 0, or 1
+/// (right / bottom edge); [dx] / [dy] are page fractions. With
+/// [PromoDesignLayer.lockAspect] the box keeps its proportions, anchored on
+/// the opposite corner (or centred on the other axis for edge handles).
+PromoDesignLayer promoResizeLayer(
+  PromoDesignLayer l,
+  int hx,
+  int hy,
+  double dx,
+  double dy,
+) {
+  const min = PromoDesignLayer.minSize;
+  var left = l.x;
+  var top = l.y;
+  var right = l.x + l.width;
+  var bottom = l.y + l.height;
+  if (hx < 0) left = math.min(left + dx, right - min);
+  if (hx > 0) right = math.max(right + dx, left + min);
+  if (hy < 0) top = math.min(top + dy, bottom - min);
+  if (hy > 0) bottom = math.max(bottom + dy, top + min);
+  var w = right - left;
+  var h = bottom - top;
+  if (l.lockAspect && l.width > 0 && l.height > 0) {
+    final ratio = l.height / l.width;
+    if (hx != 0) {
+      h = w * ratio;
+    } else {
+      w = h / ratio;
+    }
+    if (w < min || h < min) return l;
+    if (hx < 0) left = right - w;
+    if (hx == 0) left = l.x + (l.width - w) / 2;
+    if (hy < 0) top = bottom - h;
+    if (hy == 0) top = l.y + (l.height - h) / 2;
+  }
+  return l.copyWith(x: left, y: top, width: w, height: h);
+}
+
+/// Nearest of [targets] within [threshold] of [value], else null.
+double? promoSnapTo(double value, Iterable<double> targets, double threshold) {
+  double? best;
+  for (final t in targets) {
+    final d = (t - value).abs();
+    if (d <= threshold && (best == null || d < (best - value).abs())) best = t;
+  }
+  return best;
 }

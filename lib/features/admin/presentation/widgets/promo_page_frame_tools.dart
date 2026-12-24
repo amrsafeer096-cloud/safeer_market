@@ -19,11 +19,12 @@ extension _PageFrameTools on _PromoMagazineDialogState {
     if (!_canFramePage(page)) return const [];
     final f = _frameOf(page);
     return [
+      ..._rowAlignTools(page, f),
       _accordion(
-        'خلفية الشركة / إطار الصفحة',
+        'صور التصميم والخلفيات',
         icon: Icons.wallpaper_rounded,
         initiallyExpanded: f.hasBackground,
-        [..._backgroundTools(page, f)],
+        [..._designLayerTools(page, f), ..._backgroundTools(page, f)],
       ),
       _accordion(
         'تقسيم الصفحة لشركات',
@@ -135,31 +136,8 @@ extension _PageFrameTools on _PromoMagazineDialogState {
   }
 
   List<Widget> _backgroundTools(int page, PromoPageFrame f) {
-    final bg = f.backgroundBytes;
     return [
-      Text(
-        'ضع خلفية الشركة (مثل إطار الضحى بهيدر وفوتر جاهزين) مباشرة على صفحة '
-        'الأصناف الحالية — كل أدوات التحرير تعمل كما هي.',
-        style: TextStyle(fontSize: 11.5, color: context.palette.muted),
-      ),
-      const SizedBox(height: 8),
-      _imageButtons(
-        prefix: 'frame-bg',
-        onUpload: () => unawaited(_pickFrameBackground(page)),
-        onPaste: () => unawaited(_pasteFrameBackground(page)),
-        onClear: bg == null
-            ? null
-            : () => _editFrame(page, (f) => f.copyWith(clearBackground: true)),
-      ),
-      if (bg != null) ...[
-        const SizedBox(height: 8),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: Image.memory(bg, height: 90, fit: BoxFit.contain),
-        ),
-        const SizedBox(height: 6),
-        _fitChips(f.bgFit, (fit) => _editFrame(page, (f) => f.copyWith(bgFit: fit))),
-      ],
+      const Divider(height: 18),
       SwitchListTile(
         key: const Key('frame-hide-chrome'),
         dense: true,
@@ -659,6 +637,29 @@ extension _PageFrameTools on _PromoMagazineDialogState {
               label: Text(c == 0 ? 'تلقائي' : '$c أعمدة'),
               selected: zone.columns == c,
               onSelected: (_) => set(zone.copyWith(columns: c)),
+            ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      const Text('محاذاة الصف الأخير', style: TextStyle(fontSize: 12)),
+      const SizedBox(height: 4),
+      Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: [
+          ChoiceChip(
+            visualDensity: VisualDensity.compact,
+            label: const Text('مثل الصفحة', style: TextStyle(fontSize: 11.5)),
+            selected: zone.lastRowAlign == null,
+            onSelected: (_) => set(zone.copyWith(clearLastRowAlign: true)),
+          ),
+          for (final a in PromoRowAlign.values)
+            ChoiceChip(
+              key: Key('zone-last-row-${a.name}'),
+              visualDensity: VisualDensity.compact,
+              label: Text(a.label, style: const TextStyle(fontSize: 11.5)),
+              selected: zone.lastRowAlign == a,
+              onSelected: (_) => set(zone.copyWith(lastRowAlign: a)),
             ),
         ],
       ),

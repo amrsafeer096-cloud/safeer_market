@@ -48,6 +48,7 @@ part 'promo_magazine_history.dart';
 part 'promo_magazine_launcher.dart';
 part 'promo_magazine_project_state.dart';
 part 'promo_magazine_pickers.dart';
+part 'promo_design_layers.dart';
 part 'promo_page_frame_tools.dart';
 part 'promo_page_frame_widgets.dart';
 part 'promo_studio_layers.dart';
@@ -1590,6 +1591,13 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   /// «لصق خلفية»: the next Ctrl+V image goes to this page / zone.
   ({int page, int? zone})? _bgPasteTarget;
 
+  /// Selected company design image of the current page (dashed box).
+  String? _designLayerId;
+
+  /// Non-printable magnetic guides while a card is dragged by «✥».
+  final _cardGuides = ValueNotifier<List<PromoSnapGuide>>(const []);
+  Timer? _nudgeCommit;
+
   /// Bumped when the save status changes (status pill / exit guard).
   final _saveTick = ValueNotifier<int>(0);
   static const _autoSaveDelay = Duration(milliseconds: 3500);
@@ -1918,6 +1926,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _overrideSaveTimer?.cancel();
     _brandSaveTimer?.cancel();
     _historyDebounce?.cancel();
+    _nudgeCommit?.cancel();
+    _cardGuides.dispose();
     _autoSaveTimer?.cancel();
     _saveOnLeave();
     WebUnloadGuard.set(this, false);
@@ -2654,8 +2664,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         : 'لا توجد صورة في الحافظة — انسخ الخلفية ثم اضغط Ctrl+V');
   }
 
-  /// Full-page company frames carry their own header / footer: hide Safeer's
-  /// and start with a safe area that clears typical bands.
+  /// Zone images fill their zone; page images become a new design layer.
   void _applyFrameImage(int page, int? zone, Uint8List raw) {
     if (!_canFramePage(page)) return;
     final bytes = _shrinkRaster(raw, maxSide: 2000);
@@ -2667,26 +2676,223 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _showStudioMessage('تم تطبيق خلفية الشركة على المنطقة ${zone + 1}');
       return;
     }
+    _addDesignLayer(page, bytes);
+  }
+
+  static double _imageAspect(Uint8List bytes) {
+    try {
+      final info = img.findDecoderForData(bytes)?.startDecode(bytes);
+      if (info != null && info.width > 0 && info.height > 0) {
+        return info.width / info.height;
+      }
+      final decoded = img.decodeImage(bytes);
+      if (decoded != null && decoded.height > 0) {
+        return decoded.width / decoded.height;
+      }
+    } catch (_) {}
+    return 0;
+  }
+
+  /// «+ رفع / لصق صورة تصميم»: full width at its natural height (never
+  /// stretched); a second design lands at the bottom. The first design hides
+  /// Safeer's header / footer and the safe area clears banners.
+  void _addDesignLayer(int page, Uint8List bytes) {
+    final aspect = _imageAspect(bytes);
+    final id = 'design-${DateTime.now().microsecondsSinceEpoch}';
+    late PromoDesignLayer added;
     _editFrame(page, (f) {
-      final fresh = !f.hasBackground &&
-          f.safeTop == 0 &&
+      added = promoPlaceDesignLayer(
+        id: id,
+        bytes: bytes,
+        aspect: aspect,
+        pageAspect: _pageW / _pageH,
+        existing: f.designLayers,
+      );
+      final first = f.designLayers.isEmpty;
+      final banner = added.height <= PromoPageFrame.maxInset;
+      final atTop = added.y < 0.35;
+      final fresh = f.safeTop == 0 &&
           f.safeBottom == 0 &&
           f.safeLeft == 0 &&
           f.safeRight == 0;
+      final clear = math.min(added.height + 0.01, PromoPageFrame.maxInset);
       return f.copyWith(
-        backgroundBytes: bytes,
-        hideDefaultHeaderFooter: true,
+        designLayers: [...f.designLayers, added],
+        hideDefaultHeaderFooter: first ? true : null,
         adjustSafeArea: true,
-        safeTop: fresh ? PromoPageFrame.brandedTop : null,
-        safeBottom: fresh ? PromoPageFrame.brandedBottom : null,
-        safeLeft: fresh ? PromoPageFrame.brandedSide : null,
-        safeRight: fresh ? PromoPageFrame.brandedSide : null,
-        cardSurface: f.cardSurface ?? PromoCardSurface.transparent,
+        safeTop: banner && atTop
+            ? math.max(f.safeTop, clear)
+            : (!banner && fresh ? PromoPageFrame.brandedTop : null),
+        safeBottom: banner && !atTop
+            ? math.max(f.safeBottom, clear)
+            : (!banner && fresh ? PromoPageFrame.brandedBottom : null),
+        safeLeft: !banner && fresh ? PromoPageFrame.brandedSide : null,
+        safeRight: !banner && fresh ? PromoPageFrame.brandedSide : null,
+        cardSurface: !banner
+            ? (f.cardSurface ?? PromoCardSurface.transparent)
+            : null,
       );
     });
-    _showStudioMessage(
-      'تم تطبيق خلفية الشركة على هذه الصفحة — اسحب «حد علوي» و«حد سفلي» لضبط منطقة الأصناف',
+    setState(() {
+      _designLayerId = id;
+      _selectedProductId = null;
+      _selectedIds.clear();
+    });
+    _showStudioMessage(added.y > 0.35
+        ? 'تمت إضافة صورة التصميم أسفل الصفحة بدون مط — اسحبها أو غيّر حجمها من الأركان'
+        : 'تمت إضافة صورة التصميم بدون مط — اسحبها أو غيّر حجمها من الأركان');
+  }
+
+  Future<void> _pickDesignImages(int page) async {
+    final images = await _pickArtworkImages(maxPages: 4);
+    if (images.isEmpty || !mounted) return;
+    for (final bytes in images) {
+      _applyFrameImage(page, null, bytes);
+    }
+  }
+
+  void _selectDesignLayer(String? id) {
+    if (_designLayerId == id) return;
+    setState(() {
+      _designLayerId = id;
+      if (id != null) {
+        _selectedProductId = null;
+        _selectedIds.clear();
+        _selectedLayerId = null;
+        _inspectorTab = 0;
+      }
+    });
+  }
+
+  void _editDesignLayer(
+    int page,
+    String id,
+    PromoDesignLayer Function(PromoDesignLayer l) patch,
+  ) {
+    final layer = _frameOf(page).layer(id);
+    if (layer == null) return;
+    _editFrame(page, (f) => f.withLayer(patch(layer)));
+  }
+
+  void _removeDesignLayer(int page, String id) {
+    _editFrame(
+      page,
+      (f) => f.copyWith(
+        designLayers: [
+          for (final l in f.designLayers)
+            if (l.id != id) l,
+        ],
+      ),
     );
+    if (_designLayerId == id) setState(() => _designLayerId = null);
+  }
+
+  void _duplicateDesignLayer(int page, String id) {
+    final layer = _frameOf(page).layer(id);
+    if (layer == null) return;
+    final copy = layer.copyWith(
+      id: 'design-${DateTime.now().microsecondsSinceEpoch}',
+      x: layer.x + 0.03,
+      y: layer.y + 0.03,
+    );
+    _editFrame(page, (f) {
+      final i = f.designLayers.indexWhere((l) => l.id == id);
+      return f.copyWith(
+        designLayers: [...f.designLayers]..insert(i + 1, copy),
+      );
+    });
+    setState(() => _designLayerId = copy.id);
+  }
+
+  /// [up] moves the layer toward the front (drawn later).
+  void _reorderDesignLayer(int page, String id, {required bool up}) {
+    _editFrame(page, (f) {
+      final list = [...f.designLayers];
+      final i = list.indexWhere((l) => l.id == id);
+      final j = up ? i + 1 : i - 1;
+      if (i < 0 || j < 0 || j >= list.length) return f;
+      final t = list[i];
+      list[i] = list[j];
+      list[j] = t;
+      return f.copyWith(designLayers: list);
+    });
+  }
+
+  // ───────────── Free card position («✥» / arrows / centre) ─────────────
+
+  String? get _movableCardId {
+    final id = _selectedProductId;
+    if (id == null || _selectedIds.length > 1 || _selectedLayerId != null) {
+      return null;
+    }
+    return _primaryOf(id);
+  }
+
+  /// Live «✥» drag: [px] is the card offset in page pixels (no history).
+  void _moveCard(String id, Offset px) {
+    final o = _itemOverrides[id] ?? const PromoItemOverride();
+    setState(() {
+      _itemOverrides[id] = o.copyWith(
+        cardOffsetX: px.dx / _pageW,
+        cardOffsetY: px.dy / _pageH,
+      );
+    });
+  }
+
+  void _nudgeCard(String id, Offset px) {
+    final o = _itemOverrides[id] ?? const PromoItemOverride();
+    _moveCard(id, Offset(o.cardOffsetX * _pageW, o.cardOffsetY * _pageH) + px);
+    _nudgeCommit?.cancel();
+    _nudgeCommit = Timer(const Duration(milliseconds: 450), () {
+      if (mounted) _onCardGestureEnd();
+    });
+  }
+
+  void _resetCardOffset(String id) {
+    final o = _itemOverrides[id];
+    if (o == null || !o.hasCardOffset) return;
+    _moveCard(id, Offset.zero);
+    _onCardGestureEnd();
+  }
+
+  void _resetAllCardOffsets(int page) {
+    final ids = [
+      for (final p in _slotsForPage(page, _pages[page]))
+        if (_itemOverrides[p.id]?.hasCardOffset ?? false) p.id,
+    ];
+    if (ids.isEmpty) {
+      _showStudioMessage('كل الكروت في أماكنها الأصلية');
+      return;
+    }
+    setState(() {
+      for (final id in ids) {
+        _itemOverrides[id] =
+            _itemOverrides[id]!.copyWith(cardOffsetX: 0, cardOffsetY: 0);
+      }
+    });
+    _onCardGestureEnd();
+    _showStudioMessage('تمت إعادة ${ids.length} كارت لمكانه في الشبكة');
+  }
+
+  /// «توسيط أفقي بالصفحة»: shifts the card so its centre is the page centre.
+  void _centerCardOnPage(String id) {
+    final i = _pageIndex.clamp(0, _keys.length - 1);
+    final boundary = _keys.isEmpty ? null : _keys[i].currentContext;
+    final root = boundary?.findRenderObject();
+    final rect = root == null ? null : promoCardRects(root)[id];
+    if (rect == null) {
+      _showStudioMessage('اختر كارتاً في الصفحة الحالية أولاً');
+      return;
+    }
+    final o = _itemOverrides[id] ?? const PromoItemOverride();
+    _moveCard(
+      id,
+      Offset(
+        o.cardOffsetX * _pageW + (_pageW / 2 - rect.center.dx),
+        o.cardOffsetY * _pageH,
+      ),
+    );
+    _onCardGestureEnd();
   }
 
   Future<void> _pickZoneLogo(int page, int zone) async {
@@ -3737,6 +3943,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   void _onProductTap(Product product) {
     _studioFocusNode.requestFocus();
     _selectedLayerId = null;
+    _designLayerId = null;
     _inspectorTab = 2;
     _inspectorCollapsed = false;
     if (_selectedProductId != product.id) _imageNotice = null;
@@ -4526,6 +4733,37 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (ctrl && key == LogicalKeyboardKey.keyY) {
       _redo();
       return KeyEventResult.handled;
+    }
+    final arrow = switch (key) {
+      LogicalKeyboardKey.arrowLeft => const Offset(-1, 0),
+      LogicalKeyboardKey.arrowRight => const Offset(1, 0),
+      LogicalKeyboardKey.arrowUp => const Offset(0, -1),
+      LogicalKeyboardKey.arrowDown => const Offset(0, 1),
+      _ => null,
+    };
+    if (arrow != null && !ctrl) {
+      final step = keys.isShiftPressed ? 10.0 : 2.0;
+      final design = _designLayerId;
+      final layer = design == null ? null : _frameOf(_pageIndex).layer(design);
+      if (layer != null && !layer.locked) {
+        _frameLive(
+          _pageIndex,
+          _frameOf(_pageIndex).withLayer(layer.copyWith(
+            x: layer.x + arrow.dx * step / _pageW,
+            y: layer.y + arrow.dy * step / _pageH,
+          )),
+        );
+        _nudgeCommit?.cancel();
+        _nudgeCommit = Timer(const Duration(milliseconds: 450), () {
+          if (mounted) _frameCommit();
+        });
+        return KeyEventResult.handled;
+      }
+      final card = _movableCardId;
+      if (card != null) {
+        _nudgeCard(card, arrow * step);
+        return KeyEventResult.handled;
+      }
     }
     if (event is KeyDownEvent &&
         (key == LogicalKeyboardKey.delete ||
@@ -9502,7 +9740,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       return [quick, const Divider(height: 20), ..._layerEditor(layer)];
     }
     if (product != null) {
-      return [quick, const Divider(height: 20), ..._cardTab()];
+      return [
+        quick,
+        const Divider(height: 20),
+        ..._cardPositionTools(),
+        ..._cardTab(),
+      ];
     }
     return [
       quick,
@@ -11887,6 +12130,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                                       _canvasPanLock
                                                                               .value =
                                                                           active,
+                                                              selectedDesignLayer:
+                                                                  _designLayerId,
+                                                              onDesignSelect:
+                                                                  _selectDesignLayer,
+                                                              onCardMove:
+                                                                  _moveCard,
+                                                              cardGuides:
+                                                                  _cardGuides,
                                                             )),
                                                     ),
                                                 ],
@@ -12042,11 +12293,23 @@ class _FlyerPage extends StatelessWidget {
     this.onFrameCommit,
     this.onZoneSelect,
     this.onFrameDragActive,
+    this.selectedDesignLayer,
+    this.onDesignSelect,
+    this.onCardMove,
+    this.cardGuides,
   });
 
   /// Current page in the editor: safe-area guides, split handles and the
   /// selected zone outline (never printed).
   final bool frameEditing;
+
+  /// Selected design image (move / resize box, current page only).
+  final String? selectedDesignLayer;
+  final ValueChanged<String?>? onDesignSelect;
+
+  /// «✥» card drag: new card offset in page pixels (live, no history).
+  final void Function(String id, Offset offsetPx)? onCardMove;
+  final ValueNotifier<List<PromoSnapGuide>>? cardGuides;
   final int? selectedZone;
 
   /// Live guide / divider drags (no history); [onFrameCommit] on release.
@@ -12148,6 +12411,7 @@ class _FlyerPage extends StatelessWidget {
 
     return Directionality(
       textDirection: TextDirection.rtl,
+      child: _PageRoot(
         child: SizedBox(
         width: _PromoMagazineDialogState._pageW,
         height: _PromoMagazineDialogState._pageH,
@@ -12155,6 +12419,7 @@ class _FlyerPage extends StatelessWidget {
           clipBehavior: Clip.none,
           children: [
             Positioned.fill(child: _backgroundLayer()),
+            if (frame != null) ..._designHitArea(frame),
             Column(
               children: [
                 if (chrome)
@@ -12226,27 +12491,19 @@ class _FlyerPage extends StatelessWidget {
                   color: effectiveAccent,
                 ),
               ),
+            ..._editingOverlays(frame),
           ],
+        ),
         ),
       ),
     );
   }
 
   Widget _backgroundLayer() {
-    final companyBg = pageOverride?.frame?.backgroundBytes;
-    if (companyBg != null) {
-      return ColoredBox(
-        color: Colors.white,
-        child: Image.memory(
-          companyBg,
-          key: const ValueKey('page-company-background'),
-          fit: _frameBoxFit(pageOverride!.frame!.bgFit),
-          width: _PromoMagazineDialogState._pageW,
-          height: _PromoMagazineDialogState._pageH,
-          gaplessPlayback: true,
-          filterQuality: FilterQuality.high,
-        ),
-      );
+    final frame = pageOverride?.frame;
+    if (frame != null &&
+        (frame.designLayers.isNotEmpty || frame.pageBaseColor != null)) {
+      return _designBackground(frame);
     }
     final mode = themeCustom.backgroundStyle;
     if (mode == PromoPageBackgroundStyle.customImage &&
@@ -12373,14 +12630,15 @@ class _FlyerPage extends StatelessWidget {
             if (row > 0) SizedBox(height: _gap),
             Expanded(
               flex: 3,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var col = 0; col < 3; col++) ...[
-                    if (col > 0) SizedBox(width: _gap),
-                    Expanded(child: _tailCard(tail, row * 3 + col)),
-                  ],
+              child: _alignedRow(
+                [
+                  for (var col = 0; col < 3; col++)
+                    if (row * 3 + col < tail.length)
+                      (span: 1, child: _tailCard(tail, row * 3 + col)),
                 ],
+                cols: 3,
+                gap: _gap,
+                align: _lastRowAlign,
               ),
             ),
           ],
@@ -12417,14 +12675,15 @@ class _FlyerPage extends StatelessWidget {
             if (row > 0) SizedBox(height: _gap),
             Expanded(
               flex: 3,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var col = 0; col < 3; col++) ...[
-                    if (col > 0) SizedBox(width: _gap),
-                    Expanded(child: _tailCard(tail, row * 3 + col)),
-                  ],
+              child: _alignedRow(
+                [
+                  for (var col = 0; col < 3; col++)
+                    if (row * 3 + col < tail.length)
+                      (span: 1, child: _tailCard(tail, row * 3 + col)),
                 ],
+                cols: 3,
+                gap: _gap,
+                align: _lastRowAlign,
               ),
             ),
           ],
@@ -12474,27 +12733,61 @@ class _FlyerPage extends StatelessWidget {
     required bool compact,
     required bool enlarged,
   }) {
-    final used = cells.fold<int>(0, (sum, cell) => sum + cell.flex);
-    final missing = cols - used;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (var i = 0; i < cells.length; i++) ...[
-          if (i > 0) SizedBox(width: _gap),
-          Expanded(
-            flex: cells[i].flex,
+    return _alignedRow(
+      [
+        for (final cell in cells)
+          (
+            span: cell.flex,
             child: _productCard(
-              cells[i].product,
-              compact: compact && cells[i].flex == 1,
-              enlarged: enlarged || cells[i].flex > 1,
+              cell.product,
+              compact: compact && cell.flex == 1,
+              enlarged: enlarged || cell.flex > 1,
             ),
           ),
-        ],
-        if (missing > 0) ...[
-          if (cells.isNotEmpty) SizedBox(width: _gap),
-          Expanded(flex: missing, child: const SizedBox.shrink()),
-        ],
       ],
+      cols: cols,
+      gap: _gap,
+      align: _lastRowAlign,
+    );
+  }
+
+  PromoRowAlign get _lastRowAlign =>
+      pageOverride?.frame?.lastRowAlign ?? PromoRowAlign.center;
+
+  /// One grid row: every cell has the full-row column width; an incomplete
+  /// row is placed by [align] («محاذاة الصف الأخير»).
+  Widget _alignedRow(
+    List<({int span, Widget child})> cells, {
+    required int cols,
+    required double gap,
+    required PromoRowAlign align,
+  }) {
+    return LayoutBuilder(
+      builder: (context, box) {
+        final w = box.maxWidth;
+        if (!w.isFinite || w <= 0 || cols <= 0) {
+          return const SizedBox.shrink();
+        }
+        // A hair under the exact width so float rounding never overflows.
+        final cellW = math.max(0.0, (w - (cols - 1) * gap) / cols - 0.01);
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisAlignment: switch (align) {
+            PromoRowAlign.start => MainAxisAlignment.start,
+            PromoRowAlign.center => MainAxisAlignment.center,
+            PromoRowAlign.end => MainAxisAlignment.end,
+          },
+          children: [
+            for (var i = 0; i < cells.length; i++) ...[
+              if (i > 0) SizedBox(width: gap),
+              SizedBox(
+                width: cells[i].span * cellW + (cells[i].span - 1) * gap,
+                child: cells[i].child,
+              ),
+            ],
+          ],
+        );
+      },
     );
   }
 
@@ -12517,6 +12810,37 @@ class _FlyerPage extends StatelessWidget {
                     entry.id == selectedProductId) ??
                 false));
     final single = selected && selectedIds.length <= 1;
+    return _positionedCard(
+      product.id,
+      item,
+      movable: single && !swapMode && allowImagePan,
+      child: _plainOrEditableCard(
+        product,
+        merged: merged,
+        item: item,
+        selected: selected,
+        single: single,
+        compact: compact,
+        enlarged: enlarged,
+        allowImagePan: allowImagePan,
+        textScale: textScale,
+        surface: surface,
+      ),
+    );
+  }
+
+  Widget _plainOrEditableCard(
+    Product product, {
+    required List<Product>? merged,
+    required PromoItemOverride? item,
+    required bool selected,
+    required bool single,
+    required bool compact,
+    required bool enlarged,
+    required bool allowImagePan,
+    required double textScale,
+    required PromoCardSurface? surface,
+  }) {
     final imagePan = single && allowImagePan ? onImagePan : null;
     final priceDrag = single ? onPriceDrag : null;
     final weightDrag = single ? onWeightDrag : null;

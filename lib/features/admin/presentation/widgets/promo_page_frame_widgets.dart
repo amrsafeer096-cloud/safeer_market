@@ -290,32 +290,23 @@ extension _FlyerPageFrame on _FlyerPage {
             for (var r = 0; r < rows.length; r++) ...[
               if (r > 0) SizedBox(height: gap),
               Expanded(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (var c = 0; c < rows[r].length; c++) ...[
-                      if (c > 0) SizedBox(width: gap),
-                      Expanded(
-                        flex: rows[r][c].span,
+                child: _alignedRow(
+                  [
+                    for (final cell in rows[r])
+                      (
+                        span: cell.span,
                         child: _productCard(
-                          rows[r][c].product,
-                          compact: compact && rows[r][c].span == 1,
-                          enlarged: rows[r][c].span > 1,
+                          cell.product,
+                          compact: compact && cell.span == 1,
+                          enlarged: cell.span > 1,
                           textScale: textScale,
                           surface: zone.surface,
                         ),
                       ),
-                    ],
-                    if (cols - rows[r].fold<int>(0, (s, e) => s + e.span) >
-                        0) ...[
-                      SizedBox(width: gap),
-                      Expanded(
-                        flex: cols -
-                            rows[r].fold<int>(0, (s, e) => s + e.span),
-                        child: const SizedBox.shrink(),
-                      ),
-                    ],
                   ],
+                  cols: cols,
+                  gap: gap,
+                  align: zone.lastRowAlign ?? _lastRowAlign,
                 ),
               ),
             ],

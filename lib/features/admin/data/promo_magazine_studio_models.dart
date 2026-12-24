@@ -347,7 +347,16 @@ class PromoItemOverride {
     this.baseOfferPrice,
     this.weightPriceRounding = PromoPriceRounding.none,
     this.customImages = const [],
+    this.cardOffsetX = 0,
+    this.cardOffsetY = 0,
   });
+
+  /// Free nudge of the whole card in the normal grid, as fractions of the
+  /// page width / height («✥ تحريك الكارت»).
+  final double cardOffsetX;
+  final double cardOffsetY;
+
+  bool get hasCardOffset => cardOffsetX != 0 || cardOffsetY != 0;
 
   /// User photos for the whole card (pasted / uploaded). When non-empty the
   /// card shows only these: no app photos, merged art, or placeholders.
@@ -507,6 +516,8 @@ class PromoItemOverride {
     double? baseOfferPrice,
     PromoPriceRounding? weightPriceRounding,
     List<Uint8List>? customImages,
+    double? cardOffsetX,
+    double? cardOffsetY,
     bool clearShowWeightBadge = false,
     bool clearWeightBadgeStyle = false,
     bool clearWeightPricing = false,
@@ -605,10 +616,14 @@ class PromoItemOverride {
           ? PromoPriceRounding.none
           : (weightPriceRounding ?? this.weightPriceRounding),
       customImages: customImages ?? this.customImages,
+      cardOffsetX: (cardOffsetX ?? this.cardOffsetX).clamp(-1.0, 1.0),
+      cardOffsetY: (cardOffsetY ?? this.cardOffsetY).clamp(-1.0, 1.0),
     );
   }
 
   Map<String, dynamic> toJson() => {
+        if (cardOffsetX != 0) 'cardOffsetX': cardOffsetX,
+        if (cardOffsetY != 0) 'cardOffsetY': cardOffsetY,
         if (imageOffsetX != 0) 'imageOffsetX': imageOffsetX,
         if (imageOffsetY != 0) 'imageOffsetY': imageOffsetY,
         if (imageRotation != 0) 'imageRotation': imageRotation,
@@ -772,6 +787,8 @@ class PromoItemOverride {
       weightPriceRounding:
           PromoPriceRounding.parse(json['weightPriceRounding']),
       customImages: _decodeImages(json['customImagesB64']),
+      cardOffsetX: _finiteRange(json['cardOffsetX'], 0, -1, 1),
+      cardOffsetY: _finiteRange(json['cardOffsetY'], 0, -1, 1),
     );
   }
 
