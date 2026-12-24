@@ -256,6 +256,7 @@ class PromoDesignLayer {
     this.fit = PromoPageBgFit.contain,
     this.opacity = 1,
     this.locked = false,
+    this.keepInside = true,
   });
 
   final String id;
@@ -274,7 +275,11 @@ class PromoDesignLayer {
   /// «قفل الطبقة»: not movable on the canvas.
   final bool locked;
 
+  /// «تقييد داخل حدود الصفحة»: move / resize never leave the page.
+  final bool keepInside;
+
   static const minSize = 0.04;
+  static const minWidth = 0.05;
 
   /// Page-height fraction that shows the image unstretched at [w] page widths.
   static double naturalHeight(double aspect, double w, double pageAspect) =>
@@ -291,6 +296,7 @@ class PromoDesignLayer {
     PromoPageBgFit? fit,
     double? opacity,
     bool? locked,
+    bool? keepInside,
   }) {
     return PromoDesignLayer(
       id: id ?? this.id,
@@ -304,6 +310,7 @@ class PromoDesignLayer {
       fit: fit ?? this.fit,
       opacity: (opacity ?? this.opacity).clamp(0.0, 1.0).toDouble(),
       locked: locked ?? this.locked,
+      keepInside: keepInside ?? this.keepInside,
     );
   }
 
@@ -319,6 +326,7 @@ class PromoDesignLayer {
         'fit': fit.name,
         'opacity': opacity,
         if (locked) 'isLocked': true,
+        'keepInsidePageBounds': keepInside,
       };
 
   static PromoDesignLayer? fromJson(Map<String, dynamic> j) {
@@ -336,6 +344,7 @@ class PromoDesignLayer {
       fit: _enum(PromoPageBgFit.values, j['fit']) ?? PromoPageBgFit.contain,
       opacity: _d(j['opacity'], 1, 0, 1),
       locked: j['isLocked'] == true,
+      keepInside: j['keepInsidePageBounds'] != false,
     );
   }
 }
@@ -866,42 +875,125 @@ PromoDesignLayer promoApplyLayerPreset(
   };
 }
 
-/// Resize from a handle. [hx] / [hy] are −1 (left / top edge), 0, or 1
-/// (right / bottom edge); [dx] / [dy] are page fractions. With
-/// [PromoDesignLayer.lockAspect] the box keeps its proportions, anchored on
-/// the opposite corner (or centred on the other axis for edge handles).
+/// Allowed page range of one axis for a layer that started at [start] ..
+/// [end]: the page (0..1), widened only as far as the layer already sticks
+/// out, so an oversized layer never jumps further out.
+(double, double) _pageRange(double start, double end, bool keepInside) =>
+    keepInside
+        ? (math.min(0.0, start), math.max(1.0, end))
+        : (-1.0, 2.0);
+
+/// Resize from a handle of the layer as it was when the drag started.
+/// [hx] / [hy] are −1 (left / top), 0, or 1 (right / bottom); [dx] / [dy]
+/// are the total drag in page fractions.
+///
+/// * Edge handles move only that edge; the opposite edge and the other axis
+///   stay fixed (aspect lock does not apply — the fit mode decides how the
+///   image fills the new box).
+/// * Corner handles pin the opposite corner; with
+///   [PromoDesignLayer.lockAspect] the scale is capped so neither axis
+///   leaves the page.
+/// * [fromCenter] (Alt) resizes symmetrically around the centre instead.
 PromoDesignLayer promoResizeLayer(
   PromoDesignLayer l,
   int hx,
   int hy,
   double dx,
-  double dy,
-) {
-  const min = PromoDesignLayer.minSize;
-  var left = l.x;
-  var top = l.y;
-  var right = l.x + l.width;
-  var bottom = l.y + l.height;
-  if (hx < 0) left = math.min(left + dx, right - min);
-  if (hx > 0) right = math.max(right + dx, left + min);
-  if (hy < 0) top = math.min(top + dy, bottom - min);
-  if (hy > 0) bottom = math.max(bottom + dy, top + min);
-  var w = right - left;
-  var h = bottom - top;
-  if (l.lockAspect && l.width > 0 && l.height > 0) {
-    final ratio = l.height / l.width;
-    if (hx != 0) {
-      h = w * ratio;
-    } else {
-      w = h / ratio;
-    }
-    if (w < min || h < min) return l;
-    if (hx < 0) left = right - w;
-    if (hx == 0) left = l.x + (l.width - w) / 2;
-    if (hy < 0) top = bottom - h;
-    if (hy == 0) top = l.y + (l.height - h) / 2;
+  double dy, {
+  bool fromCenter = false,
+}) {
+  final inside = l.keepInside;
+  final minW = inside ? PromoDesignLayer.minWidth : PromoDesignLayer.minSize;
+  const minH = PromoDesignLayer.minSize;
+  final (loX, hiX) = _pageRange(l.x, l.x + l.width, inside);
+  final (loY, hiY) = _pageRange(l.y, l.y + l.height, inside);
+  final cx = l.x + l.width / 2;
+  final cy = l.y + l.height / 2;
+
+  // Largest size along one axis the handle may reach from its anchor.
+  double maxSize(int h, double start, double end, double c, double lo,
+      double hi) {
+    if (fromCenter) return 2 * math.min(c - lo, hi - c);
+    return h > 0 ? hi - start : end - lo;
   }
-  return l.copyWith(x: left, y: top, width: w, height: h);
+
+  // Wanted size along one axis (unclamped).
+  double wanted(int h, double size, double d) =>
+      size + h * d * (fromCenter ? 2 : 1);
+
+  double place(int h, double start, double end, double c, double size) {
+    if (fromCenter) return c - size / 2;
+    return h > 0 ? start : end - size;
+  }
+
+  final right = l.x + l.width;
+  final bottom = l.y + l.height;
+  var w = l.width;
+  var h = l.height;
+  final maxW = hx == 0 ? w : maxSize(hx, l.x, right, cx, loX, hiX);
+  final maxH = hy == 0 ? h : maxSize(hy, l.y, bottom, cy, loY, hiY);
+
+  if (hx != 0 && hy != 0 && l.lockAspect && l.width > 0 && l.height > 0) {
+    // Proportional: follow the axis the pointer moved most (relatively).
+    final sx = wanted(hx, l.width, dx) / l.width;
+    final sy = wanted(hy, l.height, dy) / l.height;
+    var s = (sx - 1).abs() >= (sy - 1).abs() ? sx : sy;
+    final sMin = math.max(minW / l.width, minH / l.height);
+    final sMax = math.min(maxW / l.width, maxH / l.height);
+    if (sMax < sMin) return l;
+    s = s.clamp(sMin, sMax).toDouble();
+    w = l.width * s;
+    h = l.height * s;
+  } else {
+    if (hx != 0) {
+      w = wanted(hx, l.width, dx)
+          .clamp(math.min(minW, maxW), math.max(minW, maxW))
+          .toDouble();
+    }
+    if (hy != 0) {
+      h = wanted(hy, l.height, dy)
+          .clamp(math.min(minH, maxH), math.max(minH, maxH))
+          .toDouble();
+    }
+  }
+  return l.copyWith(
+    x: hx == 0 ? l.x : place(hx, l.x, right, cx, w),
+    y: hy == 0 ? l.y : place(hy, l.y, bottom, cy, h),
+    width: w,
+    height: h,
+  );
+}
+
+/// Move by a total drag of [dx] / [dy] page fractions from [l] (the layer
+/// at drag start); with [PromoDesignLayer.keepInside] it stays on the page
+/// (a layer bigger than the page keeps covering it).
+PromoDesignLayer promoMoveLayer(PromoDesignLayer l, double dx, double dy) {
+  double axis(double start, double size, double d) {
+    final next = start + d;
+    if (!l.keepInside) return next;
+    final lo = size <= 1 ? math.min(0.0, start) : math.min(1 - size, start);
+    final hi = size <= 1 ? math.max(1 - size, start) : math.max(0.0, start);
+    return next.clamp(lo, hi).toDouble();
+  }
+
+  return l.copyWith(
+    x: axis(l.x, l.width, dx),
+    y: axis(l.y, l.height, dy),
+  );
+}
+
+/// «ملاءمة داخل الصفحة»: uniformly shrinks a layer that is larger than the
+/// page (never distorts) and slides it fully onto the page.
+PromoDesignLayer promoFitLayerInPage(PromoDesignLayer l) {
+  final s = math.min(1.0, math.min(1 / l.width, 1 / l.height));
+  final w = l.width * s;
+  final h = l.height * s;
+  return l.copyWith(
+    x: l.x.clamp(0.0, math.max(0.0, 1 - w)).toDouble(),
+    y: l.y.clamp(0.0, math.max(0.0, 1 - h)).toDouble(),
+    width: w,
+    height: h,
+  );
 }
 
 /// Nearest of [targets] within [threshold] of [value], else null.

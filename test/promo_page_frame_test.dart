@@ -123,16 +123,79 @@ void main() {
       expect((cover.width, cover.height), (1.0, 1.0));
 
       // Bottom-right corner, aspect locked: proportions kept, top-left fixed.
-      final grown = promoResizeLayer(l, 1, 1, 0.1, 0.5);
+      final grown = promoResizeLayer(l, 1, 1, 0.1, 0.01);
       expect(grown.x, l.x);
       expect(grown.y, l.y);
       expect(grown.width, closeTo(0.6, 1e-9));
       expect(grown.height / grown.width, closeTo(l.height / l.width, 1e-9));
+      // …and stops at the page edge (right = 1) instead of overflowing.
+      final capped = promoResizeLayer(l, 1, 1, 2, 2);
+      expect(capped.x + capped.width, closeTo(1, 1e-9));
+      expect(capped.height / capped.width, closeTo(l.height / l.width, 1e-9));
+      expect(capped.y + capped.height, lessThanOrEqualTo(1));
       // Unlocked: free stretch.
       final free =
           promoResizeLayer(l.copyWith(lockAspect: false), 0, 1, 0, 0.2);
       expect(free.height, closeTo(0.3, 1e-9));
       expect(free.width, closeTo(l.width, 1e-9));
+
+      // Edge handles move one edge only — even with the aspect lock on.
+      final banner = PromoDesignLayer(
+        id: 'b',
+        bytes: Uint8List.fromList([1]),
+        y: 0.8,
+        height: 0.2,
+        aspect: 4,
+        fit: PromoPageBgFit.fill,
+      );
+      final taller = promoResizeLayer(banner, 0, -1, 0.3, -0.1);
+      expect((taller.x, taller.width), (0.0, 1.0));
+      expect(taller.y, closeTo(0.7, 1e-9));
+      expect(taller.y + taller.height, closeTo(1, 1e-9));
+      final full = promoResizeLayer(banner, 0, -1, 0, -5);
+      expect((full.y, full.height), (0.0, 1.0));
+      final shorter = promoResizeLayer(banner, 0, 1, 0, -0.05);
+      expect(shorter.y, 0.8);
+      expect(shorter.height, closeTo(0.15, 1e-9));
+      expect(shorter.width, 1.0);
+      final fromLeft = promoResizeLayer(l, -1, 0, -0.1, 0.4);
+      expect(fromLeft.x, closeTo(0.1, 1e-9));
+      expect(fromLeft.x + fromLeft.width, closeTo(0.7, 1e-9));
+      expect((fromLeft.y, fromLeft.height), (l.y, l.height));
+      final fromRight = promoResizeLayer(l, 1, 0, 3, 0);
+      expect(fromRight.x, l.x);
+      expect(fromRight.x + fromRight.width, closeTo(1, 1e-9));
+      expect(fromRight.height, l.height);
+      final minimal = promoResizeLayer(l, 1, 0, -3, 0);
+      expect(minimal.width, closeTo(PromoDesignLayer.minWidth, 1e-9));
+      // Unlocked corner: both sides independently, opposite corner pinned.
+      final corner =
+          promoResizeLayer(l.copyWith(lockAspect: false), -1, -1, -0.1, -0.2);
+      expect(corner.x + corner.width, closeTo(0.7, 1e-9));
+      expect(corner.y + corner.height, closeTo(0.4, 1e-9));
+      expect(corner.width, closeTo(0.6, 1e-9));
+      expect(corner.height, closeTo(0.3, 1e-9));
+      // Alt: symmetric around the centre.
+      final alt = promoResizeLayer(l, 1, 0, 0.05, 0, fromCenter: true);
+      expect(alt.x + alt.width / 2, closeTo(l.x + l.width / 2, 1e-9));
+      expect(alt.width, closeTo(0.6, 1e-9));
+      // Bounds off: the old free behaviour (can leave the page).
+      final loose = promoResizeLayer(l.copyWith(keepInside: false), 1, 0, 3, 0);
+      expect(loose.x + loose.width, greaterThan(1));
+
+      // Move stays on the page; «ملاءمة داخل الصفحة» shrinks uniformly.
+      expect(promoMoveLayer(l, 1, -1).x, closeTo(0.5, 1e-9));
+      expect(promoMoveLayer(l, 1, -1).y, 0.0);
+      final over = l.copyWith(x: -0.1, y: 0.9, width: 1.2, height: 0.3);
+      expect(promoMoveLayer(over, -1, 0).x, closeTo(-0.2, 1e-9));
+      final fitted = promoFitLayerInPage(over);
+      expect(fitted.x, 0.0);
+      expect(fitted.width, closeTo(1, 1e-9));
+      expect(fitted.height, closeTo(0.25, 1e-9));
+      expect(fitted.y + fitted.height, closeTo(1, 1e-9));
+      expect(PromoDesignLayer.fromJson(l.copyWith(keepInside: false).toJson())!
+          .keepInside, isFalse);
+      expect(PromoDesignLayer.fromJson(l.toJson())!.keepInside, isTrue);
 
       expect(promoSnapTo(395, [397, 500], 7), 397);
       expect(promoSnapTo(380, [397], 7), isNull);
@@ -495,6 +558,68 @@ void main() {
       await settle(3);
       expect(keyRect('design-layer-bottom').width,
           closeTo(resized.width, 1));
+
+      // Top-centre handle (aspect lock on, full-width «أسفل الصفحة»):
+      // only the top edge moves; bottom and both sides stay put.
+      await tapKey('design-preset-bottom');
+      await tapKey('design-fit-fill');
+      final b0 = keyRect('design-layer-bottom');
+      await tester.drag(
+          find.byKey(const ValueKey('design-handle-0-1')), const Offset(0, -90));
+      await settle(3);
+      final b1 = keyRect('design-layer-bottom');
+      expect(b1.left, closeTo(b0.left, 0.5));
+      expect(b1.right, closeTo(b0.right, 0.5));
+      expect(b1.bottom, closeTo(b0.bottom, 0.5));
+      expect(b1.top, lessThan(b0.top - 40));
+      await tester.drag(
+          find.byKey(const ValueKey('design-handle-0-1')), const Offset(0, 60));
+      await settle(3);
+      final b2 = keyRect('design-layer-bottom');
+      expect(b2.width, closeTo(b0.width, 0.5));
+      expect(b2.bottom, closeTo(b0.bottom, 0.5));
+      expect(b2.top, greaterThan(b1.top + 20));
+      // Each drag is one undo step.
+      await ctrl(LogicalKeyboardKey.keyZ);
+      expect(keyRect('design-layer-bottom').top, closeTo(b1.top, 0.5));
+      await ctrl(LogicalKeyboardKey.keyZ);
+      expect(keyRect('design-layer-bottom').top, closeTo(b0.top, 0.5));
+
+      // Right-centre handle (vertical drift ignored): left side and height
+      // fixed.
+      await tester.drag(
+          find.byKey(const ValueKey('design-handle-10')), const Offset(-120, 30));
+      await settle(3);
+      final b3 = keyRect('design-layer-bottom');
+      expect(b3.left, closeTo(b0.left, 0.5));
+      expect(b3.right, lessThan(b0.right - 60));
+      expect(b3.top, closeTo(b0.top, 0.5));
+      expect(b3.bottom, closeTo(b0.bottom, 0.5));
+      // Left-centre handle: right side fixed.
+      await tester.drag(
+          find.byKey(const ValueKey('design-handle--10')), const Offset(80, 0));
+      await settle(3);
+      final b3b = keyRect('design-layer-bottom');
+      expect(b3b.right, closeTo(b3.right, 0.5));
+      expect(b3b.left, greaterThan(b3.left + 30));
+      expect(b3b.height, closeTo(b3.height, 0.5));
+
+      // Locked corner pushed outward stops at the page edge.
+      await tester.drag(
+          find.byKey(const ValueKey('design-handle-11')), const Offset(400, 400));
+      await settle(3);
+      final b4 = keyRect('design-layer-bottom');
+      expect(b4.right, lessThanOrEqualTo(pageBox.right + 0.5));
+      expect(b4.bottom, lessThanOrEqualTo(pageBox.bottom + 0.5));
+      expect(b4.left, closeTo(b3b.left, 0.5));
+      expect(b4.width / b4.height, closeTo(b3b.width / b3b.height, 0.05));
+
+      // Pill toggle «حر / قفل النسبة».
+      expect(find.text('🔒 قفل النسبة'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('design-pill-aspect')));
+      await settle(3);
+      expect(find.text('↔ حر'), findsOneWidget);
+      await tapKey('design-fit-page');
 
       // «تخصيص درجة اللون»: hex code + apply; no EyeDropper here → hint.
       Color baseColor() => tester

@@ -4746,9 +4746,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       if (layer != null && !layer.locked) {
         _frameLive(
           _pageIndex,
-          _frameOf(_pageIndex).withLayer(layer.copyWith(
-            x: layer.x + arrow.dx * step / _pageW,
-            y: layer.y + arrow.dy * step / _pageH,
+          _frameOf(_pageIndex).withLayer(promoMoveLayer(
+            layer,
+            arrow.dx * step / _pageW,
+            arrow.dy * step / _pageH,
           )),
         );
         _nudgeCommit?.cancel();

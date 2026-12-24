@@ -174,6 +174,8 @@ extension _FlyerPageDesign on _FlyerPage {
             layer: layer,
             onLive: (l) => designDrag?.value = l,
             onCommit: (l) => set(frame.withLayer(l)),
+            onToggleAspect: () =>
+                set(frame.withLayer(layer.copyWith(lockAspect: !layer.lockAspect))),
             onActive: onFrameDragActive,
             onDone: onDesignSelect == null ? null : () => onDesignSelect!(null),
           ),
@@ -280,6 +282,7 @@ class _DesignLayerEditor extends StatefulWidget {
     required this.layer,
     required this.onLive,
     required this.onCommit,
+    this.onToggleAspect,
     this.onActive,
     this.onDone,
   });
@@ -291,6 +294,9 @@ class _DesignLayerEditor extends StatefulWidget {
 
   /// Release: the final layer, one undo step.
   final ValueChanged<PromoDesignLayer> onCommit;
+
+  /// «حر / قفل النسبة» on the floating pill.
+  final VoidCallback? onToggleAspect;
   final ValueChanged<bool>? onActive;
   final VoidCallback? onDone;
 
@@ -305,20 +311,36 @@ class _DesignLayerEditorState extends State<_DesignLayerEditor> {
   /// Working copy while dragging (pointer events can outrun rebuilds).
   PromoDesignLayer? _drag;
 
+  /// The layer when the drag started and the total pointer travel: every
+  /// update is recomputed from these, so a clamped edge stays under the
+  /// pointer instead of drifting.
+  PromoDesignLayer? _origin;
+  var _travel = Offset.zero;
+
   PromoDesignLayer get _l => _drag ?? widget.layer;
 
   void _start(DragStartDetails _) {
-    _drag = widget.layer;
+    _origin = widget.layer;
+    _travel = Offset.zero;
     widget.onActive?.call(true);
   }
 
-  void _update(PromoDesignLayer next) {
+  void _update(
+    DragUpdateDetails d,
+    PromoDesignLayer Function(PromoDesignLayer origin, double dx, double dy)
+        apply,
+  ) {
+    final origin = _origin;
+    if (origin == null) return;
+    _travel += d.delta;
+    final next = apply(origin, _travel.dx / _w, _travel.dy / _h);
     setState(() => _drag = next);
     widget.onLive(next);
   }
 
   void _end() {
     final last = _drag;
+    _origin = null;
     if (last == null) return;
     widget.onActive?.call(false);
     widget.onCommit(last);
@@ -348,10 +370,7 @@ class _DesignLayerEditorState extends State<_DesignLayerEditor> {
                 key: const ValueKey('design-layer-box'),
                 behavior: HitTestBehavior.opaque,
                 onPanStart: _start,
-                onPanUpdate: (d) => _update(_l.copyWith(
-                  x: _l.x + d.delta.dx / _w,
-                  y: _l.y + d.delta.dy / _h,
-                )),
+                onPanUpdate: (d) => _update(d, promoMoveLayer),
                 onPanEnd: (_) => _end(),
                 onPanCancel: _end,
                 child: CustomPaint(
@@ -361,9 +380,15 @@ class _DesignLayerEditorState extends State<_DesignLayerEditor> {
             ),
           ),
         ),
+        // Above the box (below it, or inside, when there is no room) so it
+        // never covers the top / bottom handles.
         Positioned(
           left: math.max(0, r.left) + 6,
-          top: math.max(0, r.top) + 6,
+          top: r.top >= 40
+              ? r.top - 38
+              : r.bottom + 40 <= _h
+                  ? r.bottom + 12
+                  : math.max(0, r.top) + 16,
           child: Material(
             color: _guideColor,
             borderRadius: BorderRadius.circular(999),
@@ -375,13 +400,30 @@ class _DesignLayerEditorState extends State<_DesignLayerEditor> {
                   Text(
                     l.locked
                         ? '🔒 صورة تصميم مثبتة'
-                        : '✥ اسحب للتحريك • الأركان لتغيير الحجم',
+                        : 'الأطراف: تغيير جهة واحدة • الأركان: تغيير الحجم • اسحب للتحريك',
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 11,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
+                  if (!l.locked && widget.onToggleAspect != null)
+                    Padding(
+                      padding: const EdgeInsetsDirectional.only(start: 6),
+                      child: TextButton(
+                        key: const ValueKey('design-pill-aspect'),
+                        onPressed: widget.onToggleAspect,
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          backgroundColor: const Color(0x33FFFFFF),
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 24),
+                        ),
+                        child:
+                            Text(l.lockAspect ? '🔒 قفل النسبة' : '↔ حر'),
+                      ),
+                    ),
                   if (widget.onDone != null)
                     TextButton(
                       key: const ValueKey('design-layer-done'),
@@ -401,10 +443,13 @@ class _DesignLayerEditorState extends State<_DesignLayerEditor> {
         ),
         if (editable)
           for (final (hx, hy) in handles)
-            // Kept on the page so edge / corner handles stay grabbable.
+            // Kept fully on the page so handles on a page edge stay
+            // visible and grabbable.
             Positioned(
-              left: (r.left + (hx + 1) / 2 * r.width - 8).clamp(0.0, _w - 16),
-              top: (r.top + (hy + 1) / 2 * r.height - 8).clamp(0.0, _h - 16),
+              left: (r.left + (hx + 1) / 2 * r.width - 11)
+                  .clamp(0.0, _w - 22),
+              top: (r.top + (hy + 1) / 2 * r.height - 11)
+                  .clamp(0.0, _h - 22),
               child: MouseRegion(
                 cursor: switch ((hx, hy)) {
                   (0, _) => SystemMouseCursors.resizeUpDown,
@@ -416,24 +461,33 @@ class _DesignLayerEditorState extends State<_DesignLayerEditor> {
                   key: ValueKey('design-handle-$hx$hy'),
                   behavior: HitTestBehavior.opaque,
                   onPanStart: _start,
-                  onPanUpdate: (d) => _update(promoResizeLayer(
-                    _l,
-                    hx,
-                    hy,
-                    d.delta.dx / _w,
-                    d.delta.dy / _h,
-                  )),
+                  onPanUpdate: (d) => _update(
+                    d,
+                    (o, dx, dy) => promoResizeLayer(
+                      o,
+                      hx,
+                      hy,
+                      dx,
+                      dy,
+                      fromCenter: HardwareKeyboard.instance.isAltPressed,
+                    ),
+                  ),
                   onPanEnd: (_) => _end(),
                   onPanCancel: _end,
-                  child: Container(
-                    width: 16,
-                    height: 16,
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      border: Border.all(color: _guideColor, width: 2),
-                      borderRadius: BorderRadius.circular(hx == 0 || hy == 0
-                          ? 3
-                          : 8),
+                  child: SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: Center(
+                      child: Container(
+                        width: hx == 0 ? 22 : (hy == 0 ? 10 : 16),
+                        height: hy == 0 ? 22 : (hx == 0 ? 10 : 16),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          border: Border.all(color: _guideColor, width: 2),
+                          borderRadius:
+                              BorderRadius.circular(hx == 0 || hy == 0 ? 4 : 8),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -784,13 +838,39 @@ extension _DesignLayerTools on _PromoMagazineDialogState {
         contentPadding: EdgeInsets.zero,
         title: const Text('قفل النسبة (بدون مط)'),
         value: l.lockAspect,
-        onChanged: (v) => edit((l) => v && l.aspect > 0
-            ? l.copyWith(
-                lockAspect: true,
-                height: PromoDesignLayer.naturalHeight(
-                    l.aspect, l.width, _pageAspect),
-              )
-            : l.copyWith(lockAspect: v)),
+        onChanged: (v) => edit((l) {
+          if (!v || l.aspect <= 0) return l.copyWith(lockAspect: v);
+          final natural = l.copyWith(
+            lockAspect: true,
+            height:
+                PromoDesignLayer.naturalHeight(l.aspect, l.width, _pageAspect),
+          );
+          return l.keepInside ? promoFitLayerInPage(natural) : natural;
+        }),
+      ),
+      SwitchListTile(
+        key: const Key('design-keep-inside'),
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        title: const Text('تقييد داخل حدود الصفحة'),
+        subtitle: const Text(
+          'التحريك وتغيير الحجم لا يخرجان الصورة خارج الصفحة',
+          style: TextStyle(fontSize: 11),
+        ),
+        value: l.keepInside,
+        onChanged: (v) => edit((l) => l.copyWith(keepInside: v)),
+      ),
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: OutlinedButton.icon(
+          key: const Key('design-fit-page'),
+          onPressed: () => edit(promoFitLayerInPage),
+          style: OutlinedButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+          ),
+          icon: const Icon(Icons.fit_screen_rounded, size: 16),
+          label: const Text('ملاءمة داخل الصفحة'),
+        ),
       ),
       _fitChips(
         l.fit,
