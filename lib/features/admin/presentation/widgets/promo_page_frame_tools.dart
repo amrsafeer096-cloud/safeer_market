@@ -97,41 +97,27 @@ extension _PageFrameTools on _PromoMagazineDialogState {
     );
   }
 
+  /// Moves locally while dragged; [onCommit] once on release (one undo
+  /// step, one page reflow). [onPreview] may drive a canvas notifier.
   Widget _frameSlider({
     required Key key,
     required String label,
     required double value,
     required double max,
-    required ValueChanged<double> onChanged,
+    required ValueChanged<double> onCommit,
+    ValueChanged<double>? onPreview,
     double min = 0,
     String Function(double v)? format,
   }) {
-    final text = format?.call(value) ?? '${(value * 100).round()}%';
-    return Row(
-      children: [
-        SizedBox(
-          width: 92,
-          child: Text(label, style: const TextStyle(fontSize: 12)),
-        ),
-        Expanded(
-          child: Slider(
-            key: key,
-            value: value.clamp(min, max).toDouble(),
-            min: min,
-            max: max,
-            onChanged: onChanged,
-            onChangeEnd: (_) => _frameCommit(),
-          ),
-        ),
-        SizedBox(
-          width: 40,
-          child: Text(
-            text,
-            textAlign: TextAlign.end,
-            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-          ),
-        ),
-      ],
+    return _LiveSlider(
+      sliderKey: key,
+      label: label,
+      value: value,
+      min: min,
+      max: max,
+      format: format ?? (v) => '${(v * 100).round()}%',
+      onPreview: onPreview,
+      onCommit: onCommit,
     );
   }
 
@@ -167,22 +153,26 @@ extension _PageFrameTools on _PromoMagazineDialogState {
         label: 'حد علوي',
         value: f.safeTop,
         max: PromoPageFrame.maxInset,
-        onChanged: (v) => _frameLive(page, f.copyWith(safeTop: v)),
+        onPreview: (v) => _framePreview.value = f.copyWith(safeTop: v),
+        onCommit: (v) => _commitFrame(page, f.copyWith(safeTop: v)),
       ),
       _frameSlider(
         key: const Key('frame-safe-bottom'),
         label: 'حد سفلي',
         value: f.safeBottom,
         max: PromoPageFrame.maxInset,
-        onChanged: (v) => _frameLive(page, f.copyWith(safeBottom: v)),
+        onPreview: (v) => _framePreview.value = f.copyWith(safeBottom: v),
+        onCommit: (v) => _commitFrame(page, f.copyWith(safeBottom: v)),
       ),
       _frameSlider(
         key: const Key('frame-safe-sides'),
         label: 'هوامش جانبية',
         value: f.safeLeft,
         max: 0.25,
-        onChanged: (v) =>
-            _frameLive(page, f.copyWith(safeLeft: v, safeRight: v)),
+        onPreview: (v) =>
+            _framePreview.value = f.copyWith(safeLeft: v, safeRight: v),
+        onCommit: (v) =>
+            _commitFrame(page, f.copyWith(safeLeft: v, safeRight: v)),
       ),
       Align(
         alignment: AlignmentDirectional.centerStart,
@@ -248,7 +238,7 @@ extension _PageFrameTools on _PromoMagazineDialogState {
           value: f.zoneGap,
           max: 16,
           format: (v) => '${v.round()}px',
-          onChanged: (v) => _frameLive(page, f.copyWith(zoneGap: v)),
+          onCommit: (v) => _commitFrame(page, f.copyWith(zoneGap: v)),
         ),
         Text(
           'اسحب الفواصل الزرقاء على الصفحة لتغيير نسبة كل شركة (مثلاً 60% / 40%).',
@@ -422,48 +412,18 @@ extension _PageFrameTools on _PromoMagazineDialogState {
   List<Widget> _zoneSettings(int page, PromoPageFrame f, int z) {
     final zone = f.zoneAt(z);
     void set(PromoPageZone next) => _editFrame(page, (f) => f.withZone(z, next));
-    void live(PromoPageZone next) => _frameLive(page, f.withZone(z, next));
     Widget swatches({
       required Key key,
       required Color? value,
       required ValueChanged<Color> onPick,
       VoidCallback? onClear,
     }) =>
-        Wrap(
+        _colorRow(
           key: key,
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final (name, c) in _zoneBrandColors)
-              Tooltip(
-                message: name,
-                child: InkWell(
-                  onTap: () => onPick(c),
-                  customBorder: const CircleBorder(),
-                  child: Container(
-                    width: 24,
-                    height: 24,
-                    decoration: BoxDecoration(
-                      color: c,
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: value?.toARGB32() == c.toARGB32()
-                            ? const Color(0xFF2563EB)
-                            : const Color(0xFFCBD5E1),
-                        width: value?.toARGB32() == c.toARGB32() ? 3 : 1,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            if (onClear != null)
-              IconButton(
-                tooltip: 'بدون لون',
-                visualDensity: VisualDensity.compact,
-                onPressed: onClear,
-                icon: const Icon(Icons.format_color_reset_outlined, size: 18),
-              ),
-          ],
+          value: value,
+          onPick: onPick,
+          onClear: onClear,
+          customKey: '${(key as ValueKey<String>).value}-custom',
         );
     return [
       const Divider(height: 20),
@@ -577,7 +537,7 @@ extension _PageFrameTools on _PromoMagazineDialogState {
           value: zone.logoHeight,
           min: 0.06,
           max: 0.4,
-          onChanged: (v) => live(zone.copyWith(logoHeight: v)),
+          onCommit: (v) => set(zone.copyWith(logoHeight: v)),
         ),
       ],
       _sectionTitle('هوامش داخلية للمنطقة'),
@@ -586,21 +546,21 @@ extension _PageFrameTools on _PromoMagazineDialogState {
         label: 'أعلى',
         value: zone.padTop,
         max: 0.4,
-        onChanged: (v) => live(zone.copyWith(padTop: v)),
+        onCommit: (v) => set(zone.copyWith(padTop: v)),
       ),
       _frameSlider(
         key: const Key('zone-pad-bottom'),
         label: 'أسفل',
         value: zone.padBottom,
         max: 0.4,
-        onChanged: (v) => live(zone.copyWith(padBottom: v)),
+        onCommit: (v) => set(zone.copyWith(padBottom: v)),
       ),
       _frameSlider(
         key: const Key('zone-pad-side'),
         label: 'الجوانب',
         value: zone.padSide,
         max: 0.3,
-        onChanged: (v) => live(zone.copyWith(padSide: v)),
+        onCommit: (v) => set(zone.copyWith(padSide: v)),
       ),
       _sectionTitle('إطار المنطقة'),
       _frameSlider(
@@ -609,7 +569,7 @@ extension _PageFrameTools on _PromoMagazineDialogState {
         value: zone.radius,
         max: 40,
         format: (v) => '${v.round()}',
-        onChanged: (v) => live(zone.copyWith(radius: v)),
+        onCommit: (v) => set(zone.copyWith(radius: v)),
       ),
       _frameSlider(
         key: const Key('zone-border'),
@@ -617,7 +577,7 @@ extension _PageFrameTools on _PromoMagazineDialogState {
         value: zone.borderWidth,
         max: 8,
         format: (v) => v.toStringAsFixed(1),
-        onChanged: (v) => live(zone.copyWith(borderWidth: v)),
+        onCommit: (v) => set(zone.copyWith(borderWidth: v)),
       ),
       if (zone.borderWidth > 0)
         swatches(
@@ -804,6 +764,75 @@ class _PullItemsDialogState extends State<_PullItemsDialog> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Sidebar slider that keeps its own value while dragged, so only this row
+/// rebuilds per tick; the studio sees one [onCommit] on release.
+class _LiveSlider extends StatefulWidget {
+  const _LiveSlider({
+    required this.sliderKey,
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.format,
+    required this.onCommit,
+    this.onPreview,
+  });
+
+  final Key sliderKey;
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final String Function(double v) format;
+  final ValueChanged<double> onCommit;
+  final ValueChanged<double>? onPreview;
+
+  @override
+  State<_LiveSlider> createState() => _LiveSliderState();
+}
+
+class _LiveSliderState extends State<_LiveSlider> {
+  double? _drag;
+
+  @override
+  Widget build(BuildContext context) {
+    final value =
+        (_drag ?? widget.value).clamp(widget.min, widget.max).toDouble();
+    return Row(
+      children: [
+        SizedBox(
+          width: 92,
+          child: Text(widget.label, style: const TextStyle(fontSize: 12)),
+        ),
+        Expanded(
+          child: Slider(
+            key: widget.sliderKey,
+            value: value,
+            min: widget.min,
+            max: widget.max,
+            onChanged: (v) {
+              setState(() => _drag = v);
+              widget.onPreview?.call(v);
+            },
+            onChangeEnd: (v) {
+              setState(() => _drag = null);
+              widget.onCommit(v);
+            },
+          ),
+        ),
+        SizedBox(
+          width: 40,
+          child: Text(
+            widget.format(value),
+            textAlign: TextAlign.end,
+            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+          ),
+        ),
+      ],
     );
   }
 }

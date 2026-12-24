@@ -28,7 +28,7 @@ extension _FlyerPageFrame on _FlyerPage {
         final body = frame.split == PromoZoneSplit.none
             ? _buildProductGrid()
             : _zonesBody(frame, safe.size);
-        final live = frameEditing ? onFrameLive : null;
+        final set = frameEditing ? onFrameSet : null;
         return Stack(
           clipBehavior: Clip.hardEdge,
           children: [
@@ -37,14 +37,13 @@ extension _FlyerPageFrame on _FlyerPage {
               rect: safe,
               child: ClipRect(child: body),
             ),
-            if (live != null && frame.showsGuides)
+            if (set != null)
               Positioned.fill(
                 child: _SafeAreaGuides(
                   frame: frame,
-                  safe: safe,
                   size: Size(w, h),
-                  onChanged: live,
-                  onEnd: onFrameCommit,
+                  preview: framePreview,
+                  onCommit: set,
                   onActive: onFrameDragActive,
                 ),
               ),
@@ -59,7 +58,14 @@ extension _FlyerPageFrame on _FlyerPage {
         promoZoneRects(frame.split, frame.ratios, size, frame.zoneGap);
     final byId = {for (final p in products) p.id: p};
     final buckets = frame.bucket([for (final p in products) p.id]);
-    final live = frameEditing ? onFrameLive : null;
+    final set = frameEditing ? onFrameSet : null;
+    List<double> dragged(PromoZoneDivider d, double delta) => promoDragRatio(
+          frame.split,
+          frame.ratios,
+          d,
+          delta,
+          d.horizontal ? size.height : size.width,
+        );
     return Stack(
       children: [
         for (var i = 0; i < rects.length; i++)
@@ -75,24 +81,16 @@ extension _FlyerPageFrame on _FlyerPage {
               ],
             ),
           ),
-        if (live != null)
+        if (set != null)
           for (final d in promoZoneDividers(frame.split, frame.ratios, size))
             _ZoneDividerHandle(
               key: ValueKey('zone-divider-${d.ratio}-${d.horizontal}'),
               divider: d,
+              extent: d.horizontal ? size.height : size.width,
               share: frame.ratio(d.ratio),
-              onDrag: (delta) => live(
-                frame.copyWith(
-                  ratios: promoDragRatio(
-                    frame.split,
-                    frame.ratios,
-                    d,
-                    delta,
-                    d.horizontal ? size.height : size.width,
-                  ),
-                ),
-              ),
-              onEnd: onFrameCommit,
+              shareFor: (delta) => dragged(d, delta)[d.ratio],
+              onCommit: (delta) =>
+                  set(frame.copyWith(ratios: dragged(d, delta))),
               onActive: onFrameDragActive,
             ),
       ],
@@ -318,77 +316,122 @@ extension _FlyerPageFrame on _FlyerPage {
 }
 
 /// Non-printable safe-area bounds with drag handles (current page only).
-class _SafeAreaGuides extends StatelessWidget {
+/// Dragging writes only [preview] (this overlay repaints); the grid reflows
+/// once when [onCommit] runs on release.
+class _SafeAreaGuides extends StatefulWidget {
   const _SafeAreaGuides({
     required this.frame,
-    required this.safe,
     required this.size,
-    required this.onChanged,
-    this.onEnd,
+    required this.onCommit,
+    this.preview,
     this.onActive,
   });
 
   final PromoPageFrame frame;
-  final Rect safe;
   final Size size;
-  final ValueChanged<PromoPageFrame> onChanged;
-  final VoidCallback? onEnd;
+  final ValueNotifier<PromoPageFrame?>? preview;
+  final ValueChanged<PromoPageFrame> onCommit;
   final ValueChanged<bool>? onActive;
 
   @override
+  State<_SafeAreaGuides> createState() => _SafeAreaGuidesState();
+}
+
+class _SafeAreaGuidesState extends State<_SafeAreaGuides> {
+  ValueNotifier<PromoPageFrame?>? _own;
+
+  ValueNotifier<PromoPageFrame?> get _preview =>
+      widget.preview ?? (_own ??= ValueNotifier(null));
+
+  @override
+  void dispose() {
+    _own?.dispose();
+    super.dispose();
+  }
+
+  void _drag(PromoPageFrame Function(PromoPageFrame f) patch) {
+    _preview.value = patch(_preview.value ?? widget.frame);
+  }
+
+  void _end() {
+    final f = _preview.value;
+    if (f != null) widget.onCommit(f);
+    _preview.value = null;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final cx = safe.center.dx;
-    final cy = safe.center.dy;
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Positioned.fill(
-          child: IgnorePointer(
-            child: CustomPaint(painter: _SafeAreaPainter(safe)),
-          ),
-        ),
-        Positioned(
-          left: cx - 60,
-          top: safe.top - 13,
-          child: _GuideHandle(
-            key: const Key('safe-guide-top'),
-            label: '↑↓ حد علوي',
-            vertical: true,
-            onDelta: (d) =>
-                onChanged(frame.copyWith(safeTop: frame.safeTop + d / size.height)),
-            onEnd: onEnd,
-            onActive: onActive,
-          ),
-        ),
-        Positioned(
-          left: cx - 60,
-          top: safe.bottom - 13,
-          child: _GuideHandle(
-            key: const Key('safe-guide-bottom'),
-            label: '↑↓ حد سفلي',
-            vertical: true,
-            onDelta: (d) => onChanged(
-                frame.copyWith(safeBottom: frame.safeBottom - d / size.height)),
-            onEnd: onEnd,
-            onActive: onActive,
-          ),
-        ),
-        Positioned(
-          left: safe.left - 8,
-          top: cy - 13,
-          child: _GuideHandle(
-            key: const Key('safe-guide-sides'),
-            label: '←→ هوامش جانبية',
-            vertical: false,
-            onDelta: (d) {
-              final side = frame.safeLeft + d / size.width;
-              onChanged(frame.copyWith(safeLeft: side, safeRight: side));
-            },
-            onEnd: onEnd,
-            onActive: onActive,
-          ),
-        ),
-      ],
+    final size = widget.size;
+    return ValueListenableBuilder<PromoPageFrame?>(
+      valueListenable: _preview,
+      builder: (context, preview, _) {
+        final frame = preview ?? widget.frame;
+        if (!frame.showsGuides && preview == null) {
+          return const SizedBox.shrink();
+        }
+        final safe = Rect.fromLTRB(
+          size.width * frame.safeLeft,
+          size.height * frame.safeTop,
+          size.width * (1 - frame.safeRight),
+          size.height * (1 - frame.safeBottom),
+        );
+        String pct(double v) => '${(v * 100).round()}%';
+        Widget handle(String key, String label, bool vertical,
+                ValueChanged<double> onDelta) =>
+            _GuideHandle(
+              key: Key(key),
+              label: label,
+              vertical: vertical,
+              onDelta: onDelta,
+              onEnd: _end,
+              onActive: widget.onActive,
+            );
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(painter: _SafeAreaPainter(safe)),
+              ),
+            ),
+            Positioned(
+              left: safe.center.dx - 60,
+              top: safe.top - 13,
+              child: handle(
+                'safe-guide-top',
+                '↑↓ حد علوي ${pct(frame.safeTop)}',
+                true,
+                (d) => _drag(
+                    (f) => f.copyWith(safeTop: f.safeTop + d / size.height)),
+              ),
+            ),
+            Positioned(
+              left: safe.center.dx - 60,
+              top: safe.bottom - 13,
+              child: handle(
+                'safe-guide-bottom',
+                '↑↓ حد سفلي ${pct(frame.safeBottom)}',
+                true,
+                (d) => _drag((f) =>
+                    f.copyWith(safeBottom: f.safeBottom - d / size.height)),
+              ),
+            ),
+            Positioned(
+              left: safe.left - 8,
+              top: safe.center.dy - 13,
+              child: handle(
+                'safe-guide-sides',
+                '←→ هوامش جانبية ${pct(frame.safeLeft)}',
+                false,
+                (d) => _drag((f) {
+                  final side = f.safeLeft + d / size.width;
+                  return f.copyWith(safeLeft: side, safeRight: side);
+                }),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -423,7 +466,10 @@ class _GuideHandle extends StatelessWidget {
           onActive?.call(false);
           onEnd?.call();
         },
-        onPanCancel: () => onActive?.call(false),
+        onPanCancel: () {
+          onActive?.call(false);
+          onEnd?.call();
+        },
         child: Container(
           height: 26,
           constraints: const BoxConstraints(minWidth: 120),
@@ -450,26 +496,65 @@ class _GuideHandle extends StatelessWidget {
   }
 }
 
-/// Draggable split between two brand zones (non-printable).
-class _ZoneDividerHandle extends StatelessWidget {
+/// Draggable split between two brand zones (non-printable). Only this
+/// handle moves while dragging; the zones reflow once on release.
+class _ZoneDividerHandle extends StatefulWidget {
   const _ZoneDividerHandle({
     super.key,
     required this.divider,
+    required this.extent,
     required this.share,
-    required this.onDrag,
-    this.onEnd,
+    required this.shareFor,
+    required this.onCommit,
     this.onActive,
   });
 
   final PromoZoneDivider divider;
+
+  /// Page pixels along the drag axis.
+  final double extent;
   final double share;
-  final ValueChanged<double> onDrag;
-  final VoidCallback? onEnd;
+
+  /// Ratio after a total drag of the given pixels (clamped).
+  final double Function(double delta) shareFor;
+  final ValueChanged<double> onCommit;
   final ValueChanged<bool>? onActive;
 
   @override
+  State<_ZoneDividerHandle> createState() => _ZoneDividerHandleState();
+}
+
+class _ZoneDividerHandleState extends State<_ZoneDividerHandle> {
+  var _delta = 0.0;
+  var _dragging = false;
+
+  @override
   Widget build(BuildContext context) {
-    final d = divider;
+    final share = _dragging ? widget.shareFor(_delta) : widget.share;
+    final shift = (share - widget.share) *
+        widget.extent *
+        (widget.divider.invert ? -1 : 1);
+    final base = widget.divider;
+    final d = (
+      ratio: base.ratio,
+      horizontal: base.horizontal,
+      position: base.position + shift,
+      start: base.start,
+      end: base.end,
+      invert: base.invert,
+    );
+    final onActive = widget.onActive;
+    void onDrag(double v) => setState(() => _delta += v);
+    void onEnd() {
+      if (!_dragging) return;
+      final total = _delta;
+      setState(() {
+        _dragging = false;
+        _delta = 0;
+      });
+      widget.onCommit(total);
+    }
+
     const thick = 18.0;
     final first = (share * 100).round();
     final label = d.horizontal
@@ -481,14 +566,21 @@ class _ZoneDividerHandle extends StatelessWidget {
               : SystemMouseCursors.resizeColumn,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onPanStart: (_) => onActive?.call(true),
+            onPanStart: (_) {
+              _dragging = true;
+              _delta = 0;
+              onActive?.call(true);
+            },
             onPanUpdate: (u) =>
                 onDrag(d.horizontal ? u.delta.dy : u.delta.dx),
             onPanEnd: (_) {
               onActive?.call(false);
-              onEnd?.call();
+              onEnd();
             },
-            onPanCancel: () => onActive?.call(false),
+            onPanCancel: () {
+              onActive?.call(false);
+              onEnd();
+            },
             child: child,
           ),
         );

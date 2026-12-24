@@ -3,6 +3,9 @@ part of 'promotional_magazine_generator.dart';
 /// A magnetic alignment line in page pixels: vertical lines sit at x.
 typedef PromoSnapGuide = ({bool vertical, double position});
 
+/// The card being dragged by «✥» and its live offset in page pixels.
+typedef PromoCardDrag = ({String id, Offset offset});
+
 const _snapColor = Color(0xFFEC4899);
 const _snapThreshold = 7.0;
 
@@ -74,35 +77,50 @@ extension _FlyerPageDesign on _FlyerPage {
 
   /// Base colour + design images in stack order (printed).
   Widget _designBackground(PromoPageFrame frame) {
-    return ClipRect(
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: ColoredBox(
-              key: const ValueKey('page-base-color'),
-              color: frame.pageBaseColor ?? Colors.white,
-            ),
+    final drag = designDrag;
+    Widget image(PromoDesignLayer l) => IgnorePointer(
+          child: Image.memory(
+            l.bytes,
+            fit: _frameBoxFit(l.fit),
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.high,
           ),
-          for (final l in frame.designLayers)
-            Positioned(
-              key: ValueKey('design-layer-${l.id}'),
-              left: l.x * _w,
-              top: l.y * _h,
-              width: l.width * _w,
-              height: l.height * _h,
-              child: IgnorePointer(
-                child: _withOpacity(
-                  l.opacity,
-                  Image.memory(
-                    l.bytes,
-                    fit: _frameBoxFit(l.fit),
-                    gaplessPlayback: true,
-                    filterQuality: FilterQuality.high,
-                  ),
-                ),
+        );
+    Widget placed(PromoDesignLayer l, Widget child) => Positioned(
+          key: ValueKey('design-layer-${l.id}'),
+          left: l.x * _w,
+          top: l.y * _h,
+          width: l.width * _w,
+          height: l.height * _h,
+          child: child,
+        );
+    return RepaintBoundary(
+      child: ClipRect(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: ColoredBox(
+                key: const ValueKey('page-base-color'),
+                color: frame.pageBaseColor ?? Colors.white,
               ),
             ),
-        ],
+            for (final l in frame.designLayers)
+              if (drag == null)
+                placed(l, _withOpacity(l.opacity, image(l)))
+              else
+                // Live move / resize / opacity repaints only this image.
+                ValueListenableBuilder<PromoDesignLayer?>(
+                  key: ValueKey('design-live-${l.id}'),
+                  valueListenable: drag,
+                  child: RepaintBoundary(child: image(l)),
+                  builder: (context, live, child) {
+                    final cur = live != null && live.id == l.id ? live : l;
+                    return placed(
+                        cur, Opacity(opacity: cur.opacity, child: child));
+                  },
+                ),
+          ],
+        ),
       ),
     );
   }
@@ -132,7 +150,7 @@ extension _FlyerPageDesign on _FlyerPage {
     if (!frameEditing) return const [];
     final id = selectedDesignLayer;
     final layer = frame == null || id == null ? null : frame.layer(id);
-    final live = onFrameLive;
+    final set = onFrameSet;
     final guides = cardGuides;
     return [
       if (guides != null)
@@ -149,13 +167,13 @@ extension _FlyerPageDesign on _FlyerPage {
             ),
           ),
         ),
-      if (layer != null && frame != null && live != null)
+      if (layer != null && frame != null && set != null)
         Positioned.fill(
           child: _DesignLayerEditor(
             key: ValueKey('design-editor-${layer.id}'),
             layer: layer,
-            onLive: (l) => live(frame.withLayer(l)),
-            onEnd: onFrameCommit,
+            onLive: (l) => designDrag?.value = l,
+            onCommit: (l) => set(frame.withLayer(l)),
             onActive: onFrameDragActive,
             onDone: onDesignSelect == null ? null : () => onDesignSelect!(null),
           ),
@@ -176,35 +194,44 @@ extension _FlyerPageDesign on _FlyerPage {
       (item?.cardOffsetX ?? 0) * _w,
       (item?.cardOffsetY ?? 0) * _h,
     );
-    final move = onCardMove;
-    return Transform.translate(
-      offset: offset,
-      child: _CardMarker(
-        id: id,
-        child: Stack(
-          clipBehavior: Clip.none,
-          fit: StackFit.passthrough,
-          children: [
-            child,
-            if (movable && move != null && showSelection)
-              Positioned(
-                top: 3,
-                left: 0,
-                right: 0,
-                child: Center(
-                  child: _CardMoveHandle(
-                    key: ValueKey('card-move-$id'),
-                    id: id,
-                    offset: offset,
-                    onMove: move,
-                    onEnd: onCardGestureEnd,
-                    onActive: onFrameDragActive,
-                    guides: cardGuides,
-                  ),
+    final commit = onCardCommit;
+    final drag = cardDrag;
+    final body = _CardMarker(
+      id: id,
+      child: Stack(
+        clipBehavior: Clip.none,
+        fit: StackFit.passthrough,
+        children: [
+          child,
+          if (movable && commit != null && showSelection)
+            Positioned(
+              top: 3,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: _CardMoveHandle(
+                  key: ValueKey('card-move-$id'),
+                  id: id,
+                  offset: offset,
+                  live: drag,
+                  onCommit: commit,
+                  onActive: onFrameDragActive,
+                  guides: cardGuides,
                 ),
               ),
-          ],
-        ),
+            ),
+        ],
+      ),
+    );
+    if (drag == null) return Transform.translate(offset: offset, child: body);
+    // While dragging only this transform changes; the card is not rebuilt
+    // or repainted.
+    return ValueListenableBuilder<PromoCardDrag?>(
+      valueListenable: drag,
+      child: RepaintBoundary(child: body),
+      builder: (context, live, child) => Transform.translate(
+        offset: live != null && live.id == id ? live.offset : offset,
+        child: child,
       ),
     );
   }
@@ -252,14 +279,18 @@ class _DesignLayerEditor extends StatefulWidget {
     super.key,
     required this.layer,
     required this.onLive,
-    this.onEnd,
+    required this.onCommit,
     this.onActive,
     this.onDone,
   });
 
   final PromoDesignLayer layer;
+
+  /// Every pointer move (preview only, no history).
   final ValueChanged<PromoDesignLayer> onLive;
-  final VoidCallback? onEnd;
+
+  /// Release: the final layer, one undo step.
+  final ValueChanged<PromoDesignLayer> onCommit;
   final ValueChanged<bool>? onActive;
   final VoidCallback? onDone;
 
@@ -282,15 +313,16 @@ class _DesignLayerEditorState extends State<_DesignLayerEditor> {
   }
 
   void _update(PromoDesignLayer next) {
-    _drag = next;
+    setState(() => _drag = next);
     widget.onLive(next);
   }
 
   void _end() {
-    if (_drag == null) return;
-    _drag = null;
+    final last = _drag;
+    if (last == null) return;
     widget.onActive?.call(false);
-    widget.onEnd?.call();
+    widget.onCommit(last);
+    _drag = null;
   }
 
   @override
@@ -419,16 +451,20 @@ class _CardMoveHandle extends StatefulWidget {
     super.key,
     required this.id,
     required this.offset,
-    required this.onMove,
-    this.onEnd,
+    required this.onCommit,
+    this.live,
     this.onActive,
     this.guides,
   });
 
   final String id;
   final Offset offset;
-  final void Function(String id, Offset offsetPx) onMove;
-  final VoidCallback? onEnd;
+
+  /// Release: final offset in page pixels (one undo step).
+  final void Function(String id, Offset offsetPx) onCommit;
+
+  /// Live offset while dragging (moves only this card's transform).
+  final ValueNotifier<PromoCardDrag?>? live;
   final ValueChanged<bool>? onActive;
   final ValueNotifier<List<PromoSnapGuide>>? guides;
 
@@ -443,12 +479,14 @@ class _CardMoveHandleState extends State<_CardMoveHandle> {
   var _xs = const <double>[];
   var _ys = const <double>[];
   var _active = false;
+  Offset? _last;
 
   void _begin(DragStartDetails _) {
     _active = true;
     widget.onActive?.call(true);
     _start = widget.offset;
     _raw = Offset.zero;
+    _last = null;
     final root = context.findAncestorRenderObjectOfType<_RenderPageRoot>();
     final rects = root == null ? <String, Rect>{} : promoCardRects(root);
     _base = rects.remove(widget.id)?.shift(-_start);
@@ -477,8 +515,11 @@ class _CardMoveHandleState extends State<_CardMoveHandle> {
         guides.add((vertical: false, position: sy));
       }
     }
-    widget.guides?.value = guides;
-    widget.onMove(widget.id, next);
+    if (guides.isNotEmpty || widget.guides?.value.isNotEmpty == true) {
+      widget.guides?.value = guides;
+    }
+    _last = next;
+    widget.live?.value = (id: widget.id, offset: next);
   }
 
   void _finish() {
@@ -486,7 +527,13 @@ class _CardMoveHandleState extends State<_CardMoveHandle> {
     _active = false;
     widget.guides?.value = const [];
     widget.onActive?.call(false);
-    widget.onEnd?.call();
+    final last = _last;
+    _last = null;
+    if (last != null) {
+      widget.onCommit(widget.id, last);
+    } else {
+      widget.live?.value = null;
+    }
   }
 
   @override
@@ -629,44 +676,16 @@ extension _DesignLayerTools on _PromoMagazineDialogState {
         ],
       ),
       _sectionTitle('لون أساس الصفحة (خلف الصور)'),
-      Wrap(
+      _colorRow(
         key: const Key('page-base-colors'),
-        spacing: 6,
-        runSpacing: 6,
-        children: [
-          for (final (name, c) in _zoneBrandColors)
-            Tooltip(
-              message: name,
-              child: InkWell(
-                key: Key('page-base-${c.toARGB32()}'),
-                customBorder: const CircleBorder(),
-                onTap: () =>
-                    _editFrame(page, (f) => f.copyWith(pageBaseColor: c)),
-                child: Container(
-                  width: 24,
-                  height: 24,
-                  decoration: BoxDecoration(
-                    color: c,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: f.pageBaseColor?.toARGB32() == c.toARGB32()
-                          ? _guideColor
-                          : const Color(0xFFCBD5E1),
-                      width: f.pageBaseColor?.toARGB32() == c.toARGB32() ? 3 : 1,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          if (f.pageBaseColor != null)
-            IconButton(
-              tooltip: 'أبيض (افتراضي)',
-              visualDensity: VisualDensity.compact,
-              onPressed: () =>
-                  _editFrame(page, (f) => f.copyWith(clearBaseColor: true)),
-              icon: const Icon(Icons.format_color_reset_outlined, size: 18),
-            ),
-        ],
+        value: f.pageBaseColor,
+        swatchKey: (c) => Key('page-base-${c.toARGB32()}'),
+        customKey: 'page-base-custom',
+        onPick: (c) => _editFrame(page, (f) => f.copyWith(pageBaseColor: c)),
+        clearTooltip: 'أبيض (افتراضي)',
+        onClear: f.pageBaseColor == null
+            ? null
+            : () => _editFrame(page, (f) => f.copyWith(clearBaseColor: true)),
       ),
       if (layers.isNotEmpty) ...[
         _sectionTitle('طبقات التصميم (${layers.length}) — الأعلى أولاً'),
@@ -784,7 +803,8 @@ extension _DesignLayerTools on _PromoMagazineDialogState {
         value: l.opacity,
         min: 0.05,
         max: 1,
-        onChanged: (v) => _frameLive(
+        onPreview: (v) => _designDrag.value = l.copyWith(opacity: v),
+        onCommit: (v) => _commitFrame(
           page,
           _frameOf(page).withLayer(l.copyWith(opacity: v)),
         ),

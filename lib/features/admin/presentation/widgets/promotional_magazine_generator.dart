@@ -23,6 +23,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/web/web_file_download.dart';
+import '../../../../core/web/web_eye_dropper.dart';
 import '../../../../core/web/web_image_clipboard.dart';
 import '../../../../core/web/web_image_paste.dart';
 import '../../../../core/web/web_unload_guard.dart';
@@ -43,6 +44,7 @@ import '../providers/staff_session_providers.dart';
 import 'magazine_program_sources.dart';
 
 part 'promo_brand_zone_widgets.dart';
+part 'promo_color_picker.dart';
 part 'promo_flyer_badges.dart';
 part 'promo_magazine_history.dart';
 part 'promo_magazine_launcher.dart';
@@ -1580,10 +1582,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   var _projectArmed = false;
   var _projectSaving = false;
   String? _projectSaveError;
-  Timer? _autoSaveTimer;
   Future<bool>? _saveInFlight;
   var _exitConfirmed = false;
-  var _projectGeneration = 0;
 
   /// Selected brand zone of the current page («إعدادات المنطقة المحددة»).
   int? _frameZone;
@@ -1598,9 +1598,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   final _cardGuides = ValueNotifier<List<PromoSnapGuide>>(const []);
   Timer? _nudgeCommit;
 
+  /// Live drag previews: only the listening overlay / card / layer repaints
+  /// while the pointer moves; the model is committed once on release.
+  final _cardDrag = ValueNotifier<PromoCardDrag?>(null);
+  final _designDrag = ValueNotifier<PromoDesignLayer?>(null);
+  final _framePreview = ValueNotifier<PromoPageFrame?>(null);
+
   /// Bumped when the save status changes (status pill / exit guard).
   final _saveTick = ValueNotifier<int>(0);
-  static const _autoSaveDelay = Duration(milliseconds: 3500);
   PromoWeightUnit _pageWeightUnit = PromoWeightUnit.g250;
   PromoPriceRounding _pageWeightRounding = PromoPriceRounding.none;
 
@@ -1873,7 +1878,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _page1Layout = PromoMagazinePage1Layout.standard;
     }
     _orderedProducts = _sortedProducts;
-    _projectGeneration = widget.project?.generation ?? 0;
     final restore = widget.restoreState;
     if (restore != null) {
       // Saved project: exactly as saved, no regenerated pages or defaults.
@@ -1928,8 +1932,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _historyDebounce?.cancel();
     _nudgeCommit?.cancel();
     _cardGuides.dispose();
-    _autoSaveTimer?.cancel();
-    _saveOnLeave();
+    _cardDrag.dispose();
+    _designDrag.dispose();
+    _framePreview.dispose();
     WebUnloadGuard.set(this, false);
     _saveTick.dispose();
     if (_layerSaveTimer?.isActive ?? false) {
@@ -2630,9 +2635,23 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _markDirty();
   }
 
-  /// Guide / divider drag on the canvas (history on release).
+  /// Keyboard nudge of a design image (history on a short pause).
   void _frameLive(int page, PromoPageFrame frame) =>
       setState(() => _putFrame(page, frame));
+
+  /// End of a guide / divider / design drag or slider: one rebuild, one
+  /// undo step; then the live preview is dropped.
+  void _commitFrame(int page, PromoPageFrame frame) {
+    _editFrame(page, (_) => frame);
+    _framePreview.value = null;
+    _designDrag.value = null;
+  }
+
+  void _commitCardMove(String id, Offset px) {
+    _moveCard(id, px);
+    _cardDrag.value = null;
+    _onCardGestureEnd();
+  }
 
   void _frameCommit() {
     _pushHistory();
@@ -2980,13 +2999,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
 
   // ───────────────────── Project save / resume ─────────────────────
 
-  /// Any edit: unsaved until the debounced auto-save (or «حفظ») runs.
+  /// Any edit: an O(1) flag. Nothing is saved until «حفظ المشروع», Ctrl+S or
+  /// «حفظ وخروج».
   void _markDirty() {
     if (!_projectArmed || widget.project == null || _exitConfirmed) return;
-    _autoSaveTimer?.cancel();
-    _autoSaveTimer = Timer(_autoSaveDelay, () {
-      if (mounted) unawaited(_saveProject(silent: true));
-    });
     if (_projectDirty) return;
     _projectDirty = true;
     WebUnloadGuard.set(this, true);
@@ -3010,16 +3026,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         'pages_index': _pagesIndexJson(),
       };
 
-  /// «حفظ المشروع» / Ctrl+S / auto-save. The state is captured now; uploads
-  /// and the write run after any save already in flight.
-  Future<bool> _saveProject({bool silent = false}) {
+  /// «حفظ المشروع» / Ctrl+S / «حفظ وخروج» — the only saves. The state is
+  /// captured now; uploads and the write run after any save in flight.
+  Future<bool> _saveProject() {
     final project = widget.project;
     final assets = widget.projectAssets;
     if (project == null || assets == null) return Future.value(true);
-    _autoSaveTimer?.cancel();
-    if (silent && !_projectDirty && project.persisted) {
-      return _saveInFlight ?? Future.value(true);
-    }
     final state = _projectStateSnapshot();
     final pageIndex = _pageIndex;
     final draft = (
@@ -3053,18 +3065,16 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           ..savedAt = summary.updatedAt ?? DateTime.now()
           ..savedPageIndex = pageIndex;
         if (!_projectDirty) WebUnloadGuard.set(this, false);
-        if (!silent) {
-          _showStudioMessage(assets.inlineFallbacks > 0
-              ? 'تم حفظ المشروع ✓ (${assets.inlineFallbacks} صورة محفوظة داخل المشروع لتعذّر رفعها)'
-              : 'تم حفظ المشروع ✓');
-        }
+        _showStudioMessage(assets.inlineFallbacks > 0
+            ? 'تم حفظ المشروع ✓ (${assets.inlineFallbacks} صورة محفوظة داخل المشروع لتعذّر رفعها)'
+            : 'تم حفظ المشروع ✓');
         return true;
       } catch (e) {
         debugPrint('magazine project save: $e');
         _projectDirty = true;
         _projectSaveError = '$e';
         WebUnloadGuard.set(this, true);
-        if (!silent) _showStudioMessage('تعذّر حفظ المشروع: $e');
+        _showStudioMessage('تعذّر حفظ المشروع: $e');
         return false;
       }
     }).whenComplete(() {
@@ -3076,16 +3086,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     });
     _saveInFlight = next;
     return next;
-  }
-
-  /// Leaving without the exit dialog (nothing unsaved): keep the page the
-  /// user was on, so the next open lands there.
-  void _saveOnLeave() {
-    final project = widget.project;
-    if (project == null || _exitConfirmed || !_projectArmed) return;
-    if (project.generation != _projectGeneration) return;
-    final pageMoved = project.persisted && project.savedPageIndex != _pageIndex;
-    if (_projectDirty || pageMoved) unawaited(_saveProject(silent: true));
   }
 
   /// «رجوع» with unsaved edits: حفظ وخروج | خروج بدون حفظ | إلغاء.
@@ -3126,7 +3126,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (choice == 'save' && !await _saveProject()) return;
     if (!mounted) return;
     _exitConfirmed = true;
-    _autoSaveTimer?.cancel();
     WebUnloadGuard.set(this, false);
     Navigator.of(context).pop();
   }
@@ -3345,7 +3344,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         final mode = widget.projectAssets?.repository.modeLabel ?? '';
         return Tooltip(
           message: error == null
-              ? 'يُحفظ تلقائياً بعد كل تعديل • $mode'
+              ? 'الحفظ يدوي فقط: «حفظ المشروع» أو Ctrl+S • $mode'
               : 'آخر خطأ: $error',
           child: InkWell(
             key: const Key('project-save-status'),
@@ -3596,7 +3595,6 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _pageIndex = later.isEmpty ? next.first : later.first;
     });
     _persistSavedPages();
-    if (widget.project != null) unawaited(_saveProject());
   }
 
   void _returnPageToEditor(int index) {
@@ -6143,9 +6141,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (id == null) return;
     final initial =
         _itemOverrides[id]?.cardBgColor ?? const Color(0xFFFFFFFF);
-    final picked = await showDialog<Color>(
-      context: context,
-      builder: (ctx) => _HsvColorPickerDialog(initial: initial),
+    final picked = await showPromoColorPicker(
+      context,
+      initial: initial,
+      title: 'لون خلفية الكارت',
     );
     if (picked == null || !mounted) return;
     _setSelectedCardBg(picked);
@@ -10017,12 +10016,18 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             children: [
               Expanded(
                 flex: 2,
-                child: FilledButton.icon(
-                  key: const Key('studio-save-page'),
-                  style: compact,
-                  onPressed: _busy || _viewerOpen ? null : _saveCurrentPage,
-                  icon: const Icon(Icons.check_circle_outline, size: 16),
-                  label: const Text('حفظ', softWrap: false, maxLines: 1),
+                child: Tooltip(
+                  message: 'تعليم الصفحة كمكتملة والانتقال للتالية '
+                      '(لا يحفظ المشروع — استخدم «حفظ المشروع»)',
+                  child: FilledButton.icon(
+                    key: const Key('studio-save-page'),
+                    style: compact,
+                    onPressed: _busy || _viewerOpen ? null : _saveCurrentPage,
+                    icon: const Icon(Icons.check_circle_outline, size: 16),
+                    label: const FittedBox(
+                      child: Text('اعتماد الصفحة', softWrap: false),
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(width: 6),
@@ -11815,13 +11820,15 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                         if (_rightCollapsed)
                           _collapsedRail()
                         else
-                          _buildRightRail(
-                            pages: pages,
-                            safeIndex: safeIndex,
-                            editingIndices: editingIndices,
-                            savedIndices: savedIndices,
-                            viewIndices: viewIndices,
-                            viewerCursor: viewerCursor,
+                          RepaintBoundary(
+                            child: _buildRightRail(
+                              pages: pages,
+                              safeIndex: safeIndex,
+                              editingIndices: editingIndices,
+                              savedIndices: savedIndices,
+                              viewIndices: viewIndices,
+                              viewerCursor: viewerCursor,
+                            ),
                           ),
                         VerticalDivider(width: 1, color: palette.border),
                         Expanded(
@@ -12118,11 +12125,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                                   !_viewerOpen,
                                                               selectedZone:
                                                                   _frameZone,
-                                                              onFrameLive: (f) =>
-                                                                  _frameLive(
+                                                              onFrameSet: (f) =>
+                                                                  _commitFrame(
                                                                       i, f),
-                                                              onFrameCommit:
-                                                                  _frameCommit,
                                                               onZoneSelect:
                                                                   _selectFrameZone,
                                                               onFrameDragActive:
@@ -12134,10 +12139,18 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                                   _designLayerId,
                                                               onDesignSelect:
                                                                   _selectDesignLayer,
-                                                              onCardMove:
-                                                                  _moveCard,
+                                                              onCardCommit:
+                                                                  _commitCardMove,
                                                               cardGuides:
                                                                   _cardGuides,
+                                                              cardDrag:
+                                                                  _cardDrag,
+                                                              designDrag:
+                                                                  _designDrag,
+                                                              framePreview: i ==
+                                                                      safeIndex
+                                                                  ? _framePreview
+                                                                  : null,
                                                             )),
                                                     ),
                                                 ],
@@ -12152,7 +12165,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                         ),
                         if (!_viewerOpen) ...[
                           VerticalDivider(width: 1, color: palette.border),
-                          _buildInspector(),
+                          RepaintBoundary(child: _buildInspector()),
                         ],
                       ],
                     ),
@@ -12289,14 +12302,16 @@ class _FlyerPage extends StatelessWidget {
     this.onFreeMove,
     this.frameEditing = false,
     this.selectedZone,
-    this.onFrameLive,
-    this.onFrameCommit,
+    this.onFrameSet,
     this.onZoneSelect,
     this.onFrameDragActive,
     this.selectedDesignLayer,
     this.onDesignSelect,
-    this.onCardMove,
+    this.onCardCommit,
     this.cardGuides,
+    this.cardDrag,
+    this.designDrag,
+    this.framePreview,
   });
 
   /// Current page in the editor: safe-area guides, split handles and the
@@ -12307,14 +12322,22 @@ class _FlyerPage extends StatelessWidget {
   final String? selectedDesignLayer;
   final ValueChanged<String?>? onDesignSelect;
 
-  /// «✥» card drag: new card offset in page pixels (live, no history).
-  final void Function(String id, Offset offsetPx)? onCardMove;
+  /// «✥» card drag released: final card offset in page pixels (one undo
+  /// step). While dragging only [cardDrag] / [cardGuides] change.
+  final void Function(String id, Offset offsetPx)? onCardCommit;
   final ValueNotifier<List<PromoSnapGuide>>? cardGuides;
+  final ValueNotifier<PromoCardDrag?>? cardDrag;
+
+  /// Live move / resize / opacity of one design image (not yet committed).
+  final ValueNotifier<PromoDesignLayer?>? designDrag;
+
+  /// Live safe-area insets (guide drag or sidebar slider), drawn by the
+  /// guide overlay only; the grid reflows once on commit.
+  final ValueNotifier<PromoPageFrame?>? framePreview;
   final int? selectedZone;
 
-  /// Live guide / divider drags (no history); [onFrameCommit] on release.
-  final ValueChanged<PromoPageFrame>? onFrameLive;
-  final VoidCallback? onFrameCommit;
+  /// Guide / divider / design drag released: the final frame (one undo step).
+  final ValueChanged<PromoPageFrame>? onFrameSet;
   final ValueChanged<int>? onZoneSelect;
   final ValueChanged<bool>? onFrameDragActive;
 

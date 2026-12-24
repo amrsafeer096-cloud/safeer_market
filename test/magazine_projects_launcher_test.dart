@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safeer_market/features/admin/data/magazine_project_store.dart';
 import 'package:safeer_market/features/admin/data/promo_program_service.dart';
@@ -193,7 +194,8 @@ void main() {
     expect(repo.rows.values.single['title'], 'مجلة رمضان');
   });
 
-  testWidgets('auto-save runs a few seconds after an edit', (tester) async {
+  testWidgets('no auto-save: edits stay unsaved until «حفظ المشروع» / Ctrl+S',
+      (tester) async {
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -232,13 +234,34 @@ void main() {
     }
     await tester.enterText(
         find.byKey(const Key('project-title-field')), 'مجلة تلقائية');
-    await tester.pump(const Duration(seconds: 2));
+    for (var i = 0; i < 24; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+    }
     expect(repo.saves, 0);
+    expect(find.text('تعديلات غير محفوظة •'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('project-save')));
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(repo.saves, 1);
     expect(repo.rows.values.single['title'], 'مجلة تلقائية');
     expect(find.textContaining('تم الحفظ ✓'), findsOneWidget);
+
+    await tester.enterText(
+        find.byKey(const Key('project-title-field')), 'مجلة يدوية');
+    for (var i = 0; i < 24; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    expect(repo.saves, 1);
+    expect(find.text('تعديلات غير محفوظة •'), findsOneWidget);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(repo.saves, 2);
+    expect(repo.rows.values.single['title'], 'مجلة يدوية');
   });
 }

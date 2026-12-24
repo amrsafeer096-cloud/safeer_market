@@ -352,6 +352,37 @@ void main() {
       await gesture.up();
       await settle(3);
       expect(find.byKey(const ValueKey('card-snap-guides')), findsNothing);
+      expect(card(0).center.dx, closeTo(page.center.dx, 1));
+
+      Future<void> ctrl(LogicalKeyboardKey key) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(key);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await settle(3);
+      }
+
+      // The whole multi-step drag is a single undo step.
+      await ctrl(LogicalKeyboardKey.keyZ);
+      expect(card(0).center.dx, closeTo(before.center.dx, 1));
+      await ctrl(LogicalKeyboardKey.keyY);
+      expect(card(0).center.dx, closeTo(page.center.dx, 1));
+
+      // A safe-area guide drag only moves the overlay until release, then
+      // the grid reflows once.
+      final topGuide = find.byKey(const Key('safe-guide-top'));
+      final cardTop = card(3).top;
+      final g2 = await tester.startGesture(tester.getCenter(topGuide));
+      await g2.moveBy(const Offset(0, 20));
+      await tester.pump();
+      await g2.moveBy(const Offset(0, 20));
+      await tester.pump();
+      expect(card(3).top, closeTo(cardTop, 0.5));
+      expect(find.textContaining('حد علوي'), findsWidgets);
+      await g2.up();
+      await settle(3);
+      expect(keyRect('page-safe-area').top, greaterThan(page.top + 30));
+      await ctrl(LogicalKeyboardKey.keyZ);
+      expect(keyRect('page-safe-area').top, closeTo(page.top, 1));
 
       // Arrow keys nudge the selected card (Shift = bigger step).
       final x0 = card(0).center.dx;
@@ -464,6 +495,44 @@ void main() {
       await settle(3);
       expect(keyRect('design-layer-bottom').width,
           closeTo(resized.width, 1));
+
+      // «تخصيص درجة اللون»: hex code + apply; no EyeDropper here → hint.
+      Color baseColor() => tester
+          .widget<ColoredBox>(find.byKey(const ValueKey('page-base-color')))
+          .color;
+      await tapKey('page-base-custom');
+      expect(find.byKey(const Key('color-picker')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('color-eyedropper')));
+      await settle(2);
+      expect(find.byKey(const Key('color-eyedropper-hint')), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('color-hex')), '#0F6A43');
+      await settle(2);
+      expect(
+        tester
+            .widget<Container>(find.byKey(const Key('color-after')))
+            .decoration,
+        isA<BoxDecoration>().having(
+            (d) => d.color?.toARGB32(), 'color', 0xFF0F6A43),
+      );
+      await tester.tap(find.byKey(const Key('color-apply')));
+      await settle(3);
+      expect(find.byKey(const Key('color-picker')), findsNothing);
+      expect(baseColor().toARGB32(), 0xFF0F6A43);
+
+      // Recent swatch, square drag → new colour; «إلغاء» keeps the page.
+      await tapKey('page-base-custom');
+      expect(find.byKey(const Key('color-recent-0')), findsOneWidget);
+      await tester.drag(
+          find.byKey(const Key('color-square')), const Offset(-80, -40));
+      await settle(2);
+      final hex = tester
+          .widget<TextField>(find.byKey(const Key('color-hex')))
+          .controller!
+          .text;
+      expect(hex, isNot('#0F6A43'));
+      await tester.tap(find.byKey(const Key('color-cancel')));
+      await settle(3);
+      expect(baseColor().toARGB32(), 0xFF0F6A43);
     });
   });
 }
