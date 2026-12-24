@@ -45,7 +45,16 @@ class PromoFreeLayer {
     this.currency,
     this.linkedProductId,
     this.imageBytes,
+    this.tagStyle = PromoPriceTagStyle.none,
+    this.transferred = false,
   });
+
+  /// Price stamps: colours, digits, gap, layout (rotation is [rotation]).
+  final PromoPriceTagStyle tagStyle;
+
+  /// Linked stamp that moved its item off the original promo page («إزالة
+  /// الأصناف المنقولة»). Deleting the stamp (or undo) brings the item back.
+  final bool transferred;
 
   final String id;
   final PromoLayerKind kind;
@@ -89,6 +98,8 @@ class PromoFreeLayer {
     String? currency,
     String? linkedProductId,
     Uint8List? imageBytes,
+    PromoPriceTagStyle? tagStyle,
+    bool? transferred,
     bool clearBg = false,
     bool clearOldPrice = false,
     bool clearLink = false,
@@ -113,6 +124,8 @@ class PromoFreeLayer {
       linkedProductId:
           clearLink ? null : (linkedProductId ?? this.linkedProductId),
       imageBytes: imageBytes ?? this.imageBytes,
+      tagStyle: tagStyle ?? this.tagStyle,
+      transferred: clearLink ? false : (transferred ?? this.transferred),
     );
   }
 
@@ -135,6 +148,8 @@ class PromoFreeLayer {
         if (currency != null) 'currency': currency,
         if (linkedProductId != null) 'linkedProductId': linkedProductId,
         if (imageBytes != null) 'imageB64': base64Encode(imageBytes!),
+        if (!tagStyle.isDefault) 'priceTagStyle': tagStyle.toJson(),
+        if (transferred) 'transferredFromSource': true,
       };
 
   static PromoFreeLayer? fromJson(Map<String, dynamic> json) {
@@ -174,6 +189,10 @@ class PromoFreeLayer {
       currency: json['currency']?.toString(),
       linkedProductId: json['linkedProductId']?.toString(),
       imageBytes: bytes,
+      tagStyle: PromoPriceTagStyle.fromJson(json['priceTagStyle']) ??
+          PromoPriceTagStyle.none,
+      transferred: json['transferredFromSource'] == true &&
+          json['linkedProductId'] != null,
     );
   }
 }

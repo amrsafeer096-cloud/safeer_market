@@ -13,6 +13,17 @@ enum PromoPageBgFit {
   final String label;
 }
 
+/// «خلفية منطقة الأصناف»: how the image fills the band behind the cards.
+enum PromoContentBgFit {
+  cover('تعبئة'),
+  contain('احتواء'),
+  fill('تمديد'),
+  tile('تكرار باترن');
+
+  const PromoContentBgFit(this.label);
+  final String label;
+}
+
 /// Card look on a branded background.
 enum PromoCardSurface {
   transparent('شفاف (مباشرة على الخلفية)'),
@@ -369,9 +380,22 @@ class PromoPageFrame {
     this.zoneGap = 8,
     this.zones = const [],
     this.zoneOf = const {},
+    this.contentBgColor,
+    this.contentBgImage,
+    this.contentBgFit = PromoContentBgFit.cover,
+    this.contentBgOpacity = 1,
   });
 
   static const maxInset = 0.45;
+
+  /// «خلفية منطقة الأصناف»: colour / image of the band between the header
+  /// and the footer, behind the cards (never under the header / footer).
+  final Color? contentBgColor;
+  final Uint8List? contentBgImage;
+  final PromoContentBgFit contentBgFit;
+  final double contentBgOpacity;
+
+  bool get hasContentBg => contentBgColor != null || contentBgImage != null;
 
   /// Company frame defaults: clear a typical header / footer band.
   static const brandedTop = 0.16;
@@ -422,7 +446,8 @@ class PromoPageFrame {
       safeRight == 0 &&
       !adjustSafeArea &&
       cardSurface == null &&
-      split == PromoZoneSplit.none;
+      split == PromoZoneSplit.none &&
+      !hasContentBg;
 
   double ratio(int i) => i < ratios.length ? ratios[i] : split.defaultRatios[i];
 
@@ -460,6 +485,12 @@ class PromoPageFrame {
     List<PromoPageZone>? zones,
     Map<String, int>? zoneOf,
     bool clearCardSurface = false,
+    Color? contentBgColor,
+    Uint8List? contentBgImage,
+    PromoContentBgFit? contentBgFit,
+    double? contentBgOpacity,
+    bool clearContentBgColor = false,
+    bool clearContentBgImage = false,
   }) {
     double inset(double? v, double old) =>
         (v ?? old).clamp(0.0, maxInset).toDouble();
@@ -482,6 +513,15 @@ class PromoPageFrame {
       zoneGap: (zoneGap ?? this.zoneGap).clamp(0.0, 16.0).toDouble(),
       zones: zones ?? this.zones,
       zoneOf: zoneOf ?? this.zoneOf,
+      contentBgColor: clearContentBgColor
+          ? null
+          : (contentBgColor ?? this.contentBgColor),
+      contentBgImage: clearContentBgImage
+          ? null
+          : (contentBgImage ?? this.contentBgImage),
+      contentBgFit: contentBgFit ?? this.contentBgFit,
+      contentBgOpacity:
+          (contentBgOpacity ?? this.contentBgOpacity).clamp(0.05, 1.0),
     );
   }
 
@@ -535,6 +575,12 @@ class PromoPageFrame {
         'zoneGap': zoneGap,
         'brandZones': [for (final z in zones) z.toJson()],
         if (zoneOf.isNotEmpty) 'zoneOf': zoneOf,
+        if (contentBgColor != null)
+          'contentAreaBgColor': contentBgColor!.toARGB32(),
+        if (contentBgImage != null)
+          'contentAreaBgImageB64': base64Encode(contentBgImage!),
+        if (hasContentBg) 'contentAreaBgFit': contentBgFit.name,
+        if (contentBgOpacity != 1) 'contentAreaBgOpacity': contentBgOpacity,
       };
 
   factory PromoPageFrame.fromJson(Map<String, dynamic> j) {
@@ -600,6 +646,11 @@ class PromoPageFrame {
           for (final e in rawOf.entries)
             if (e.value is num) '${e.key}': (e.value as num).toInt(),
       },
+      contentBgColor: _c(j['contentAreaBgColor']),
+      contentBgImage: _bytes(j['contentAreaBgImageB64'] ?? j['contentAreaBgImage']),
+      contentBgFit: _enum(PromoContentBgFit.values, j['contentAreaBgFit']) ??
+          PromoContentBgFit.cover,
+      contentBgOpacity: _d(j['contentAreaBgOpacity'], 1, 0.05, 1),
     );
   }
 }

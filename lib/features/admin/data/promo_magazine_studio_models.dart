@@ -4,6 +4,10 @@ import 'dart:ui' show Color;
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'promo_price_tag_style.dart';
+
+export 'promo_price_tag_style.dart';
+
 double _finiteRange(Object? raw, double fallback, double min, double max) {
   final value = raw is num ? raw.toDouble() : null;
   if (value == null || !value.isFinite) return fallback;
@@ -349,7 +353,12 @@ class PromoItemOverride {
     this.customImages = const [],
     this.cardOffsetX = 0,
     this.cardOffsetY = 0,
+    this.priceTag,
   });
+
+  /// Colours, digits, gap, layout and rotation of the price tag; null keeps
+  /// the preset look.
+  final PromoPriceTagStyle? priceTag;
 
   /// Free nudge of the whole card in the normal grid, as fractions of the
   /// page width / height («✥ تحريك الكارت»).
@@ -518,6 +527,8 @@ class PromoItemOverride {
     List<Uint8List>? customImages,
     double? cardOffsetX,
     double? cardOffsetY,
+    PromoPriceTagStyle? priceTag,
+    bool clearPriceTag = false,
     bool clearShowWeightBadge = false,
     bool clearWeightBadgeStyle = false,
     bool clearWeightPricing = false,
@@ -618,10 +629,13 @@ class PromoItemOverride {
       customImages: customImages ?? this.customImages,
       cardOffsetX: (cardOffsetX ?? this.cardOffsetX).clamp(-1.0, 1.0),
       cardOffsetY: (cardOffsetY ?? this.cardOffsetY).clamp(-1.0, 1.0),
+      priceTag: clearPriceTag ? null : (priceTag ?? this.priceTag),
     );
   }
 
   Map<String, dynamic> toJson() => {
+        if (priceTag != null && !priceTag!.isDefault)
+          'priceTagStyle': priceTag!.toJson(),
         if (cardOffsetX != 0) 'cardOffsetX': cardOffsetX,
         if (cardOffsetY != 0) 'cardOffsetY': cardOffsetY,
         if (imageOffsetX != 0) 'imageOffsetX': imageOffsetX,
@@ -725,7 +739,7 @@ class PromoItemOverride {
       imageRotation: _finiteRange(json['imageRotation'], 0, -180, 180),
       priceOffsetX: _finiteRange(json['priceOffsetX'], 0, -400, 400),
       priceOffsetY: _finiteRange(json['priceOffsetY'], 0, -400, 400),
-      priceScale: _finiteRange(json['priceScale'], 1, 0.5, 2.0),
+      priceScale: _finiteRange(json['priceScale'], 1, 0.5, 2.5),
       titleFontSize: json['titleFontSize'] == null
           ? null
           : _finiteRange(json['titleFontSize'], 15, 8, 40),
@@ -789,6 +803,7 @@ class PromoItemOverride {
       customImages: _decodeImages(json['customImagesB64']),
       cardOffsetX: _finiteRange(json['cardOffsetX'], 0, -1, 1),
       cardOffsetY: _finiteRange(json['cardOffsetY'], 0, -1, 1),
+      priceTag: PromoPriceTagStyle.fromJson(json['priceTagStyle']),
     );
   }
 

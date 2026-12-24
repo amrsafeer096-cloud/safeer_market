@@ -6,6 +6,9 @@ const _stampDragPrefix = 'stamp:';
 /// Drag payload prefix for a bento card dragged onto another card.
 const _cardDragPrefix = 'card:';
 
+/// Layers being dragged together and the uncommitted page-fraction delta.
+typedef PromoLayerDrag = ({Set<String> ids, Offset delta});
+
 /// Free layers drawn over a magazine page, inside its export boundary.
 /// Selection frames and handles only paint when [interactive].
 class _FreeLayersOverlay extends StatelessWidget {
@@ -15,23 +18,38 @@ class _FreeLayersOverlay extends StatelessWidget {
     required this.interactive,
     required this.stampArmed,
     required this.onSelect,
-    required this.onMove,
+    required this.onMoveCommit,
     required this.onGestureEnd,
     required this.onResize,
     required this.onStampAt,
     required this.onDropProduct,
+    required this.drag,
+    this.selectedIds = const {},
   });
 
   final List<PromoFreeLayer> layers;
   final String? selectedId;
+
+  /// Multi-selected price stamps (Ctrl / Shift + click); dashed frames.
+  final Set<String> selectedIds;
   final bool interactive;
   final bool stampArmed;
-  final ValueChanged<String> onSelect;
-  final void Function(String id, Offset fractionDelta) onMove;
+
+  /// [additive]: Ctrl / Shift / ⌘ held — toggle in the multi-selection.
+  final void Function(String id, {bool additive}) onSelect;
+
+  /// One commit (one undo step) when a (multi-)drag ends.
+  final void Function(Set<String> ids, Offset fractionDelta) onMoveCommit;
   final VoidCallback onGestureEnd;
   final void Function(String id, double factor) onResize;
   final ValueChanged<Offset> onStampAt;
   final void Function(String productId, Offset fraction) onDropProduct;
+  final ValueNotifier<PromoLayerDrag?> drag;
+
+  static bool get _additive {
+    final k = HardwareKeyboard.instance;
+    return k.isControlPressed || k.isShiftPressed || k.isMetaPressed;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -92,14 +110,37 @@ class _FreeLayersOverlay extends StatelessWidget {
 
   Widget _layer(PromoFreeLayer layer, double w, double h) {
     final selected = interactive && layer.id == selectedId;
-    Widget content = _FreeLayerContent(
-      layer: layer,
-      pageWidth: w,
-      showPlaceholder: interactive,
-    );
-    if (layer.rotation != 0) {
-      content = Transform.rotate(
-        angle: layer.rotation * math.pi / 180,
+    final grouped =
+        interactive && !selected && selectedIds.contains(layer.id);
+    Widget content = layer.kind == PromoLayerKind.price
+        ? _tagPreview(layer.id, (edit) {
+            final next = edit == null
+                ? layer
+                : layer.copyWith(
+                    tagStyle: edit.tag?.call(layer.tagStyle),
+                    scale: edit.scale,
+                    rotation: edit.rotation,
+                  );
+            return _rotated(
+              next,
+              _FreeLayerContent(layer: next, pageWidth: w),
+            );
+          })
+        : _rotated(
+            layer,
+            _FreeLayerContent(
+              layer: layer,
+              pageWidth: w,
+              showPlaceholder: interactive,
+            ),
+          );
+    if (grouped) {
+      content = CustomPaint(
+        key: ValueKey('layer-multi-${layer.id}'),
+        foregroundPainter: _DashedRectPainter(
+          color: const Color(0xFF2563EB),
+          radius: 4,
+        ),
         child: content,
       );
     }
@@ -144,27 +185,67 @@ class _FreeLayersOverlay extends StatelessWidget {
       content = MouseRegion(
         cursor: SystemMouseCursors.move,
         child: GestureDetector(
+          key: ValueKey('free-layer-${layer.id}'),
           behavior: HitTestBehavior.opaque,
-          onTap: () => onSelect(layer.id),
-          onPanStart: (_) => onSelect(layer.id),
-          onPanUpdate: (d) =>
-              onMove(layer.id, Offset(d.delta.dx / w, d.delta.dy / h)),
-          onPanEnd: (_) => onGestureEnd(),
+          onTap: () => onSelect(layer.id, additive: _additive),
+          onPanStart: (_) {
+            final together = selectedIds.contains(layer.id) ||
+                layer.id == selectedId;
+            if (!together) onSelect(layer.id);
+            drag.value = (
+              ids: together && selectedIds.isNotEmpty
+                  ? {...selectedIds, if (selectedId != null) selectedId!}
+                  : {layer.id},
+              delta: Offset.zero,
+            );
+          },
+          onPanUpdate: (d) {
+            final v = drag.value;
+            if (v == null) return;
+            drag.value = (
+              ids: v.ids,
+              delta: v.delta + Offset(d.delta.dx / w, d.delta.dy / h),
+            );
+          },
+          onPanEnd: (_) => _endDrag(),
+          onPanCancel: _endDrag,
           child: content,
         ),
       );
     } else {
       content = IgnorePointer(child: content);
     }
-    return Positioned(
-      left: layer.x * w,
-      top: layer.y * h,
-      child: FractionalTranslation(
-        translation: const Offset(-0.5, -0.5),
-        child: content,
-      ),
+    final child = FractionalTranslation(
+      translation: const Offset(-0.5, -0.5),
+      child: content,
+    );
+    return ValueListenableBuilder<PromoLayerDrag?>(
+      valueListenable: drag,
+      child: child,
+      builder: (_, v, child) {
+        final d = v != null && v.ids.contains(layer.id)
+            ? v.delta
+            : Offset.zero;
+        return Positioned(
+          left: (layer.x + d.dx).clamp(0.0, 1.0) * w,
+          top: (layer.y + d.dy).clamp(0.0, 1.0) * h,
+          child: child!,
+        );
+      },
     );
   }
+
+  void _endDrag() {
+    final v = drag.value;
+    if (v == null) return;
+    drag.value = null;
+    if (v.delta != Offset.zero) onMoveCommit(v.ids, v.delta);
+  }
+
+  static Widget _rotated(PromoFreeLayer layer, Widget child) =>
+      layer.rotation == 0
+          ? child
+          : Transform.rotate(angle: layer.rotation * math.pi / 180, child: child);
 }
 
 class _FreeLayerContent extends StatelessWidget {
@@ -236,6 +317,7 @@ class _FreeLayerContent extends StatelessWidget {
             position: PromoPriceBadgePosition.topLeft,
             decor: PromoSeasonalBadgeDecor.none,
             currency: layer.currency,
+            tag: layer.tagStyle,
           ),
         );
     }

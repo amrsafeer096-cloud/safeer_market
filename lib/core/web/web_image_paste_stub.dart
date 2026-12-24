@@ -13,7 +13,10 @@ class ClipboardImageResult {
 class WebImagePaste {
   static bool get supported => false;
 
-  static VoidCallback listen(void Function(Uint8List bytes) onImage) =>
+  static VoidCallback listen(
+    void Function(Uint8List bytes) onImage, {
+    bool Function(String text)? onText,
+  }) =>
       () {};
 
   static Future<ClipboardImageResult> readClipboard() async =>

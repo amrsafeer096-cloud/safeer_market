@@ -432,16 +432,18 @@ extension _ColorRowTools on _PromoMagazineDialogState {
     String customKey = 'color-custom',
     VoidCallback? onClear,
     String clearTooltip = 'بدون لون',
+    List<(String, Color)>? palette,
   }) {
+    final colors = palette ?? _zoneBrandColors;
     final inPalette = value != null &&
-        _zoneBrandColors.any((e) => e.$2.toARGB32() == value.toARGB32());
+        colors.any((e) => e.$2.toARGB32() == value.toARGB32());
     return Wrap(
       key: key,
       spacing: 6,
       runSpacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        for (final (name, c) in _zoneBrandColors)
+        for (final (name, c) in colors)
           Tooltip(
             message: name,
             child: _swatch(

@@ -22,12 +22,22 @@ class WebImagePaste {
   static bool get supported => true;
 
   /// Captures images pasted (Ctrl+V) or dropped anywhere in the window.
-  /// Text pastes are left alone so text fields keep working. Returns the
-  /// function that removes the listeners.
-  static VoidCallback listen(void Function(Uint8List bytes) onImage) {
+  /// Text pastes are left alone so text fields keep working, unless
+  /// [onText] returns true (it took the text). Returns the function that
+  /// removes the listeners.
+  static VoidCallback listen(
+    void Function(Uint8List bytes) onImage, {
+    bool Function(String text)? onText,
+  }) {
     final onPaste = ((web.ClipboardEvent event) {
       final file = _imageFile(event.clipboardData);
-      if (file == null) return;
+      if (file == null) {
+        final text = event.clipboardData?.getData('text/plain') ?? '';
+        if (text.isNotEmpty && onText != null && onText(text)) {
+          event.preventDefault();
+        }
+        return;
+      }
       event.preventDefault();
       unawaited(_deliver(file, onImage));
     }).toJS;

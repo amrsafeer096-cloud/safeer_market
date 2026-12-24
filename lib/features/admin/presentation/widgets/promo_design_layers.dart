@@ -75,8 +75,9 @@ extension _FlyerPageDesign on _FlyerPage {
   static const _w = _PromoMagazineDialogState._pageW;
   static const _h = _PromoMagazineDialogState._pageH;
 
-  /// Base colour + design images in stack order (printed).
-  Widget _designBackground(PromoPageFrame frame) {
+  /// Base colour, [contentBg] («خلفية منطقة الأصناف»), then the design
+  /// images in stack order (printed).
+  Widget _designBackground(PromoPageFrame frame, {Widget? contentBg}) {
     final drag = designDrag;
     Widget image(PromoDesignLayer l) => IgnorePointer(
           child: Image.memory(
@@ -104,6 +105,7 @@ extension _FlyerPageDesign on _FlyerPage {
                 color: frame.pageBaseColor ?? Colors.white,
               ),
             ),
+            if (contentBg != null) Positioned.fill(child: contentBg),
             for (final l in frame.designLayers)
               if (drag == null)
                 placed(l, _withOpacity(l.opacity, image(l)))
@@ -271,6 +273,83 @@ class _DesignTapCatcherState extends State<_DesignTapCatcher> {
           }
         }
       },
+    );
+  }
+}
+
+/// Empty middle-band click → «خلفية منطقة الأصناف», unless a design image
+/// is under the pointer (that one is picked by [_DesignTapCatcher]).
+class _ContentBgTapCatcher extends StatefulWidget {
+  const _ContentBgTapCatcher({required this.designs, required this.onSelect});
+
+  final List<PromoDesignLayer> designs;
+  final VoidCallback onSelect;
+
+  @override
+  State<_ContentBgTapCatcher> createState() => _ContentBgTapCatcherState();
+}
+
+class _ContentBgTapCatcherState extends State<_ContentBgTapCatcher> {
+  Offset? _down;
+
+  @override
+  Widget build(BuildContext context) {
+    const w = _PromoMagazineDialogState._pageW;
+    const h = _PromoMagazineDialogState._pageH;
+    return Listener(
+      key: const Key('content-bg-hit'),
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (e) => _down = e.position,
+      onPointerUp: (e) {
+        final down = _down;
+        _down = null;
+        if (down == null || (e.position - down).distance > 6) return;
+        final root = context.findAncestorRenderObjectOfType<_RenderPageRoot>();
+        if (root != null && root.hasSize) {
+          final at = root.globalToLocal(e.position);
+          for (final l in widget.designs) {
+            final r =
+                Rect.fromLTWH(l.x * w, l.y * h, l.width * w, l.height * h);
+            if (r.contains(at)) return;
+          }
+        }
+        widget.onSelect();
+      },
+    );
+  }
+}
+
+/// Dashed outline + hint of the selected content area (never printed).
+class _ContentBgHighlight extends StatelessWidget {
+  const _ContentBgHighlight();
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      key: const Key('content-bg-selected'),
+      foregroundPainter: _DashedRectPainter(
+        color: const Color(0xFFF97316),
+        radius: 6,
+      ),
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: Container(
+          margin: const EdgeInsets.only(top: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: const Color(0xEE9A3412),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: const Text(
+            'تم تحديد خلفية منطقة الأصناف — اضغط Ctrl+V للصق صورة أو لون',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

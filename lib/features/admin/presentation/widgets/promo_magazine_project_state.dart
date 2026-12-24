@@ -398,6 +398,8 @@ extension _MagazineProjectState on _PromoMagazineDialogState {
       'weightPricingOpen': _weightPricingOpen.toList(),
       'stampStyle': _stampStyle.name,
       'stampScale': _stampScale,
+      if (!_stampTag.isDefault) 'stampTagStyle': _stampTag.toJson(),
+      'stampAutoRemoveFromSource': _stampTransfer,
       'pageIndex': _pageIndex,
     };
   }
@@ -417,7 +419,8 @@ extension _MagazineProjectState on _PromoMagazineDialogState {
           if (_designerNoteFor(pages, i) case final note?)
             'designer_note': note,
           'is_saved_page': _savedPageKeys.contains(_pageSignature(i)),
-          'is_hidden_from_export': _hiddenPages.contains(i),
+          'is_hidden_from_export': _skipsExport(i, pages),
+          if (_autoHidden(i, pages)) 'all_items_transferred': true,
           'layout_mode': _pageOverrides[i]?.freeform == true
               ? 'freeform'
               : (_pageOverrides[i]?.layout ?? _style.layout).isBento
@@ -572,6 +575,9 @@ extension _MagazineProjectState on _PromoMagazineDialogState {
         ? _stampStyle
         : PromoPriceBadgeStyle.parse(s['stampStyle']?.toString());
     _stampScale = (_jsonDouble(s['stampScale']) ?? 1).clamp(0.3, 4.0);
+    _stampTag = PromoPriceTagStyle.fromJson(s['stampTagStyle']) ??
+        PromoPriceTagStyle.none;
+    _stampTransfer = s['stampAutoRemoveFromSource'] != false;
     _pageIndex = _jsonInt(s['pageIndex']) ?? 0;
     _ensureKeys();
     _clampPageIndex();

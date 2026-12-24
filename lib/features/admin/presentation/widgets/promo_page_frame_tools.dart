@@ -26,6 +26,15 @@ extension _PageFrameTools on _PromoMagazineDialogState {
         initiallyExpanded: f.hasBackground,
         [..._designLayerTools(page, f), ..._backgroundTools(page, f)],
       ),
+      KeyedSubtree(
+        key: ValueKey('content-bg-section-$_contentBgSelected'),
+        child: _accordion(
+          'خلفية منطقة الأصناف — خلف الكروت',
+          icon: Icons.format_color_fill_rounded,
+          initiallyExpanded: f.hasContentBg || _contentBgSelected,
+          [..._contentBgTools(page, f)],
+        ),
+      ),
       _accordion(
         'تقسيم الصفحة لشركات',
         icon: Icons.dashboard_customize_outlined,
@@ -119,6 +128,147 @@ extension _PageFrameTools on _PromoMagazineDialogState {
       onPreview: onPreview,
       onCommit: onCommit,
     );
+  }
+
+  /// «خلفية منطقة الأصناف»: colour / image of the band behind the cards.
+  List<Widget> _contentBgTools(int page, PromoPageFrame f) {
+    final color = f.contentBgColor;
+    final image = f.contentBgImage;
+    return [
+      Text(
+        'تلوّن المنطقة بين الهيدر والفوتر فقط (خلف الكروت). '
+        'اضغط مكاناً فارغاً بين الكروت ثم Ctrl+V للصق صورة أو كود لون.',
+        style: TextStyle(fontSize: 11, color: context.palette.muted),
+      ),
+      const SizedBox(height: 6),
+      _colorRow(
+        key: const Key('content-bg-colors'),
+        value: color,
+        swatchKey: (c) => Key('content-bg-${c.toARGB32()}'),
+        customKey: 'content-bg-custom',
+        onPick: (c) => _setContentBgColor(page, c),
+        onClear: color == null
+            ? null
+            : () => _editFrame(
+                  page,
+                  (f) => f.copyWith(clearContentBgColor: true),
+                ),
+      ),
+      const SizedBox(height: 4),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          OutlinedButton.icon(
+            key: const Key('content-bg-copy-color'),
+            onPressed:
+                color == null ? null : () => unawaited(_copyContentBgColor(color)),
+            icon: const Icon(Icons.copy_rounded, size: 16),
+            label: const Text('نسخ اللون'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('content-bg-paste-color'),
+            onPressed: () => unawaited(_pasteContentBgColor(page)),
+            icon: const Icon(Icons.content_paste_rounded, size: 16),
+            label: const Text('لصق لون'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('content-bg-apply-all'),
+            onPressed: f.hasContentBg ? () => _contentBgToAllPages(f) : null,
+            icon: const Icon(Icons.library_add_check_outlined, size: 16),
+            label: const Text('تطبيق على كل الصفحات'),
+          ),
+        ],
+      ),
+      const Divider(height: 18),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          FilledButton.tonalIcon(
+            key: const Key('content-bg-paste-image'),
+            onPressed: () => unawaited(_pasteContentBgImage(page)),
+            icon: const Icon(Icons.content_paste_go_rounded, size: 16),
+            label: const Text('لصق صورة (Ctrl+V)'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('content-bg-upload'),
+            onPressed:
+                _busy ? null : () => unawaited(_uploadContentBgImage(page)),
+            icon: const Icon(Icons.upload_file_rounded, size: 16),
+            label: const Text('رفع صورة'),
+          ),
+        ],
+      ),
+      if (image != null) ...[
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Image.memory(image, width: 44, height: 44, fit: BoxFit.cover),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  for (final fit in const [
+                    PromoContentBgFit.cover,
+                    PromoContentBgFit.tile,
+                    PromoContentBgFit.fill,
+                    PromoContentBgFit.contain,
+                  ])
+                    ChoiceChip(
+                      key: Key('content-bg-fit-${fit.name}'),
+                      label: Text(fit.label, style: const TextStyle(fontSize: 11)),
+                      selected: f.contentBgFit == fit,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) => _editFrame(
+                        page,
+                        (f) => f.copyWith(contentBgFit: fit),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        _frameSlider(
+          key: const Key('content-bg-opacity'),
+          label: 'شفافية الصورة',
+          value: f.contentBgOpacity,
+          min: 0.05,
+          max: 1,
+          onCommit: (v) =>
+              _editFrame(page, (f) => f.copyWith(contentBgOpacity: v)),
+        ),
+        TextButton.icon(
+          key: const Key('content-bg-remove-image'),
+          onPressed: () =>
+              _editFrame(page, (f) => f.copyWith(clearContentBgImage: true)),
+          icon: const Icon(Icons.delete_outline_rounded, size: 16),
+          label: const Text('حذف الصورة'),
+        ),
+      ],
+      TextButton.icon(
+        key: const Key('content-bg-reset'),
+        onPressed: f.hasContentBg
+            ? () => _editFrame(
+                  page,
+                  (f) => f.copyWith(
+                    clearContentBgColor: true,
+                    clearContentBgImage: true,
+                    contentBgFit: PromoContentBgFit.cover,
+                    contentBgOpacity: 1,
+                  ),
+                )
+            : null,
+        icon: const Icon(Icons.restart_alt_rounded, size: 16),
+        label: const Text('إعادة لون الثيم الافتراضي'),
+      ),
+    ];
   }
 
   List<Widget> _backgroundTools(int page, PromoPageFrame f) {

@@ -622,22 +622,29 @@ class _FlyerProductCard extends StatelessWidget {
             color: itemOverride?.titleColor ?? fg,
           ),
         );
-        Widget priceTag = _OfferPriceBadge(
-          pounds: pounds,
-          piasters: piasters,
-          oldPrice: visibleListPrice,
-          offerPrice: offerPrice,
-          compact: compact,
-          scale: priceBadgeScale,
-          style: badgeStyle,
-          position: badgePosition,
-          decor: decor,
-          currency: itemOverride?.currency,
-        );
-        final priceScale = itemOverride?.priceScale ?? 1;
-        if (priceScale != 1) {
-          priceTag = Transform.scale(scale: priceScale, child: priceTag);
-        }
+        final baseTag = itemOverride?.priceTag ?? PromoPriceTagStyle.none;
+        Widget priceTag = _tagPreview(product.id, (edit) {
+          final tag = edit?.tag?.call(baseTag) ?? baseTag;
+          final priceScale = edit?.scale ?? itemOverride?.priceScale ?? 1;
+          final badge = _OfferPriceBadge(
+            pounds: pounds,
+            piasters: piasters,
+            oldPrice: visibleListPrice,
+            offerPrice: offerPrice,
+            compact: compact,
+            scale: priceBadgeScale,
+            style: badgeStyle,
+            position: badgePosition,
+            decor: decor,
+            currency: itemOverride?.currency,
+            tag: edit?.rotation == null
+                ? tag
+                : tag.copyWith(rotation: edit!.rotation),
+          );
+          return priceScale == 1
+              ? badge
+              : Transform.scale(scale: priceScale, child: badge);
+        });
         if (selected && onPriceDrag != null) {
           priceTag = MouseRegion(
             cursor: SystemMouseCursors.move,
@@ -916,6 +923,25 @@ class _CustomCardArt extends StatelessWidget {
   }
 }
 
+/// Uncommitted price-tag slider value for the listed cards / stamps.
+/// Only listening badges rebuild while dragging; the edit is committed
+/// (one undo step) on slider release and the preview cleared.
+typedef PromoTagEdit = ({
+  PromoPriceTagStyle Function(PromoPriceTagStyle)? tag,
+  double? scale,
+  double? rotation,
+});
+
+final _priceTagPreview =
+    ValueNotifier<({Set<String> ids, PromoTagEdit edit})?>(null);
+
+Widget _tagPreview(String id, Widget Function(PromoTagEdit? edit) build) {
+  return ValueListenableBuilder<({Set<String> ids, PromoTagEdit edit})?>(
+    valueListenable: _priceTagPreview,
+    builder: (_, p, __) => build(p != null && p.ids.contains(id) ? p.edit : null),
+  );
+}
+
 class _OfferPriceBadge extends StatelessWidget {
   const _OfferPriceBadge({
     required this.pounds,
@@ -928,10 +954,14 @@ class _OfferPriceBadge extends StatelessWidget {
     required this.position,
     required this.decor,
     this.currency,
+    this.tag = PromoPriceTagStyle.none,
   });
 
   /// `EGP` (default), `ج.م`, or `none`.
   final String? currency;
+
+  /// Colours / digits / gap / layout / rotation on top of [style].
+  final PromoPriceTagStyle tag;
 
   String? get _currencyLabel => switch (currency) {
         'none' => null,
@@ -949,7 +979,8 @@ class _OfferPriceBadge extends StatelessWidget {
   final PromoPriceBadgePosition position;
   final PromoSeasonalBadgeDecor decor;
 
-  bool get _showOld => oldPrice != null && oldPrice! > offerPrice + 0.009;
+  bool get _showOld =>
+      !tag.hideOld && oldPrice != null && oldPrice! > offerPrice + 0.009;
 
   double get _s => (compact ? 0.9 : 1.0) * scale.clamp(0.8, 1.3);
 
@@ -957,12 +988,37 @@ class _OfferPriceBadge extends StatelessWidget {
       position == PromoPriceBadgePosition.topRight ||
       position == PromoPriceBadgePosition.bottomBar;
 
+  FontWeight get _offerWeight => _weightOf(tag.fontWeight) ?? FontWeight.w900;
+
+  FontWeight get _oldWeight => _weightOf(tag.fontWeight) ?? FontWeight.w800;
+
+  static FontWeight? _weightOf(int? w) =>
+      w == null ? null : FontWeight.values[(w ~/ 100 - 1).clamp(0, 8)];
+
+  Color _bg(Color preset) => tag.bgColor ?? preset;
+
+  Color _bg2(Color preset) => tag.bg2Color ?? preset;
+
+  bool get _horizontal => tag.layout == PromoPriceTagLayout.horizontal;
+
+  bool _offerFirst(bool preset) => switch (tag.layout) {
+        null => preset,
+        PromoPriceTagLayout.verticalReversed => true,
+        _ => false,
+      };
+
   @override
   Widget build(BuildContext context) {
-    final sticker = Directionality(
+    Widget sticker = Directionality(
       textDirection: TextDirection.ltr,
       child: _sticker(),
     );
+    if (tag.rotation != 0) {
+      sticker = Transform.rotate(
+        angle: tag.rotation * math.pi / 180,
+        child: sticker,
+      );
+    }
     return Stack(
       clipBehavior: Clip.none,
       children: [
@@ -1003,24 +1059,61 @@ class _OfferPriceBadge extends StatelessWidget {
     );
   }
 
+  Widget? _old(Color color, double size) =>
+      _showOld ? _struck(oldPrice!.toStringAsFixed(2), color, size) : null;
+
+  /// Old + offer stacked per [PromoPriceTagStyle.layout] / gap.
+  Widget _pair(
+    Widget? old,
+    Widget offer, {
+    required double gap,
+    bool offerFirst = false,
+  }) {
+    if (old == null) return offer;
+    final horizontal = _horizontal;
+    final reversed = _offerFirst(offerFirst);
+    final first = reversed ? offer : old;
+    final second = reversed ? old : offer;
+    final g = tag.gap ?? gap;
+    final children = [
+      first,
+      horizontal
+          ? SizedBox(width: math.max(g, 0))
+          : SizedBox(height: math.max(g, 0)),
+      Transform.translate(
+        offset: horizontal
+            ? Offset(math.min(g, 0), 0)
+            : Offset(0, math.min(g, 0)),
+        child: second,
+      ),
+    ];
+    return horizontal
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: children,
+          )
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: children,
+          );
+  }
+
   Widget _sticker() {
     switch (style) {
       case PromoPriceBadgeStyle.yellowBlueSplit:
         return _split(
           radius: 5,
-          top: _showOld
-              ? _struck(
-                  oldPrice!.toStringAsFixed(2),
-                  const Color(0xFF3E2723),
-                  11 * _s,
-                )
-              : null,
-          topDecoration: const BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Color(0xFFFFC107), Color(0xFFFF9800)],
-            ),
-          ),
-          bottomColor: const Color(0xFF2962A8),
+          old: _old(const Color(0xFF3E2723), 11 * _s),
+          oldDecoration: tag.bg2Color != null
+              ? BoxDecoration(color: tag.bg2Color)
+              : const BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [Color(0xFFFFC107), Color(0xFFFF9800)],
+                  ),
+                ),
+          offerColor: _bg(const Color(0xFF2962A8)),
           offer: _offer(
             color: Colors.white,
             integer: 22 * _s,
@@ -1029,73 +1122,61 @@ class _OfferPriceBadge extends StatelessWidget {
           ),
         );
       case PromoPriceBadgeStyle.tiltedBlackPill:
+        final old = _showOld
+            ? Container(
+                padding: EdgeInsets.symmetric(
+                  horizontal: 8 * _s,
+                  vertical: 2 * _s,
+                ),
+                decoration: BoxDecoration(
+                  color: _bg2(Colors.white),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: Colors.black, width: 2),
+                ),
+                child: _struck(
+                  oldPrice!.toStringAsFixed(2),
+                  Colors.black,
+                  11 * _s,
+                ),
+              )
+            : null;
         return Transform.rotate(
           angle: -11 * math.pi / 180,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_showOld)
-                Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 8 * _s,
-                    vertical: 2 * _s,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: Colors.black, width: 2),
-                  ),
-                  child: _struck(
-                    oldPrice!.toStringAsFixed(2),
-                    Colors.black,
-                    11 * _s,
-                  ),
-                ),
-              Transform.translate(
-                offset: Offset(0, _showOld ? -6 * _s : 0),
-                child: Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 10 * _s,
-                    vertical: 4 * _s,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF000000),
-                    borderRadius: BorderRadius.circular(999),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Colors.black26,
-                        blurRadius: 4,
-                        offset: Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Text(
-                    '$pounds.$piasters',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w900,
-                      fontSize: 16 * _s,
-                      height: 1,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ),
+          child: _pair(
+            old,
+            Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: 10 * _s,
+                vertical: 4 * _s,
               ),
-            ],
+              decoration: BoxDecoration(
+                color: _bg(const Color(0xFF000000)),
+                borderRadius: BorderRadius.circular(999),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Colors.black26,
+                    blurRadius: 4,
+                    offset: Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: _digits(
+                '$pounds.$piasters',
+                tag.offerColor ?? Colors.white,
+                16 * _s * tag.offerSize,
+                _offerWeight,
+              ),
+            ),
+            gap: -6 * _s,
           ),
         );
       case PromoPriceBadgeStyle.creamRedBlock:
         return _split(
           radius: 2,
-          top: _showOld
-              ? _struck(
-                  oldPrice!.toStringAsFixed(2),
-                  const Color(0xFFC2410C),
-                  11 * _s,
-                )
-              : null,
-          topDecoration: const BoxDecoration(color: Color(0xFFFFF4E3)),
-          bottomColor: const Color(0xFFE31E24),
+          old: _old(const Color(0xFFC2410C), 11 * _s),
+          oldDecoration:
+              BoxDecoration(color: _bg2(const Color(0xFFFFF4E3))),
+          offerColor: _bg(const Color(0xFFE31E24)),
           offer: _offer(
             color: Colors.white,
             integer: 20 * _s,
@@ -1105,15 +1186,10 @@ class _OfferPriceBadge extends StatelessWidget {
       case PromoPriceBadgeStyle.creamBlackBlock:
         return _split(
           radius: 2,
-          top: _showOld
-              ? _struck(
-                  oldPrice!.toStringAsFixed(2),
-                  const Color(0xFF9A3412),
-                  11 * _s,
-                )
-              : null,
-          topDecoration: const BoxDecoration(color: Color(0xFFFFF4E3)),
-          bottomColor: const Color(0xFF000000),
+          old: _old(const Color(0xFF9A3412), 11 * _s),
+          oldDecoration:
+              BoxDecoration(color: _bg2(const Color(0xFFFFF4E3))),
+          offerColor: _bg(const Color(0xFF000000)),
           offer: _offer(
             color: Colors.white,
             integer: 20 * _s,
@@ -1123,39 +1199,28 @@ class _OfferPriceBadge extends StatelessWidget {
       case PromoPriceBadgeStyle.redYellowTag:
         return _split(
           radius: 12,
-          topOfferFirst: true,
-          top: _offer(
+          offerFirstByDefault: true,
+          old: _old(const Color(0xFFE31E24), 12 * _s),
+          oldDecoration:
+              BoxDecoration(color: _bg2(const Color(0xFFFFEA00))),
+          offerColor: _bg(const Color(0xFFE31E24)),
+          offerShadow: false,
+          offer: _offer(
             color: Colors.white,
             integer: 24 * _s,
             fraction: 12 * _s,
             egpAbove: true,
           ),
-          topDecoration: const BoxDecoration(color: Color(0xFFE31E24)),
-          bottomColor: const Color(0xFFFFEA00),
-          offer: _showOld
-              ? _struck(
-                  oldPrice!.toStringAsFixed(2),
-                  const Color(0xFFE31E24),
-                  12 * _s,
-                )
-              : const SizedBox.shrink(),
-          hideBottom: !_showOld,
         );
       case PromoPriceBadgeStyle.classicSafeerSplit:
         return _split(
           radius: 8,
-          top: _showOld
-              ? _struck(
-                  oldPrice!.toStringAsFixed(2),
-                  const Color(0xFF0F172A),
-                  11 * _s,
-                )
-              : null,
-          topDecoration: BoxDecoration(
-            color: Colors.white,
+          old: _old(const Color(0xFF0F172A), 11 * _s),
+          oldDecoration: BoxDecoration(
+            color: _bg2(Colors.white),
             border: Border.all(color: const Color(0xFFE31E24), width: 1.4),
           ),
-          bottomColor: const Color(0xFFE31E24),
+          offerColor: _bg(const Color(0xFFE31E24)),
           offer: _offer(
             color: Colors.white,
             integer: 22 * _s,
@@ -1168,10 +1233,10 @@ class _OfferPriceBadge extends StatelessWidget {
         return Container(
           width: d,
           height: d,
-          decoration: const BoxDecoration(
-            color: Color(0xFFE31E24),
+          decoration: BoxDecoration(
+            color: _bg(const Color(0xFFE31E24)),
             shape: BoxShape.circle,
-            boxShadow: [
+            boxShadow: const [
               BoxShadow(
                 color: Colors.black26,
                 blurRadius: 4,
@@ -1179,150 +1244,192 @@ class _OfferPriceBadge extends StatelessWidget {
               ),
             ],
           ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_showOld)
-                _struck(
-                  oldPrice!.toStringAsFixed(2),
-                  const Color(0xFFFFE4E6),
-                  10 * _s,
-                ),
-              if (_showOld) SizedBox(height: 2 * _s),
+          padding: EdgeInsets.all(6 * _s),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: _pair(
+              _old(const Color(0xFFFFE4E6), 10 * _s),
               _offer(
                 color: Colors.white,
                 integer: 22 * _s,
                 fraction: 11 * _s,
                 egpAbove: true,
               ),
-            ],
+              gap: 2 * _s,
+            ),
           ),
         );
       case PromoPriceBadgeStyle.roundedPill:
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_showOld)
-              Container(
+        final pill = Radius.circular(999 * _s);
+        final row = tag.layout == null || _horizontal;
+        final joined = _showOld && row && (tag.gap ?? 0) <= 0;
+        final old = _showOld
+            ? Container(
                 padding: EdgeInsets.symmetric(
                   horizontal: 8 * _s,
                   vertical: 5 * _s,
                 ),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF3F4F6),
-                  borderRadius: BorderRadius.horizontal(
-                    left: Radius.circular(999 * _s),
-                  ),
+                  color: _bg2(const Color(0xFFF3F4F6)),
+                  borderRadius: joined
+                      ? BorderRadius.horizontal(left: pill)
+                      : BorderRadius.all(pill),
                 ),
                 child: _struck(
                   oldPrice!.toStringAsFixed(2),
                   const Color(0xFF6B7280),
                   11 * _s,
                 ),
-              ),
-            Container(
-              padding: EdgeInsets.symmetric(
-                horizontal: 12 * _s,
-                vertical: 4 * _s,
-              ),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0B3D6E),
-                borderRadius: _showOld
-                    ? BorderRadius.horizontal(
-                        right: Radius.circular(999 * _s),
-                      )
-                    : BorderRadius.circular(999 * _s),
-              ),
-              child: _offer(
-                color: Colors.white,
-                integer: 20 * _s,
-                fraction: 11 * _s,
-                egpBeside: true,
-              ),
+              )
+            : null;
+        final offer = Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: 12 * _s,
+            vertical: 4 * _s,
+          ),
+          decoration: BoxDecoration(
+            color: _bg(const Color(0xFF0B3D6E)),
+            borderRadius: joined
+                ? BorderRadius.horizontal(right: pill)
+                : BorderRadius.all(pill),
+          ),
+          child: _offer(
+            color: Colors.white,
+            integer: 20 * _s,
+            fraction: 11 * _s,
+            egpBeside: true,
+          ),
+        );
+        if (!row) return _pair(old, offer, gap: 2 * _s);
+        if (old == null) return offer;
+        final g = tag.gap ?? 0;
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            old,
+            SizedBox(width: math.max(g, 0)),
+            Transform.translate(
+              offset: Offset(math.min(g, 0), 0),
+              child: offer,
             ),
           ],
         );
       case PromoPriceBadgeStyle.minimal:
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            if (_showOld)
-              _struck(
-                oldPrice!.toStringAsFixed(2),
-                const Color(0xFF374151),
-                12 * _s,
-              ),
-            _offer(
-              color: const Color(0xFFD32F2F),
-              integer: 30 * _s,
-              fraction: 15 * _s,
-              egpBeside: true,
-            ),
-          ],
+        return _pair(
+          _old(const Color(0xFF374151), 12 * _s),
+          _offer(
+            color: const Color(0xFFD32F2F),
+            integer: 30 * _s,
+            fraction: 15 * _s,
+            egpBeside: true,
+          ),
+          gap: 0,
         );
     }
   }
 
+  /// Old-price box + offer box; order / direction / gap from [tag].
   Widget _split({
     required double radius,
-    required Widget? top,
-    required BoxDecoration topDecoration,
-    required Color bottomColor,
+    required Widget? old,
+    required BoxDecoration oldDecoration,
+    required Color offerColor,
     required Widget offer,
-    bool topOfferFirst = false,
-    bool hideBottom = false,
+    bool offerFirstByDefault = false,
+    bool offerShadow = true,
   }) {
-    final topChild = top;
-    final showTop = topChild != null;
-    return IntrinsicWidth(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (showTop)
-            DecoratedBox(
-              decoration: topDecoration.copyWith(
-                borderRadius: BorderRadius.vertical(
-                  top: Radius.circular(radius),
-                  bottom: hideBottom ? Radius.circular(radius) : Radius.zero,
-                ),
+    final horizontal = _horizontal;
+    final gap = math.max(tag.gap ?? 0, 0.0);
+    final offerDecoration = BoxDecoration(
+      color: offerColor,
+      boxShadow: offerShadow
+          ? const [
+              BoxShadow(
+                color: Colors.black26,
+                blurRadius: 3,
+                offset: Offset(0, 1),
               ),
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: 8 * _s,
-                  vertical: topOfferFirst ? 4 * _s : 3 * _s,
-                ),
-                child: Center(child: topChild),
-              ),
+            ]
+          : null,
+    );
+    var sections = <(Widget, BoxDecoration, bool)>[
+      if (old != null) (old, oldDecoration, false),
+      (offer, offerDecoration, true),
+    ];
+    if (_offerFirst(offerFirstByDefault)) {
+      sections = sections.reversed.toList();
+    }
+    final r = Radius.circular(radius);
+    BorderRadius corners(int i) {
+      if (sections.length == 1 || gap > 0) return BorderRadius.all(r);
+      if (horizontal) {
+        return i == 0
+            ? BorderRadius.horizontal(left: r)
+            : BorderRadius.horizontal(right: r);
+      }
+      return i == 0
+          ? BorderRadius.vertical(top: r)
+          : BorderRadius.vertical(bottom: r);
+    }
+
+    final children = <Widget>[
+      for (var i = 0; i < sections.length; i++) ...[
+        if (i > 0 && gap > 0)
+          horizontal ? SizedBox(width: gap) : SizedBox(height: gap),
+        DecoratedBox(
+          decoration: sections[i].$2.copyWith(borderRadius: corners(i)),
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: 8 * _s,
+              vertical: (sections[i].$3 ? 4 : 3) * _s,
             ),
-          if (!hideBottom)
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: bottomColor,
-                borderRadius: BorderRadius.vertical(
-                  top: showTop ? Radius.zero : Radius.circular(radius),
-                  bottom: Radius.circular(radius),
-                ),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Colors.black26,
-                    blurRadius: 3,
-                    offset: Offset(0, 1),
-                  ),
-                ],
-              ),
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: 8 * _s,
-                  vertical: 4 * _s,
-                ),
-                child: Center(child: offer),
-              ),
+            child: Center(child: sections[i].$1),
+          ),
+        ),
+      ],
+    ];
+    return horizontal
+        ? IntrinsicHeight(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
             ),
-        ],
-      ),
+          )
+        : IntrinsicWidth(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            ),
+          );
+  }
+
+  /// Digits with the optional «حدود للرقم» stroke underneath.
+  Widget _digits(String text, Color color, double size, FontWeight weight) {
+    final base = TextStyle(
+      fontSize: size,
+      fontWeight: weight,
+      height: 1,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final fill = Text(text, style: base.copyWith(color: color));
+    final outline = tag.outlineColor;
+    if (outline == null || tag.outlineWidth <= 0) return fill;
+    return Stack(
+      children: [
+        Text(
+          text,
+          style: base.copyWith(
+            foreground: Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = tag.outlineWidth * 2
+              ..strokeJoin = StrokeJoin.round
+              ..color = outline,
+          ),
+        ),
+        fill,
+      ],
     );
   }
 
@@ -1333,14 +1440,15 @@ class _OfferPriceBadge extends StatelessWidget {
     bool egpBeside = false,
     bool egpAbove = false,
   }) {
+    final c = tag.offerColor ?? color;
     final label = _currencyLabel;
     final egp = label == null
         ? const SizedBox.shrink()
         : Text(
             label,
             style: TextStyle(
-              color: color,
-              fontSize: (label == 'EGP' ? 7 : 8) * _s,
+              color: c,
+              fontSize: (label == 'EGP' ? 7 : 8) * _s * tag.offerSize,
               fontWeight: FontWeight.w800,
               height: 1,
               letterSpacing: label == 'EGP' ? 0.3 : 0,
@@ -1350,16 +1458,7 @@ class _OfferPriceBadge extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          '$pounds',
-          style: TextStyle(
-            color: color,
-            fontSize: integer,
-            fontWeight: FontWeight.w900,
-            height: 1,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
+        _digits('$pounds', c, integer * tag.offerSize, _offerWeight),
         Padding(
           padding: EdgeInsets.only(top: 1 * _s, left: 1),
           child: Column(
@@ -1371,15 +1470,11 @@ class _OfferPriceBadge extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Text(
+                  _digits(
                     '.$piasters',
-                    style: TextStyle(
-                      color: color,
-                      fontSize: fraction,
-                      fontWeight: FontWeight.w900,
-                      height: 1,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
+                    c,
+                    fraction * tag.offerSize,
+                    _offerWeight,
                   ),
                   if (egpBeside)
                     Padding(
@@ -1399,19 +1494,17 @@ class _OfferPriceBadge extends StatelessWidget {
     return Stack(
       alignment: Alignment.center,
       children: [
-        Text(
+        _digits(
           text,
-          style: TextStyle(
-            color: color,
-            fontSize: size,
-            fontWeight: FontWeight.w800,
-            height: 1,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
+          tag.oldColor ?? color,
+          size * tag.oldSize,
+          _oldWeight,
         ),
-        const Positioned.fill(
+        Positioned.fill(
           child: CustomPaint(
-            painter: _DiagonalStrikePainter(Color(0xFFE31E24)),
+            painter: _DiagonalStrikePainter(
+              tag.strikeColor ?? const Color(0xFFE31E24),
+            ),
           ),
         ),
       ],

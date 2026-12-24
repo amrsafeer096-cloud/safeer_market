@@ -22,6 +22,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
+import '../../../../core/utils/keyboard_layout_converter.dart';
 import '../../../../core/web/web_file_download.dart';
 import '../../../../core/web/web_eye_dropper.dart';
 import '../../../../core/web/web_image_clipboard.dart';
@@ -45,6 +46,7 @@ import 'magazine_program_sources.dart';
 
 part 'promo_brand_zone_widgets.dart';
 part 'promo_color_picker.dart';
+part 'promo_price_tag_studio.dart';
 part 'promo_flyer_badges.dart';
 part 'promo_magazine_history.dart';
 part 'promo_magazine_launcher.dart';
@@ -1635,8 +1637,28 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   String? _stampProductId;
   int? _stampSourcePage;
   var _stampQuery = '';
+  var _stampPageQuery = '';
   var _stampStyle = PromoPriceBadgeStyle.minimal;
   var _stampScale = 1.0;
+
+  /// Look of new price stamps («نسخ هذا التنسيق لكل أسعار الصفحة» sets it).
+  var _stampTag = PromoPriceTagStyle.none;
+
+  /// «إزالة الأصناف المنقولة من الصفحة الأصلية تلقائياً».
+  var _stampTransfer = true;
+
+  /// Inspector sections the user opened / closed, by title.
+  final _accordionOpen = <String, bool>{};
+
+  /// Source-page items ticked for «إنزال المحدد للديزاين».
+  final _stampChecked = <String>{};
+
+  /// Ctrl / Shift + click price stamps selected with [_selectedLayerId].
+  final _selectedLayerIds = <String>{};
+  final _layerDrag = ValueNotifier<PromoLayerDrag?>(null);
+
+  /// «خلفية منطقة الأصناف» picked on the canvas (Ctrl+V target).
+  var _contentBgSelected = false;
 
   /// «هذه الصفحة فقط» (default) vs «كل الصفحات» for layout / style / merge.
   var _scopeAllPages = false;
@@ -1870,7 +1892,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   @override
   void initState() {
     super.initState();
-    _stopImagePaste = WebImagePaste.listen(_onPastedImage);
+    _stopImagePaste =
+        WebImagePaste.listen(_onPastedImage, onText: _onPastedText);
     _start = widget.initialStart;
     _end = widget.initialEnd;
     _untilStock = _start == null && _end == null;
@@ -1935,6 +1958,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _cardDrag.dispose();
     _designDrag.dispose();
     _framePreview.dispose();
+    _layerDrag.dispose();
     WebUnloadGuard.set(this, false);
     _saveTick.dispose();
     if (_layerSaveTimer?.isActive ?? false) {
@@ -2775,6 +2799,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     setState(() {
       _designLayerId = id;
       if (id != null) {
+        _contentBgSelected = false;
         _selectedProductId = null;
         _selectedIds.clear();
         _selectedLayerId = null;
@@ -3941,6 +3966,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   void _onProductTap(Product product) {
     _studioFocusNode.requestFocus();
     _selectedLayerId = null;
+    _contentBgSelected = false;
     _designLayerId = null;
     _inspectorTab = 2;
     _inspectorCollapsed = false;
@@ -4059,6 +4085,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (bg != null) {
       _bgPasteTarget = null;
       _applyFrameImage(bg.page, bg.zone, bytes);
+      return;
+    }
+    if (_contentBgSelected && _canFramePage(_currentPage)) {
+      _setContentBgImage(_currentPage, bytes);
       return;
     }
     final id = _imageTargetId;
@@ -4764,6 +4794,17 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         return KeyEventResult.handled;
       }
     }
+    if (ctrl &&
+        key == LogicalKeyboardKey.keyV &&
+        _contentBgSelected &&
+        !kIsWeb) {
+      unawaited(_pasteContentBgColor(_currentPage));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape && _contentBgSelected) {
+      setState(() => _contentBgSelected = false);
+      return KeyEventResult.handled;
+    }
     if (event is KeyDownEvent &&
         (key == LogicalKeyboardKey.delete ||
             key == LogicalKeyboardKey.backspace)) {
@@ -4773,8 +4814,135 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     return KeyEventResult.ignored;
   }
 
+  // ─────────── «خلفية منطقة الأصناف» (behind the cards) ───────────
+
+  /// Empty middle of the page clicked: the band behind the cards.
+  void _selectContentBg() {
+    if (!_canFramePage(_currentPage)) return;
+    _studioFocusNode.requestFocus();
+    setState(() {
+      _contentBgSelected = true;
+      _selectedProductId = null;
+      _selectedIds.clear();
+      _selectedLayerId = null;
+      _designLayerId = null;
+      _inspectorTab = 0;
+      _inspectorCollapsed = false;
+    });
+  }
+
+  void _setContentBgImage(int page, Uint8List raw) {
+    if (!_canFramePage(page)) return;
+    final bytes = _shrinkRaster(raw, maxSide: 2000);
+    _editFrame(page, (f) => f.copyWith(contentBgImage: bytes));
+    _showStudioMessage('تم وضع الصورة خلف الكروت (منطقة الأصناف فقط)');
+  }
+
+  void _setContentBgColor(int page, Color color) {
+    if (!_canFramePage(page)) return;
+    _editFrame(page, (f) => f.copyWith(contentBgColor: color));
+  }
+
+  /// Ctrl+V of text while the content area is selected: `#F5E6D3` /
+  /// `8B5A2B` sets its colour. Other text pastes are left alone.
+  bool _onPastedText(String text) {
+    if (!mounted || !_contentBgSelected || _textFieldFocused) return false;
+    final color = promoParseColor(text);
+    if (color == null) return false;
+    _setContentBgColor(_currentPage, color);
+    _showStudioMessage(
+        'تم لصق اللون ${promoColorHex(color)} لخلفية منطقة الأصناف');
+    return true;
+  }
+
+  Future<void> _pasteContentBgColor(int page) async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    final color = promoParseColor(data?.text ?? '');
+    if (color == null) {
+      _showStudioMessage('لا يوجد لون في الحافظة — انسخ كود مثل #F5E6D3');
+      return;
+    }
+    _setContentBgColor(page, color);
+  }
+
+  Future<void> _copyContentBgColor(Color color) async {
+    final hex = promoColorHex(color);
+    await Clipboard.setData(ClipboardData(text: hex));
+    if (mounted) _showStudioMessage('تم نسخ اللون $hex');
+  }
+
+  Future<void> _pasteContentBgImage(int page) async {
+    final result = await WebImagePaste.readClipboard();
+    if (!mounted) return;
+    if (result.status == ClipboardImageStatus.image) {
+      _setContentBgImage(page, result.bytes!);
+      return;
+    }
+    setState(() => _contentBgSelected = true);
+    _showStudioMessage(result.status == ClipboardImageStatus.blocked
+        ? 'اضغط Ctrl+V الآن للصق صورة خلفية منطقة الأصناف'
+        : 'لا توجد صورة في الحافظة — انسخ صورة ثم اضغط Ctrl+V');
+  }
+
+  Future<void> _uploadContentBgImage(int page) async {
+    final bytes = await _pickImageBytes();
+    if (bytes == null || !mounted) return;
+    _setContentBgImage(page, bytes);
+  }
+
+  /// «تطبيق على كل الصفحات»: same middle background on every product page.
+  void _contentBgToAllPages(PromoPageFrame from) {
+    final pages = _pages;
+    var count = 0;
+    setState(() {
+      for (var i = 0; i < pages.length; i++) {
+        if (!_canFramePage(i)) continue;
+        count++;
+        _putFrame(
+          i,
+          _frameOf(i).copyWith(
+            contentBgColor: from.contentBgColor,
+            clearContentBgColor: from.contentBgColor == null,
+            contentBgImage: from.contentBgImage,
+            clearContentBgImage: from.contentBgImage == null,
+            contentBgFit: from.contentBgFit,
+            contentBgOpacity: from.contentBgOpacity,
+          ),
+        );
+      }
+    });
+    _pushHistory();
+    _markDirty();
+    _showStudioMessage('تم تطبيق خلفية منطقة الأصناف على $count صفحة');
+  }
+
+  void _deleteLayers(Set<String> ids) {
+    final page = _currentPage;
+    setState(() {
+      final next = [
+        for (final l in _layersOf(page))
+          if (!ids.contains(l.id)) l,
+      ];
+      if (next.isEmpty) {
+        _pageLayers.remove(page);
+      } else {
+        _pageLayers[page] = next;
+      }
+      _selectedLayerId = null;
+      _selectedLayerIds.clear();
+    });
+    _pushHistory();
+    _scheduleLayerSave();
+  }
+
   void _deleteSelectedByKeyboard() {
     if (_textFieldFocused) return;
+    final layers = _layerSelection;
+    if (layers.length > 1) {
+      _deleteLayers(layers);
+      return;
+    }
     final layer = _selectedLayerId;
     if (layer != null) {
       _deleteLayer(layer);
@@ -5463,9 +5631,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     List<int>? indices,
   }) async {
     final out = <Uint8List>[];
+    final pages = _pages;
     final list = [
       for (final i in indices ?? List<int>.generate(_keys.length, (i) => i))
-        if (!_hiddenPages.contains(i)) i,
+        if (!_skipsExport(i, pages)) i,
     ];
     final total = list.length;
     final restoreViewer = _viewerOpen;
@@ -8010,6 +8179,109 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   void _updateLayer(String id, PromoFreeLayer Function(PromoFreeLayer) f) =>
       _updateLayerOn(_currentPage, id, f);
 
+  /// Primary layer + Ctrl / Shift additions still on the current page.
+  Set<String> get _layerSelection {
+    final primary = _selectedLayerId;
+    if (primary == null) return const {};
+    final onPage = {for (final l in _layersOf(_currentPage)) l.id};
+    return {
+      for (final id in _selectedLayerIds)
+        if (onPage.contains(id)) id,
+      primary,
+    };
+  }
+
+  void _selectLayer(String id, {bool additive = false}) {
+    final primary = _selectedLayerId;
+    if (!additive || primary == null) {
+      _selectedLayerIds.clear();
+      _selectedLayerId = id;
+      return;
+    }
+    final next = {..._layerSelection};
+    if (next.add(id)) {
+      _selectedLayerId = id;
+    } else {
+      next.remove(id);
+      if (id == primary) _selectedLayerId = next.firstOrNull;
+    }
+    _selectedLayerIds
+      ..clear()
+      ..addAll(next);
+  }
+
+  /// End of a (multi-)drag on the canvas: one history step.
+  void _moveLayers(int page, Set<String> ids, Offset d) {
+    setState(() {
+      _pageLayers[page] = [
+        for (final l in _layersOf(page))
+          ids.contains(l.id)
+              ? l.copyWith(
+                  x: (l.x + d.dx).clamp(0.0, 1.0),
+                  y: (l.y + d.dy).clamp(0.0, 1.0),
+                )
+              : l,
+      ];
+    });
+    _pushHistory();
+    _scheduleLayerSave();
+  }
+
+  /// One history step for an edit over several layers of the current page.
+  void _editLayers(
+    Set<String> ids,
+    PromoFreeLayer Function(PromoFreeLayer) f,
+  ) {
+    final page = _currentPage;
+    final list = _layersOf(page);
+    if (!list.any((l) => ids.contains(l.id))) return;
+    setState(() {
+      _pageLayers[page] = [
+        for (final l in list) ids.contains(l.id) ? f(l) : l,
+      ];
+    });
+    _pushHistory();
+    _scheduleLayerSave();
+  }
+
+  Set<String> get _pageStampIds => {
+        for (final l in _layersOf(_currentPage))
+          if (l.kind == PromoLayerKind.price) l.id,
+      };
+
+  /// «تحديد كل الأسعار في الصفحة».
+  void _selectAllStamps() {
+    final ids = _pageStampIds;
+    if (ids.isEmpty) return;
+    setState(() {
+      if (!ids.contains(_selectedLayerId)) _selectedLayerId = ids.first;
+      _selectedLayerIds
+        ..clear()
+        ..addAll(ids);
+      _selectedProductId = null;
+      _selectedIds.clear();
+      _inspectorTab = 2;
+    });
+  }
+
+  /// «نسخ هذا التنسيق لكل أسعار الصفحة»; new stamps follow it too.
+  void _copyStampStyleToPage(PromoFreeLayer from) {
+    _stampStyle = from.badgeStyle;
+    _stampScale = from.scale;
+    _stampTag = from.tagStyle;
+    _editLayers(
+      _pageStampIds,
+      (l) => l.copyWith(
+        badgeStyle: from.badgeStyle,
+        tagStyle: from.tagStyle,
+        scale: from.scale,
+        rotation: from.rotation,
+        currency: from.currency,
+      ),
+    );
+    _showStudioMessage('تم نسخ التنسيق لكل أسعار الصفحة');
+  }
+
   void _deleteLayer(String id) {
     final page = _currentPage;
     setState(() {
@@ -8073,6 +8345,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         oldPrice: 120,
         badgeStyle: _stampStyle,
         scale: _stampScale,
+        tagStyle: _stampTag,
       ));
 
   Future<void> _addImageLayer() async {
@@ -8143,6 +8416,146 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             l.linkedProductId!,
       };
 
+  /// Product id → page of the linked stamp that moved it off its promo
+  /// page («إزالة الأصناف المنقولة»). Derived from the stamps, so deleting
+  /// a stamp or Ctrl+Z brings the item back.
+  Map<String, int> get _transferredTo => {
+        for (final e in _pageLayers.entries)
+          for (final l in e.value)
+            if (l.transferred && l.linkedProductId != null)
+              l.linkedProductId!: e.key,
+      };
+
+  /// Every item of page [i], merged cards expanded.
+  List<Product> _pageItems(int i, _FlyerPageModel model) {
+    final merged = _mergedByPrimary;
+    return [
+      for (final p in _slotsForPage(i, model)) ...(merged[p.id] ?? [p]),
+    ];
+  }
+
+  /// Page [i] cards minus those whose items were all moved to another page.
+  List<Product> _renderSlots(
+    int i,
+    _FlyerPageModel model, [
+    Map<String, int>? moved,
+  ]) {
+    final slots = _slotsForPage(i, model);
+    final to = moved ?? _transferredTo;
+    if (to.isEmpty) return slots;
+    bool gone(String id) {
+      final page = to[id];
+      return page != null && page != i;
+    }
+
+    final merged = _mergedByPrimary;
+    return [
+      for (final p in slots)
+        if (!(merged[p.id] ?? [p]).every((m) => gone(m.id))) p,
+    ];
+  }
+
+  /// «تم نقل كل الأصناف لتصميم شركة»: skipped by viewer / PNG / PDF.
+  bool _autoHidden(
+    int i,
+    List<_FlyerPageModel> pages, [
+    Map<String, int>? moved,
+  ]) {
+    if (i < 0 || i >= pages.length || pages[i].isCover) return false;
+    final to = moved ?? _transferredTo;
+    if (to.isEmpty) return false;
+    return _slotsForPage(i, pages[i]).isNotEmpty &&
+        _renderSlots(i, pages[i], to).isEmpty;
+  }
+
+  bool _skipsExport(int i, List<_FlyerPageModel> pages) =>
+      _hiddenPages.contains(i) || _autoHidden(i, pages);
+
+  static String _latinDigits(String s) {
+    final out = StringBuffer();
+    for (final r in s.runes) {
+      if (r >= 0x0660 && r <= 0x0669) {
+        out.writeCharCode(0x30 + r - 0x0660);
+      } else if (r >= 0x06F0 && r <= 0x06F9) {
+        out.writeCharCode(0x30 + r - 0x06F0);
+      } else {
+        out.writeCharCode(r);
+      }
+    }
+    return out.toString();
+  }
+
+  /// «ابحث عن صفحة»: page number («4» / «ص ٤»), page / program name or any
+  /// item name; Arabic digits and the wrong keyboard layout still match.
+  List<int> _stampSourceMatches(
+    List<_FlyerPageModel> pages,
+    int current,
+    String query,
+  ) {
+    final q = _latinDigits(query.trim());
+    final number = int.tryParse(
+      q.replaceAll(
+          RegExp(r'(صفحة|ص|page|p|\s|\.|#)', caseSensitive: false), ''),
+    );
+    final out = <int>[];
+    for (var i = 0; i < pages.length; i++) {
+      if (i == current || pages[i].isCover) continue;
+      final items = _pageItems(i, pages[i]);
+      if (items.isEmpty) continue;
+      if (q.isEmpty || number == i + 1) {
+        out.add(i);
+        continue;
+      }
+      if (number != null) continue;
+      final name = _programPageNameFor(pages, i) ?? '';
+      final origin = _programOriginFor(pages, i) ?? '';
+      final hit = matchesWithLayout(
+        q,
+        (v) =>
+            arabicSearchContains(name, v) ||
+            arabicSearchContains(origin, v) ||
+            items.any((p) => arabicSearchContains(p.name, v)),
+      );
+      if (hit) out.add(i);
+    }
+    return out;
+  }
+
+  String _stampPageTitle(List<_FlyerPageModel> pages, int i) {
+    final name = _programPageNameFor(pages, i);
+    final count = _pageItems(i, pages[i]).length;
+    return 'ص ${i + 1}${name == null ? '' : ' • $name'} ($count أصناف)';
+  }
+
+  static Offset _cascadeAt(int n) =>
+      Offset(0.2 + (n % 4) * 0.2, 0.25 + ((n ~/ 4) % 4) * 0.17);
+
+  /// «إنزال المحدد للديزاين»: ticked items cascade onto the page (1 undo).
+  void _dropCheckedStamps(List<Product> candidates) {
+    final page = _currentPage;
+    final placed = _stampedIdsOn(page);
+    final picks = [
+      for (final p in candidates)
+        if (_stampChecked.contains(p.id) && !placed.contains(p.id)) p,
+    ];
+    if (picks.isEmpty) return;
+    var n = _layersOf(page).where((l) => l.kind == PromoLayerKind.price).length;
+    final added = [for (final p in picks) _stampLayerFor(p, _cascadeAt(n++))];
+    setState(() {
+      _pageLayers[page] = [..._layersOf(page), ...added];
+      _selectedLayerId = added.last.id;
+      _selectedLayerIds
+        ..clear()
+        ..addAll(added.map((l) => l.id));
+      _selectedProductId = null;
+      _selectedIds.clear();
+      _stampChecked.clear();
+    });
+    _pushHistory();
+    _scheduleLayerSave();
+    _showStudioMessage('تم إنزال ${added.length} سعر للديزاين');
+  }
+
   ({double price, double? oldPrice}) _stampPrices(Product p) {
     final prices = _cardPrices(p, _itemOverrides[p.id]);
     final offer = prices.offer;
@@ -8164,7 +8577,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       oldPrice: prices.oldPrice,
       badgeStyle: _stampStyle,
       scale: _stampScale,
+      tagStyle: _stampTag,
       linkedProductId: p.id,
+      transferred: _stampTransfer,
     );
   }
 
@@ -8211,10 +8626,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final n = _layersOf(_currentPage)
         .where((l) => l.kind == PromoLayerKind.price)
         .length;
-    _placeStamp(
-      product,
-      Offset(0.2 + (n % 4) * 0.2, 0.25 + ((n ~/ 4) % 4) * 0.17),
-    );
+    _placeStamp(product, _cascadeAt(n));
   }
 
   void _applyStampStyleToPage() {
@@ -8225,7 +8637,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _pageLayers[page] = [
         for (final l in list)
           l.kind == PromoLayerKind.price
-              ? l.copyWith(badgeStyle: _stampStyle, scale: _stampScale)
+              ? l.copyWith(
+                  badgeStyle: _stampStyle,
+                  scale: _stampScale,
+                  tagStyle: _stampTag,
+                )
               : l,
       ];
     });
@@ -9001,9 +9417,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   List<Widget> _weightPricingCard(
     Product product,
     PromoItemOverride po,
-    _OverridePatch patch,
-  ) {
+    _OverridePatch patch, {
+    List<String>? ids,
+  }) {
     final id = product.id;
+    final targets = ids ?? [id];
     final unit = po.weightDisplayUnit;
     final weighted = _isWeightedItem(product, po);
     if (!weighted && !_weightPricingOpen.contains(id)) {
@@ -9033,7 +9451,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _weightUnitSegments(
         id: 'card-weight-unit',
         selected: unit ?? PromoWeightUnit.kg1,
-        onPick: (u) => _applyWeightUnit([id], u),
+        onPick: (u) => _applyWeightUnit(targets, u),
       ),
       const SizedBox(height: 4),
       Text(
@@ -9068,7 +9486,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         TextButton(
           onPressed: () {
             _weightPricingOpen.remove(id);
-            _applyWeightUnit([id], null);
+            _applyWeightUnit(targets, null);
           },
           child: const Text('إلغاء تسعير الوزن (سعر 1 كجم الأصلي)'),
         ),
@@ -9079,8 +9497,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   List<Widget> _weightBadgeCard(
     String primary,
     PromoItemOverride po,
-    _OverridePatch patch,
-  ) {
+    _OverridePatch patch, {
+    _OverridePatch? textPatch,
+  }) {
     final d = _weightDefaultsFor(_pageOverrides[_currentPage]);
     final visible =
         po.hideWeightPill ? false : (po.showWeightBadge ?? d.visible);
@@ -9170,7 +9589,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           labelText: 'نص شارة الوزن (اختياري)',
           hintText: 'مثال: 500 جم',
           maxLines: 1,
-          onChanged: (v) => patch(
+          onChanged: (v) => (textPatch ?? patch)(
             (p) => v.trim().isEmpty
                 ? p.copyWith(clearWeightText: true)
                 : p.copyWith(weightText: v),
@@ -9413,7 +9832,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     return Theme(
       data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
       child: ExpansionTile(
-        initiallyExpanded: initiallyExpanded,
+        // Off-screen sections leave the lazy tab list; this restores open state.
+        initiallyExpanded: _accordionOpen[title] ?? initiallyExpanded,
+        onExpansionChanged: (open) => _accordionOpen[title] = open,
         tilePadding: EdgeInsets.zero,
         childrenPadding: const EdgeInsets.only(bottom: 8),
         expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
@@ -9807,24 +10228,19 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             selectedId: _selectedLayerId,
             interactive: interactive,
             stampArmed: _stampProductId != null,
-            onSelect: (id) {
+            selectedIds: _layerSelection,
+            drag: _layerDrag,
+            onSelect: (id, {additive = false}) {
               _studioFocusNode.requestFocus();
               setState(() {
-                _selectedLayerId = id;
+                _selectLayer(id, additive: additive);
                 _selectedProductId = null;
                 _selectedIds.clear();
+                _contentBgSelected = false;
                 _inspectorTab = 2;
               });
             },
-            onMove: (id, d) => _updateLayerOn(
-              i,
-              id,
-              (l) => l.copyWith(
-                x: (l.x + d.dx).clamp(-0.1, 1.1),
-                y: (l.y + d.dy).clamp(-0.1, 1.1),
-              ),
-              commit: false,
-            ),
+            onMoveCommit: (ids, d) => _moveLayers(i, ids, d),
             onGestureEnd: () {
               _pushHistory();
               _scheduleLayerSave();
@@ -9894,6 +10310,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     setState(() {
       _pageIndex = i;
       _selectedLayerId = null;
+      _selectedLayerIds.clear();
+      _contentBgSelected = false;
     });
   }
 
@@ -10169,7 +10587,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     required bool saved,
   }) {
     final active = i == safeIndex;
-    final hidden = _hiddenPages.contains(i);
+    final allMoved = _autoHidden(i, pages);
+    final hidden = _hiddenPages.contains(i) || allMoved;
     final origin = _programOriginFor(pages, i);
     Widget act(IconData data, String tip, VoidCallback? onTap,
             {Color? color}) =>
@@ -10242,8 +10661,26 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
               if (origin != null)
                 Text(
                   origin,
-                  style: TextStyle(
-                      fontSize: 10, color: context.palette.muted),
+                  style: TextStyle(fontSize: 10, color: context.palette.muted),
+                ),
+              if (allMoved)
+                Container(
+                  key: Key('page-all-moved-$i'),
+                  margin: const EdgeInsets.only(top: 2),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFDCFCE7),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Text(
+                    'تم نقل كل الأصناف لتصميم شركة',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF15803D),
+                    ),
+                  ),
                 ),
               if (active && !pages[i].isCover)
                 Row(
@@ -10939,6 +11376,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     void patch(PromoItemOverride Function(PromoItemOverride) f,
             {bool live = false}) =>
         _patchIds([primary], f, debounce: live);
+    // Price / weight badge styling follows the whole multi-selection.
+    final batch = <String>{
+      primary,
+      for (final sid in _selection) _mergeGroupFor(sid)?.first ?? sid,
+    }.toList();
+    void stylePatch(PromoItemOverride Function(PromoItemOverride) f,
+            {bool live = false}) =>
+        _patchIds(batch, f, debounce: live);
     final members = [
       for (final mid in group ?? [primary]) _productById(mid),
     ].whereType<Product>().toList();
@@ -10947,6 +11392,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         ? mergedMagazineTitle([for (final m in members) m.name])
         : primaryProduct.name;
     return [
+      if (batch.length > 1)
+        _batchBanner(
+          'card-batch-badge',
+          'محدد ${batch.length} أصناف — التعديلات تُطبّق على الجميع',
+        ),
       Text(
         product.name,
         style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
@@ -10968,262 +11418,242 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       ..._cardImageBox(primary),
       const SizedBox(height: 6),
       _accordion('1. الاسم والوصف', initiallyExpanded: true, [
-      _StudioTextField(
-        key: ValueKey('card-title-$primary'),
-        fieldKey: const Key('card-title-field'),
-        focusNode: _cardTitleFocus,
-        text: po.displayName ?? defaultTitle,
-        hintText: defaultTitle,
-        labelText: 'وصف الكارت (نقرتين على الكارت للتعديل)',
-        onChanged: (v) {
-          final t = v.trim();
-          patch(
-            (p) => t.isEmpty || t == defaultTitle
-                ? p.copyWith(clearName: true)
-                : p.copyWith(displayName: v),
-            live: true,
-          );
-        },
-      ),
-      _slider(
-        label: 'حجم الخط',
-        value: po.titleFontSize ?? _style.nameFontSize,
-        min: 9,
-        max: 32,
-        format: (v) => v.toStringAsFixed(0),
-        onChanged: (v) => patch((p) => p.copyWith(titleFontSize: v), live: true),
-      ),
-      Wrap(
-        spacing: 4,
-        runSpacing: 4,
-        children: [
-          FilterChip(
-            label: const Text('عريض'),
-            selected: po.titleBold ?? true,
-            onSelected: (v) => patch((p) => p.copyWith(titleBold: v)),
-          ),
-          for (final a in const [('start', 'يمين'), ('center', 'وسط'), ('end', 'يسار')])
-            ChoiceChip(
-              label: Text(a.$2),
-              selected: (po.titleAlign ?? 'center') == a.$1,
-              onSelected: (_) => patch((p) => p.copyWith(titleAlign: a.$1)),
+        _StudioTextField(
+          key: ValueKey('card-title-$primary'),
+          fieldKey: const Key('card-title-field'),
+          focusNode: _cardTitleFocus,
+          text: po.displayName ?? defaultTitle,
+          hintText: defaultTitle,
+          labelText: 'وصف الكارت (نقرتين على الكارت للتعديل)',
+          onChanged: (v) {
+            final t = v.trim();
+            patch(
+              (p) => t.isEmpty || t == defaultTitle
+                  ? p.copyWith(clearName: true)
+                  : p.copyWith(displayName: v),
+              live: true,
+            );
+          },
+        ),
+        _slider(
+          label: 'حجم الخط',
+          value: po.titleFontSize ?? _style.nameFontSize,
+          min: 9,
+          max: 32,
+          format: (v) => v.toStringAsFixed(0),
+          onChanged: (v) =>
+              patch((p) => p.copyWith(titleFontSize: v), live: true),
+        ),
+        Wrap(
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            FilterChip(
+              label: const Text('عريض'),
+              selected: po.titleBold ?? true,
+              onSelected: (v) => patch((p) => p.copyWith(titleBold: v)),
             ),
-          for (final n in const [1, 2, 3])
-            ChoiceChip(
-              label: Text('$n سطر'),
-              selected: (po.titleMaxLines ?? 2) == n,
-              onSelected: (_) => patch((p) => p.copyWith(titleMaxLines: n)),
+            for (final a in const [
+              ('start', 'يمين'),
+              ('center', 'وسط'),
+              ('end', 'يسار')
+            ])
+              ChoiceChip(
+                label: Text(a.$2),
+                selected: (po.titleAlign ?? 'center') == a.$1,
+                onSelected: (_) => patch((p) => p.copyWith(titleAlign: a.$1)),
+              ),
+            for (final n in const [1, 2, 3])
+              ChoiceChip(
+                label: Text('$n سطر'),
+                selected: (po.titleMaxLines ?? 2) == n,
+                onSelected: (_) => patch((p) => p.copyWith(titleMaxLines: n)),
+              ),
+            FilterChip(
+              label: const Text('العنوان أعلى الصورة'),
+              selected: po.titleOnTop,
+              onSelected: (v) => patch((p) => p.copyWith(titleOnTop: v)),
             ),
-          FilterChip(
-            label: const Text('العنوان أعلى الصورة'),
-            selected: po.titleOnTop,
-            onSelected: (v) => patch((p) => p.copyWith(titleOnTop: v)),
-          ),
-        ],
-      ),
-      const SizedBox(height: 4),
-      Wrap(
-        spacing: 6,
-        children: [
-          for (final c in const [
-            Color(0xFF0F172A),
-            Color(0xFFD32F2F),
-            Color(0xFF0B3D6E),
-            Color(0xFF15803D),
-            Colors.white,
-          ])
-            InkWell(
-              onTap: () => patch((p) => p.copyWith(titleColor: c)),
-              child: Container(
-                width: 24,
-                height: 24,
-                decoration: BoxDecoration(
-                  color: c,
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: po.titleColor == c
-                        ? const Color(0xFF2563EB)
-                        : const Color(0xFFD1D5DB),
-                    width: po.titleColor == c ? 3 : 1,
+          ],
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final c in const [
+              Color(0xFF0F172A),
+              Color(0xFFD32F2F),
+              Color(0xFF0B3D6E),
+              Color(0xFF15803D),
+              Colors.white,
+            ])
+              InkWell(
+                onTap: () => patch((p) => p.copyWith(titleColor: c)),
+                child: Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: c,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: po.titleColor == c
+                          ? const Color(0xFF2563EB)
+                          : const Color(0xFFD1D5DB),
+                      width: po.titleColor == c ? 3 : 1,
+                    ),
                   ),
                 ),
               ),
+            TextButton(
+              onPressed: () => patch((p) => p.copyWith(clearTitleStyle: true)),
+              child: const Text('افتراضي'),
             ),
-          TextButton(
-            onPressed: () => patch((p) => p.copyWith(clearTitleStyle: true)),
-            child: const Text('افتراضي'),
-          ),
-        ],
-      ),
+          ],
+        ),
       ]),
       _accordion('2. الصورة والدمج', [
-      _slider(
-        label: 'تكبير الصورة',
-        value: po.imageZoom,
-        min: 0.5,
-        max: 2.5,
-        onChanged: (v) =>
-            _patchIds([primary], (p) => p.copyWith(imageZoom: v), debounce: true),
-      ),
-      _slider(
-        label: 'تدوير',
-        value: po.imageRotation,
-        min: -180,
-        max: 180,
-        format: (v) => '${v.round()}°',
-        onChanged: (v) => _patchIds(
-          [primary],
-          (p) => p.copyWith(imageRotation: v),
-          debounce: true,
+        _slider(
+          label: 'تكبير الصورة',
+          value: po.imageZoom,
+          min: 0.5,
+          max: 2.5,
+          onChanged: (v) => _patchIds(
+              [primary], (p) => p.copyWith(imageZoom: v),
+              debounce: true),
         ),
-      ),
-      TextButton.icon(
-        onPressed: () => _patchIds(
-          [primary],
-          (p) => p.copyWith(
-            imageZoom: 1,
-            imageRotation: 0,
-            imageOffsetX: 0,
-            imageOffsetY: 0,
+        _slider(
+          label: 'تدوير',
+          value: po.imageRotation,
+          min: -180,
+          max: 180,
+          format: (v) => '${v.round()}°',
+          onChanged: (v) => _patchIds(
+            [primary],
+            (p) => p.copyWith(imageRotation: v),
+            debounce: true,
           ),
         ),
-        icon: const Icon(Icons.center_focus_strong_rounded, size: 16),
-        label: const Text('إعادة ضبط الصورة'),
-      ),
-      if (group != null) ...[
-        _sectionTitle('صور الكارت المدمج (${group.length})'),
-        for (var k = 0; k < group.length; k++)
-          if (_productById(group[k]) case final v?)
-            Row(
+        TextButton.icon(
+          onPressed: () => _patchIds(
+            [primary],
+            (p) => p.copyWith(
+              imageZoom: 1,
+              imageRotation: 0,
+              imageOffsetX: 0,
+              imageOffsetY: 0,
+            ),
+          ),
+          icon: const Icon(Icons.center_focus_strong_rounded, size: 16),
+          label: const Text('إعادة ضبط الصورة'),
+        ),
+        if (group != null) ...[
+          _sectionTitle('صور الكارت المدمج (${group.length})'),
+          for (var k = 0; k < group.length; k++)
+            if (_productById(group[k]) case final v?)
+              Row(
+                children: [
+                  Checkbox(
+                    value: !po.hiddenVariantIds.contains(v.id),
+                    visualDensity: VisualDensity.compact,
+                    onChanged: (_) => _toggleVariantArt(primary, v.id),
+                  ),
+                  SizedBox(
+                    width: 30,
+                    height: 30,
+                    child: ProductImage(imageUrl: v.imageUrl, iconSize: 14),
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      v.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ),
+                  if (k > 0) ...[
+                    IconButton(
+                      tooltip: 'تقديم',
+                      visualDensity: VisualDensity.compact,
+                      onPressed:
+                          k > 1 ? () => _moveMergeMember(v.id, -1) : null,
+                      icon: const Icon(Icons.arrow_upward_rounded, size: 16),
+                    ),
+                    IconButton(
+                      tooltip: 'تأخير',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: k < group.length - 1
+                          ? () => _moveMergeMember(v.id, 1)
+                          : null,
+                      icon: const Icon(Icons.arrow_downward_rounded, size: 16),
+                    ),
+                    IconButton(
+                      tooltip: 'إزالة من الدمج',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _removeFromMerge(v.id),
+                      icon: const Icon(Icons.close_rounded, size: 16),
+                    ),
+                  ],
+                ],
+              ),
+        ],
+        PopupMenuButton<String>(
+          tooltip: 'إضافة صنف من الصفحة إلى هذا الكارت',
+          onSelected: (other) => _addToMerge(primary, other),
+          itemBuilder: (_) => [
+            for (final p in _currentPageSlotProducts())
+              if (p.id != primary)
+                PopupMenuItem(value: p.id, child: Text(p.name)),
+          ],
+          child: const Padding(
+            padding: EdgeInsets.symmetric(vertical: 6),
+            child: Row(
               children: [
-                Checkbox(
-                  value: !po.hiddenVariantIds.contains(v.id),
-                  visualDensity: VisualDensity.compact,
-                  onChanged: (_) => _toggleVariantArt(primary, v.id),
-                ),
-                SizedBox(
-                  width: 30,
-                  height: 30,
-                  child: ProductImage(imageUrl: v.imageUrl, iconSize: 14),
-                ),
-                const SizedBox(width: 4),
+                Icon(Icons.add_photo_alternate_outlined, size: 18),
+                SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    v.name,
-                    maxLines: 1,
+                    'إضافة صورة صنف آخر للكارت (دمج)',
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11),
                   ),
                 ),
-                if (k > 0) ...[
-                  IconButton(
-                    tooltip: 'تقديم',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: k > 1 ? () => _moveMergeMember(v.id, -1) : null,
-                    icon: const Icon(Icons.arrow_upward_rounded, size: 16),
-                  ),
-                  IconButton(
-                    tooltip: 'تأخير',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: k < group.length - 1
-                        ? () => _moveMergeMember(v.id, 1)
-                        : null,
-                    icon: const Icon(Icons.arrow_downward_rounded, size: 16),
-                  ),
-                  IconButton(
-                    tooltip: 'إزالة من الدمج',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => _removeFromMerge(v.id),
-                    icon: const Icon(Icons.close_rounded, size: 16),
-                  ),
-                ],
               ],
             ),
-      ],
-      PopupMenuButton<String>(
-        tooltip: 'إضافة صنف من الصفحة إلى هذا الكارت',
-        onSelected: (other) => _addToMerge(primary, other),
-        itemBuilder: (_) => [
-          for (final p in _currentPageSlotProducts())
-            if (p.id != primary)
-              PopupMenuItem(value: p.id, child: Text(p.name)),
-        ],
-        child: const Padding(
-          padding: EdgeInsets.symmetric(vertical: 6),
-          child: Row(
-            children: [
-              Icon(Icons.add_photo_alternate_outlined, size: 18),
-              SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  'إضافة صورة صنف آخر للكارت (دمج)',
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
           ),
         ),
-      ),
       ]),
       _accordion('3. شارة السعر والوزن', [
-      Wrap(
-        spacing: 4,
-        runSpacing: 4,
-        children: [
-          for (final s in const [
-            PromoPriceBadgeStyle.classicSafeerSplit,
-            PromoPriceBadgeStyle.circular,
-            PromoPriceBadgeStyle.roundedPill,
-            PromoPriceBadgeStyle.minimal,
-          ])
-            ChoiceChip(
-              label: Text(s.label, style: const TextStyle(fontSize: 11)),
-              selected: po.priceBadgeStyle == s,
-              onSelected: (_) => patch((p) => p.copyWith(priceBadgeStyle: s)),
-            ),
-        ],
-      ),
-      _slider(
-        label: 'حجم السعر',
-        value: po.priceScale,
-        min: 0.5,
-        max: 2.0,
-        onChanged: (v) => patch((p) => p.copyWith(priceScale: v), live: true),
-      ),
-      Wrap(
-        spacing: 4,
-        runSpacing: 4,
-        children: [
-          FilterChip(
-            label: const Text('السعر القديم مشطوب'),
-            selected: !po.hideOldPrice,
-            onSelected: (v) => patch((p) => p.copyWith(hideOldPrice: !v)),
-          ),
-          for (final c in const [('EGP', 'EGP'), ('ج.م', 'ج.م'), ('none', 'بدون عملة')])
-            ChoiceChip(
-              label: Text(c.$2),
-              selected: (po.currency ?? 'EGP') == c.$1,
-              onSelected: (_) => patch((p) => p.copyWith(currency: c.$1)),
-            ),
-          TextButton(
-            onPressed: () => patch((p) => p.copyWith(
-                  priceOffsetX: 0,
-                  priceOffsetY: 0,
-                  priceScale: 1,
-                )),
-            child: const Text('إرجاع مكان السعر'),
-          ),
-        ],
-      ),
+        ..._priceTagControls(
+          k: 'card-tag',
+          ids: batch.toSet(),
+          preset: po.priceBadgeStyle ?? _style.priceBadgeStyle,
+          tag: po.priceTag ?? PromoPriceTagStyle.none,
+          scale: po.priceScale,
+          minScale: 0.5,
+          maxScale: 2.5,
+          rotation: po.priceTag?.rotation ?? 0,
+          showOld: !po.hideOldPrice,
+          currency: po.currency,
+          onChange: (c) => stylePatch(c.applyToCard),
+        ),
+        TextButton(
+          key: const Key('card-price-reset-position'),
+          onPressed: () => stylePatch((p) => p.copyWith(
+                priceOffsetX: 0,
+                priceOffsetY: 0,
+                priceScale: 1,
+              )),
+          child: const Text('إرجاع مكان السعر'),
+        ),
       ]),
       _accordion(
         'شارة الوزن وتسعير الوزن',
         icon: Icons.scale_outlined,
         initiallyExpanded: _isWeightedItem(primaryProduct, po),
         [
-          ..._weightPricingCard(primaryProduct, po, patch),
+          ..._weightPricingCard(primaryProduct, po, stylePatch, ids: batch),
           const Divider(height: 18),
-          ..._weightBadgeCard(primary, po, patch),
+          ..._weightBadgeCard(primary, po, stylePatch, textPatch: patch),
         ],
       ),
       _accordion('4. حجم الكارت', [
@@ -11257,7 +11687,17 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   List<Widget> _layerEditor(PromoFreeLayer layer) {
     void upd(PromoFreeLayer Function(PromoFreeLayer) f) =>
         _updateLayer(layer.id, f);
+    final stamps = {
+      for (final l in _layersOf(_currentPage))
+        if (l.kind == PromoLayerKind.price && _layerSelection.contains(l.id))
+          l.id,
+    };
     return [
+      if (stamps.length > 1)
+        _batchBanner(
+          'stamp-batch-badge',
+          'محدد ${stamps.length} أسعار — التعديلات تُطبّق على الجميع',
+        ),
       Row(
         children: [
           Expanded(
@@ -11392,29 +11832,58 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
               style: const TextStyle(fontSize: 11, color: Color(0xFF2563EB)),
             ),
           ),
-        _sectionTitle('النمط'),
+        if (layer.transferred) ...[
+          const SizedBox(height: 4),
+          Text(
+            'الصنف منقول من صفحته الأصلية (لا يظهر هناك ولا في التصدير)',
+            style: TextStyle(fontSize: 11, color: context.palette.muted),
+          ),
+          TextButton.icon(
+            key: const Key('stamp-restore'),
+            onPressed: () => _updateLayer(
+              layer.id,
+              (l) => l.copyWith(transferred: false),
+            ),
+            icon: const Icon(Icons.undo_rounded, size: 16),
+            label: const Text('إرجاع الصنف لصفحته الأصلية'),
+          ),
+        ],
+        const Divider(height: 18),
         Wrap(
-          spacing: 4,
+          spacing: 6,
           runSpacing: 4,
           children: [
-            for (final s in PromoPriceBadgeStyle.values)
-              ChoiceChip(
-                label: Text(s.label, style: const TextStyle(fontSize: 11)),
-                selected: layer.badgeStyle == s,
-                onSelected: (_) => upd((l) => l.copyWith(badgeStyle: s)),
-              ),
+            OutlinedButton.icon(
+              key: const Key('stamp-select-all'),
+              onPressed: _selectAllStamps,
+              icon: const Icon(Icons.select_all_rounded, size: 16),
+              label: const Text('تحديد كل الأسعار في الصفحة'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('stamp-copy-style'),
+              onPressed: () => _copyStampStyleToPage(layer),
+              icon: const Icon(Icons.format_paint_outlined, size: 16),
+              label: const Text('نسخ هذا التنسيق لكل أسعار الصفحة'),
+            ),
           ],
         ),
-        Wrap(
-          spacing: 4,
-          children: [
-            for (final c in const [('EGP', 'EGP'), ('ج.م', 'ج.م'), ('none', 'بدون عملة')])
-              ChoiceChip(
-                label: Text(c.$2),
-                selected: (layer.currency ?? 'EGP') == c.$1,
-                onSelected: (_) => upd((l) => l.copyWith(currency: c.$1)),
-              ),
-          ],
+        Text(
+          'Ctrl / Shift + ضغطة على الأسعار لتحديد أكثر من سعر وتعديلها معاً.',
+          style: TextStyle(fontSize: 10.5, color: context.palette.muted),
+        ),
+        const SizedBox(height: 6),
+        ..._priceTagControls(
+          k: 'stamp-tag',
+          ids: stamps,
+          preset: layer.badgeStyle,
+          tag: layer.tagStyle,
+          scale: layer.scale,
+          minScale: 0.4,
+          maxScale: 3.5,
+          rotation: layer.rotation,
+          showOld: !layer.tagStyle.hideOld,
+          currency: layer.currency,
+          onChange: (c) => _editLayers(stamps, c.applyToLayer),
         ),
       ],
       if (layer.kind == PromoLayerKind.image) ...[
@@ -11431,22 +11900,15 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           onChanged: (v) => upd((l) => l.copyWith(width: v)),
         ),
       ],
-      if (layer.kind == PromoLayerKind.price)
+      if (layer.kind != PromoLayerKind.price)
         _slider(
-          label: 'الحجم',
-          value: layer.scale,
-          min: 0.4,
-          max: 3.5,
-          onChanged: (v) => upd((l) => l.copyWith(scale: v)),
+          label: 'تدوير',
+          value: layer.rotation,
+          min: -180,
+          max: 180,
+          format: (v) => '${v.round()}°',
+          onChanged: (v) => upd((l) => l.copyWith(rotation: v)),
         ),
-      _slider(
-        label: 'تدوير',
-        value: layer.rotation,
-        min: -180,
-        max: 180,
-        format: (v) => '${v.round()}°',
-        onChanged: (v) => upd((l) => l.copyWith(rotation: v)),
-      ),
       Row(
         children: [
           TextButton.icon(
@@ -11470,11 +11932,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final candidates = _stampCandidates();
     final placed = _stampedIdsOn(page);
     final remaining = candidates.where((p) => !placed.contains(p.id)).length;
-    final sourcePages = [
-      for (var i = 0; i < pages.length; i++)
-        if (i != page && !pages[i].isCover && pages[i].products.isNotEmpty) i,
-    ];
+    final moved = _transferredTo;
     final src = _stampSourcePage;
+    final pageMatches = src == null || src >= pages.length
+        ? _stampSourceMatches(pages, page, _stampPageQuery)
+        : const <int>[];
     return [
       if (layers.isNotEmpty) ...[
         _sectionTitle('طبقات الصفحة (${layers.length}) — الأعلى أولاً'),
@@ -11530,50 +11992,25 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         'لوضع خلفية شركة على صفحة أصناف عادية استخدم «خلفية الشركة / إطار الصفحة» في تبويب الصفحة.',
         style: TextStyle(fontSize: 11, color: context.palette.muted),
       ),
-      _sectionTitle('سحب الأسعار من صفحة الأصناف (بدون أخطاء كتابة)'),
-      DropdownButtonFormField<int?>(
-        key: const Key('stamp-source'),
-        initialValue: src != null && sourcePages.contains(src) ? src : null,
-        isExpanded: true,
-        decoration: const InputDecoration(
-          labelText: 'صفحة المصدر',
-          isDense: true,
-          border: OutlineInputBorder(),
+      _sectionTitle('سحب الأسعار من صفحة أصناف (بدون أخطاء كتابة)'),
+      SwitchListTile(
+        key: const Key('stamp-transfer-toggle'),
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        title: const Text(
+          'إزالة الأصناف المنقولة من الصفحة الأصلية تلقائياً',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
         ),
-        items: [
-          const DropdownMenuItem<int?>(
-            value: null,
-            child: Text('كل أصناف المجلة'),
-          ),
-          for (final i in sourcePages)
-            DropdownMenuItem<int?>(
-              value: i,
-              child: Text(
-                'صفحة ${i + 1}${_programPageNameFor(pages, i) == null ? '' : ' • ${_programPageNameFor(pages, i)}'} (${pages[i].products.length})',
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-        ],
-        onChanged: (v) => setState(() => _stampSourcePage = v),
-      ),
-      const SizedBox(height: 6),
-      TextField(
-        decoration: const InputDecoration(
-          prefixIcon: Icon(Icons.search_rounded, size: 18),
-          hintText: 'بحث بالاسم أو الباركود',
-          isDense: true,
-          border: OutlineInputBorder(),
+        subtitle: const Text(
+          'الصنف يختفي من صفحته ومن التصدير، ويرجع بحذف السعر أو Ctrl+Z',
+          style: TextStyle(fontSize: 10.5),
         ),
-        onChanged: (v) => setState(() => _stampQuery = v),
-      ),
-      const SizedBox(height: 6),
-      Text(
-        'تم وضع ${candidates.length - remaining} • متبقي $remaining',
-        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+        value: _stampTransfer,
+        onChanged: (v) => setState(() => _stampTransfer = v),
       ),
       if (_stampProductId != null)
         Container(
-          margin: const EdgeInsets.only(top: 6),
+          margin: const EdgeInsets.only(bottom: 6),
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
             color: const Color(0xFFEFF6FF),
@@ -11598,12 +12035,100 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             ],
           ),
         ),
-      const SizedBox(height: 4),
-      for (final p in candidates.take(120))
-        _stampRow(p, placed.contains(p.id)),
-      if (candidates.length > 120)
-        Text('… ${candidates.length - 120} صنف آخر — استخدم البحث',
-            style: const TextStyle(fontSize: 11)),
+      if (src == null || src >= pages.length) ...[
+        TextField(
+          key: const Key('stamp-page-search'),
+          decoration: const InputDecoration(
+            prefixIcon: Icon(Icons.search_rounded, size: 18),
+            hintText: 'ابحث عن صفحة بالاسم أو الرقم أو اسم صنف...',
+            isDense: true,
+            border: OutlineInputBorder(),
+          ),
+          onChanged: (v) => setState(() => _stampPageQuery = v),
+        ),
+        const SizedBox(height: 6),
+        if (pageMatches.isEmpty)
+          Text(
+            'لا توجد صفحات أصناف مطابقة',
+            style: TextStyle(fontSize: 11, color: context.palette.muted),
+          ),
+        for (final i in pageMatches.take(80)) _stampPageTile(pages, i, moved),
+      ] else ...[
+        Row(
+          children: [
+            IconButton(
+              key: const Key('stamp-source-back'),
+              tooltip: 'كل الصفحات',
+              visualDensity: VisualDensity.compact,
+              onPressed: () => setState(() {
+                _stampSourcePage = null;
+                _stampChecked.clear();
+                _stampQuery = '';
+              }),
+              icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+            ),
+            Expanded(
+              child: Text(
+                _stampPageTitle(pages, src),
+                style: const TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w900),
+              ),
+            ),
+          ],
+        ),
+        TextField(
+          key: const Key('stamp-item-search'),
+          decoration: const InputDecoration(
+            prefixIcon: Icon(Icons.search_rounded, size: 18),
+            hintText: 'بحث بالاسم أو الباركود',
+            isDense: true,
+            border: OutlineInputBorder(),
+          ),
+          onChanged: (v) => setState(() => _stampQuery = v),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'تم وضع ${candidates.length - remaining} • متبقي $remaining',
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            TextButton.icon(
+              key: const Key('stamp-check-all'),
+              onPressed: () => setState(() {
+                final open = [
+                  for (final p in candidates)
+                    if (!placed.contains(p.id)) p.id,
+                ];
+                if (open.every(_stampChecked.contains)) {
+                  _stampChecked.removeAll(open);
+                } else {
+                  _stampChecked.addAll(open);
+                }
+              }),
+              icon: const Icon(Icons.checklist_rounded, size: 16),
+              label: const Text('تحديد كل أصناف الصفحة'),
+            ),
+            FilledButton.icon(
+              key: const Key('stamp-drop-checked'),
+              onPressed: _stampChecked.isEmpty
+                  ? null
+                  : () => _dropCheckedStamps(candidates),
+              icon: const Icon(Icons.download_rounded, size: 16),
+              label: Text('إنزال المحدد للديزاين (${_stampChecked.length})'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        for (final p in candidates.take(120))
+          _stampRow(p, placed.contains(p.id), checkable: true),
+        if (candidates.length > 120)
+          Text('… ${candidates.length - 120} صنف آخر — استخدم البحث',
+              style: const TextStyle(fontSize: 11)),
+      ],
       _sectionTitle('نمط الأسعار المختومة'),
       Wrap(
         spacing: 4,
@@ -11662,7 +12187,58 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     ];
   }
 
-  Widget _stampRow(Product p, bool placed) {
+  Widget _stampPageTile(
+    List<_FlyerPageModel> pages,
+    int i,
+    Map<String, int> moved,
+  ) {
+    final items = _pageItems(i, pages[i]);
+    final left = items.where((p) => !moved.containsKey(p.id)).length;
+    final origin = _programOriginFor(pages, i);
+    final allMoved = _autoHidden(i, pages, moved);
+    return Card(
+      key: Key('stamp-page-$i'),
+      margin: const EdgeInsets.only(bottom: 4),
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: const BorderSide(color: Color(0xFFE5E7EB)),
+      ),
+      child: ListTile(
+        dense: true,
+        visualDensity: VisualDensity.compact,
+        leading: CircleAvatar(
+          radius: 14,
+          backgroundColor: const Color(0xFFEFF6FF),
+          child: Text('${i + 1}', style: const TextStyle(fontSize: 11)),
+        ),
+        title: Text(
+          _stampPageTitle(pages, i),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+        ),
+        subtitle: Text(
+          [
+            if (origin != null && origin.isNotEmpty) origin,
+            allMoved ? 'تم نقل كل الأصناف لتصميم شركة' : 'متبقي $left',
+          ].join(' • '),
+          style: TextStyle(
+            fontSize: 10.5,
+            color: allMoved ? const Color(0xFF15803D) : null,
+          ),
+        ),
+        trailing: const Icon(Icons.chevron_left_rounded, size: 18),
+        onTap: () => setState(() {
+          _stampSourcePage = i;
+          _stampChecked.clear();
+          _stampQuery = '';
+        }),
+      ),
+    );
+  }
+
+  Widget _stampRow(Product p, bool placed, {bool checkable = false}) {
     final prices = _stampPrices(p);
     final armed = _stampProductId == p.id;
     final row = Container(
@@ -11681,8 +12257,24 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           padding: const EdgeInsets.all(4),
           child: Row(
             children: [
-              const Icon(Icons.drag_indicator_rounded,
-                  size: 16, color: Color(0xFF9CA3AF)),
+              if (checkable)
+                Checkbox(
+                  key: Key('stamp-check-${p.id}'),
+                  visualDensity: VisualDensity.compact,
+                  value: placed || _stampChecked.contains(p.id),
+                  onChanged: placed
+                      ? null
+                      : (v) => setState(() {
+                            if (v == true) {
+                              _stampChecked.add(p.id);
+                            } else {
+                              _stampChecked.remove(p.id);
+                            }
+                          }),
+                )
+              else
+                const Icon(Icons.drag_indicator_rounded,
+                    size: 16, color: Color(0xFF9CA3AF)),
               SizedBox(
                 width: 34,
                 height: 34,
@@ -11763,13 +12355,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     };
     _ensureKeys();
     final pageCount = pages.length;
+    final transferred = _transferredTo;
     final editingIndices = _editingIndices;
     final savedIndices = _savedIndices;
     final viewIndices = [
       for (final i in _viewerSavedOnly
           ? savedIndices
           : List<int>.generate(pageCount, (i) => i))
-        if (!_hiddenPages.contains(i)) i,
+        if (!_skipsExport(i, pages)) i,
     ];
     final viewerCursor = viewIndices.isEmpty
         ? 0
@@ -11802,410 +12395,377 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         child: child!,
       ),
       child: KeyedSubtree(
-      child: Focus(
-        focusNode: _studioFocusNode,
-        autofocus: true,
-        onKeyEvent: _onStudioKey,
-        child: Material(
-          color: Colors.white,
-          child: SizedBox.expand(
-            child: Stack(
-              children: [
-                Column(
-                  children: [
-                    Expanded(
-                      child: Directionality(
-                        textDirection: TextDirection.rtl,
-                    child: Row(
-                      children: [
-                        if (_rightCollapsed)
-                          _collapsedRail()
-                        else
-                          RepaintBoundary(
-                            child: _buildRightRail(
-                              pages: pages,
-                              safeIndex: safeIndex,
-                              editingIndices: editingIndices,
-                              savedIndices: savedIndices,
-                              viewIndices: viewIndices,
-                              viewerCursor: viewerCursor,
-                            ),
+        child: Focus(
+          focusNode: _studioFocusNode,
+          autofocus: true,
+          onKeyEvent: _onStudioKey,
+          child: Material(
+            color: Colors.white,
+            child: SizedBox.expand(
+              child: Stack(
+                children: [
+                  Column(
+                    children: [
+                      Expanded(
+                        child: Directionality(
+                          textDirection: TextDirection.rtl,
+                          child: Row(
+                            children: [
+                              if (_rightCollapsed)
+                                _collapsedRail()
+                              else
+                                RepaintBoundary(
+                                  child: _buildRightRail(
+                                    pages: pages,
+                                    safeIndex: safeIndex,
+                                    editingIndices: editingIndices,
+                                    savedIndices: savedIndices,
+                                    viewIndices: viewIndices,
+                                    viewerCursor: viewerCursor,
+                                  ),
+                                ),
+                              VerticalDivider(width: 1, color: palette.border),
+                              Expanded(
+                                child: pageCount == 0
+                                    ? Center(
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(24),
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                'لا توجد صفحات في المجلة',
+                                                style: TextStyle(
+                                                  color: palette.muted,
+                                                  fontWeight: FontWeight.w800,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 12),
+                                              FilledButton.icon(
+                                                onPressed: _busy
+                                                    ? null
+                                                    : _insertBlankPromoPage,
+                                                icon: const Icon(
+                                                  Icons.note_add_outlined,
+                                                ),
+                                                label: const Text(
+                                                  'إضافة صفحة فارغة',
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      )
+                                    : (deckEmpty && !_busy)
+                                        ? Center(
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                const Text(
+                                                  'كل الصفحات محفوظة',
+                                                  style: TextStyle(
+                                                    fontWeight: FontWeight.w900,
+                                                    fontSize: 18,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 12),
+                                                FilledButton.icon(
+                                                  onPressed: () => setState(() {
+                                                    _viewerSavedOnly = true;
+                                                    _viewerCursor = 0;
+                                                    _viewerOpen = true;
+                                                  }),
+                                                  icon: const Icon(Icons
+                                                      .auto_stories_rounded),
+                                                  label:
+                                                      const Text('عرض المجلة'),
+                                                ),
+                                              ],
+                                            ),
+                                          )
+                                        : Column(
+                                            children: [
+                                              Expanded(
+                                                child: ClipRect(
+                                                  child: ColoredBox(
+                                                    color:
+                                                        const Color(0xFFE5E7EB),
+                                                    child: _wrapCanvas(
+                                                      SizedBox(
+                                                        width: _pageW,
+                                                        height: _pageH,
+                                                        child: IndexedStack(
+                                                          index: safeIndex,
+                                                          children: [
+                                                            for (var i = 0;
+                                                                i < pageCount;
+                                                                i++)
+                                                              RepaintBoundary(
+                                                                key: _keys[i],
+                                                                child: _withLayers(
+                                                                    i,
+                                                                    safeIndex,
+                                                                    _brandConfig(i).layout.isBrandAd
+                                                                        ? _BrandAdPage(
+                                                                            config:
+                                                                                _brandConfig(i),
+                                                                            productsById:
+                                                                                productsById,
+                                                                            itemOverrides:
+                                                                                _itemOverrides,
+                                                                            mergedByPrimary:
+                                                                                mergedByPrimary,
+                                                                            selectedZoneId: i == safeIndex
+                                                                                ? _effectiveZone(i)
+                                                                                : null,
+                                                                            selectedProductId:
+                                                                                _selectedProductId,
+                                                                            selectedIds:
+                                                                                _selectedIds,
+                                                                            showSelection:
+                                                                                !_busy && !_viewerOpen,
+                                                                            interactive:
+                                                                                !_busy && !_viewerOpen,
+                                                                            swapMode:
+                                                                                _swapMode,
+                                                                            style:
+                                                                                _style,
+                                                                            effectivePrimary:
+                                                                                _effectivePrimary,
+                                                                            effectiveAccent:
+                                                                                _effectiveAccent,
+                                                                            dragPixels:
+                                                                                _activeDragPixelDelta,
+                                                                            resizeFactor:
+                                                                                _activeResizeScaleMultiplier,
+                                                                            gestureLeader:
+                                                                                _gestureLeaderId,
+                                                                            canvasZoom:
+                                                                                _effectiveZoom,
+                                                                            onZoneTap:
+                                                                                (zoneId) {
+                                                                              if (_selectedZoneId == zoneId) {
+                                                                                return;
+                                                                              }
+                                                                              setState(() => _selectedZoneId = zoneId);
+                                                                            },
+                                                                            onZoneUpload:
+                                                                                (zoneId) {
+                                                                              setState(() => _selectedZoneId = zoneId);
+                                                                              unawaited(_pickZoneBackground(i, zoneId));
+                                                                            },
+                                                                            onZoneClearBg:
+                                                                                (zoneId) {
+                                                                              setState(() => _selectedZoneId = zoneId);
+                                                                              unawaited(_clearZoneBackground(i, zoneId));
+                                                                            },
+                                                                            onZoneAddProducts:
+                                                                                (zoneId) {
+                                                                              setState(() => _selectedZoneId = zoneId);
+                                                                              unawaited(_pickZoneProducts(i, zoneId));
+                                                                            },
+                                                                            onZoneAddOverlay:
+                                                                                (zoneId) {
+                                                                              setState(() => _selectedZoneId = zoneId);
+                                                                              _addZoneOverlay(i, zoneId);
+                                                                            },
+                                                                            onProductTap:
+                                                                                (zoneId, product) {
+                                                                              _selectedZoneId = zoneId;
+                                                                              _onProductTap(product);
+                                                                            },
+                                                                            onPlacementMoved: (zoneId,
+                                                                                productId,
+                                                                                x,
+                                                                                y) {
+                                                                              _moveFreeSelection(
+                                                                                i,
+                                                                                zoneId,
+                                                                                productId,
+                                                                                x,
+                                                                                y,
+                                                                              );
+                                                                            },
+                                                                            onPlacementScaled: (_,
+                                                                                productId,
+                                                                                factor) {
+                                                                              _commitGroupCardScale(productId, factor);
+                                                                            },
+                                                                            onOverlayMoved: (zoneId,
+                                                                                overlayId,
+                                                                                x,
+                                                                                y) {
+                                                                              _moveOverlay(
+                                                                                i,
+                                                                                zoneId,
+                                                                                overlayId,
+                                                                                x,
+                                                                                y,
+                                                                              );
+                                                                            },
+                                                                            onDragActiveChanged:
+                                                                                (active) {
+                                                                              _canvasPanLock.value = active;
+                                                                            },
+                                                                          )
+                                                                        : _FlyerPage(
+                                                                            theme:
+                                                                                _theme,
+                                                                            model:
+                                                                                pages[i],
+                                                                            products:
+                                                                                _renderSlots(
+                                                                              i,
+                                                                              pages[i],
+                                                                              transferred,
+                                                                            ),
+                                                                            branding:
+                                                                                _branding,
+                                                                            pageOverride:
+                                                                                _pageOverrides[i],
+                                                                            sectionLabel:
+                                                                                _labelForPage(i, pages[i]),
+                                                                            globalHeaderAspect:
+                                                                                _globalHeaderAspect,
+                                                                            globalFooterAspect:
+                                                                                _globalFooterAspect,
+                                                                            showDatesOnCover:
+                                                                                _showDatesOnCover,
+                                                                            preferDesignedCover:
+                                                                                _preferDesignedCover,
+                                                                            coverTitle: _coverTitleCtrl.text.trim().isEmpty
+                                                                                ? 'أقوى عروض سفير ماركت'
+                                                                                : _coverTitleCtrl.text.trim(),
+                                                                            validity:
+                                                                                _validityBanner,
+                                                                            pageLabel:
+                                                                                'صفحة ${i + 1} من $pageCount',
+                                                                            style:
+                                                                                _style,
+                                                                            themeCustom:
+                                                                                _themeCustom,
+                                                                            itemOverrides:
+                                                                                _itemOverrides,
+                                                                            mergedByPrimary:
+                                                                                mergedByPrimary,
+                                                                            selectedProductId:
+                                                                                _selectedProductId,
+                                                                            selectedIds:
+                                                                                _selectedIds,
+                                                                            swapMode:
+                                                                                _swapMode,
+                                                                            showSelection:
+                                                                                !_busy && !_viewerOpen,
+                                                                            onProductTap: _viewerOpen
+                                                                                ? (_) {}
+                                                                                : _onProductTap,
+                                                                            effectivePrimary:
+                                                                                _effectivePrimary,
+                                                                            effectiveAccent:
+                                                                                _effectiveAccent,
+                                                                            effectiveHeadline:
+                                                                                _effectiveHeadline,
+                                                                            snapFree:
+                                                                                _snapFree,
+                                                                            onImagePan:
+                                                                                _panImage,
+                                                                            onPriceDrag:
+                                                                                _dragPrice,
+                                                                            onWeightDrag:
+                                                                                _dragWeight,
+                                                                            onCardGestureEnd:
+                                                                                _onCardGestureEnd,
+                                                                            onSwap:
+                                                                                _swapCards,
+                                                                            onSpan:
+                                                                                _setSpan,
+                                                                            onFreeMove:
+                                                                                _freeMove,
+                                                                            frameEditing: i == safeIndex &&
+                                                                                !_busy &&
+                                                                                !_viewerOpen,
+                                                                            selectedZone:
+                                                                                _frameZone,
+                                                                            onFrameSet: (f) =>
+                                                                                _commitFrame(i, f),
+                                                                            onZoneSelect:
+                                                                                _selectFrameZone,
+                                                                            onFrameDragActive: (active) =>
+                                                                                _canvasPanLock.value = active,
+                                                                            selectedDesignLayer:
+                                                                                _designLayerId,
+                                                                            onDesignSelect:
+                                                                                _selectDesignLayer,
+                                                                            onCardCommit:
+                                                                                _commitCardMove,
+                                                                            cardGuides:
+                                                                                _cardGuides,
+                                                                            cardDrag:
+                                                                                _cardDrag,
+                                                                            designDrag:
+                                                                                _designDrag,
+                                                                            framePreview: i == safeIndex
+                                                                                ? _framePreview
+                                                                                : null,
+                                                                            contentBgSelected:
+                                                                                i == safeIndex && _contentBgSelected,
+                                                                            onContentBgSelect:
+                                                                                _selectContentBg,
+                                                                          )),
+                                                              ),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                              ),
+                              if (!_viewerOpen) ...[
+                                VerticalDivider(
+                                    width: 1, color: palette.border),
+                                RepaintBoundary(child: _buildInspector()),
+                              ],
+                            ],
                           ),
-                        VerticalDivider(width: 1, color: palette.border),
-                        Expanded(
-                          child: pageCount == 0
-                              ? Center(
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(24),
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          'لا توجد صفحات في المجلة',
-                                          style: TextStyle(
-                                            color: palette.muted,
-                                            fontWeight: FontWeight.w800,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 12),
-                                        FilledButton.icon(
-                                          onPressed: _busy
-                                              ? null
-                                              : _insertBlankPromoPage,
-                                          icon: const Icon(
-                                            Icons.note_add_outlined,
-                                          ),
-                                          label: const Text(
-                                            'إضافة صفحة فارغة',
-                                          ),
-                                        ),
-                                      ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_busy)
+                    Positioned.fill(
+                      child: ColoredBox(
+                        color: Colors.black.withValues(alpha: 0.35),
+                        child: Center(
+                          child: Card(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 28, vertical: 22),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const CircularProgressIndicator(),
+                                  const SizedBox(height: 14),
+                                  Text(
+                                    _progressLabel ?? 'جاري التجهيز…',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
                                     ),
                                   ),
-                                )
-                              : (deckEmpty && !_busy)
-                                  ? Center(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Text(
-                                            'كل الصفحات محفوظة',
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.w900,
-                                              fontSize: 18,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 12),
-                                          FilledButton.icon(
-                                            onPressed: () => setState(() {
-                                              _viewerSavedOnly = true;
-                                              _viewerCursor = 0;
-                                              _viewerOpen = true;
-                                            }),
-                                            icon: const Icon(
-                                                Icons.auto_stories_rounded),
-                                            label: const Text('عرض المجلة'),
-                                          ),
-                                        ],
-                                      ),
-                                    )
-                              : Column(
-                                  children: [
-                                    Expanded(
-                                      child: ClipRect(
-                                        child: ColoredBox(
-                                          color: const Color(0xFFE5E7EB),
-                                          child: _wrapCanvas(
-                                            SizedBox(
-                                              width: _pageW,
-                                              height: _pageH,
-                                              child: IndexedStack(
-                                                index: safeIndex,
-                                                children: [
-                                                  for (var i = 0;
-                                                      i < pageCount;
-                                                      i++)
-                                                    RepaintBoundary(
-                                                      key: _keys[i],
-                                                      child: _withLayers(i, safeIndex, _brandConfig(i)
-                                                              .layout
-                                                              .isBrandAd
-                                                          ? _BrandAdPage(
-                                                              config:
-                                                                  _brandConfig(
-                                                                      i),
-                                                              productsById:
-                                                                  productsById,
-                                                              itemOverrides:
-                                                                  _itemOverrides,
-                                                              mergedByPrimary:
-                                                                  mergedByPrimary,
-                                                              selectedZoneId: i ==
-                                                                      safeIndex
-                                                                  ? _effectiveZone(
-                                                                      i)
-                                                                  : null,
-                                                              selectedProductId:
-                                                                  _selectedProductId,
-                                                              selectedIds:
-                                                                  _selectedIds,
-                                                              showSelection:
-                                                                  !_busy && !_viewerOpen,
-                                                              interactive:
-                                                                  !_busy && !_viewerOpen,
-                                                              swapMode:
-                                                                  _swapMode,
-                                                              style: _style,
-                                                              effectivePrimary:
-                                                                  _effectivePrimary,
-                                                              effectiveAccent:
-                                                                  _effectiveAccent,
-                                                              dragPixels:
-                                                                  _activeDragPixelDelta,
-                                                              resizeFactor:
-                                                                  _activeResizeScaleMultiplier,
-                                                              gestureLeader:
-                                                                  _gestureLeaderId,
-                                                              canvasZoom:
-                                                                  _effectiveZoom,
-                                                              onZoneTap:
-                                                                  (zoneId) {
-                                                                if (_selectedZoneId ==
-                                                                    zoneId) {
-                                                                  return;
-                                                                }
-                                                                setState(() =>
-                                                                    _selectedZoneId =
-                                                                        zoneId);
-                                                              },
-                                                              onZoneUpload:
-                                                                  (zoneId) {
-                                                                setState(() =>
-                                                                    _selectedZoneId =
-                                                                        zoneId);
-                                                                unawaited(
-                                                                    _pickZoneBackground(
-                                                                        i,
-                                                                        zoneId));
-                                                              },
-                                                              onZoneClearBg:
-                                                                  (zoneId) {
-                                                                setState(() =>
-                                                                    _selectedZoneId =
-                                                                        zoneId);
-                                                                unawaited(
-                                                                    _clearZoneBackground(
-                                                                        i,
-                                                                        zoneId));
-                                                              },
-                                                              onZoneAddProducts:
-                                                                  (zoneId) {
-                                                                setState(() =>
-                                                                    _selectedZoneId =
-                                                                        zoneId);
-                                                                unawaited(
-                                                                    _pickZoneProducts(
-                                                                        i,
-                                                                        zoneId));
-                                                              },
-                                                              onZoneAddOverlay:
-                                                                  (zoneId) {
-                                                                setState(() =>
-                                                                    _selectedZoneId =
-                                                                        zoneId);
-                                                                _addZoneOverlay(
-                                                                    i, zoneId);
-                                                              },
-                                                              onProductTap:
-                                                                  (zoneId,
-                                                                      product) {
-                                                                _selectedZoneId =
-                                                                    zoneId;
-                                                                _onProductTap(
-                                                                    product);
-                                                              },
-                                                              onPlacementMoved:
-                                                                  (zoneId,
-                                                                      productId,
-                                                                      x,
-                                                                      y) {
-                                                                _moveFreeSelection(
-                                                                  i,
-                                                                  zoneId,
-                                                                  productId,
-                                                                  x,
-                                                                  y,
-                                                                );
-                                                              },
-                                                              onPlacementScaled:
-                                                                  (_,
-                                                                      productId,
-                                                                      factor) {
-                                                                _commitGroupCardScale(
-                                                                    productId,
-                                                                    factor);
-                                                              },
-                                                              onOverlayMoved:
-                                                                  (zoneId,
-                                                                      overlayId,
-                                                                      x,
-                                                                      y) {
-                                                                _moveOverlay(
-                                                                  i,
-                                                                  zoneId,
-                                                                  overlayId,
-                                                                  x,
-                                                                  y,
-                                                                );
-                                                              },
-                                                              onDragActiveChanged:
-                                                                  (active) {
-                                                                _canvasPanLock
-                                                                    .value = active;
-                                                              },
-                                                            )
-                                                          : _FlyerPage(
-                                                              theme: _theme,
-                                                              model: pages[i],
-                                                              products:
-                                                                  _slotsForPage(
-                                                                i,
-                                                                pages[i],
-                                                              ),
-                                                              branding:
-                                                                  _branding,
-                                                              pageOverride:
-                                                                  _pageOverrides[
-                                                                      i],
-                                                              sectionLabel:
-                                                                  _labelForPage(
-                                                                      i,
-                                                                      pages[i]),
-                                                              globalHeaderAspect:
-                                                                  _globalHeaderAspect,
-                                                              globalFooterAspect:
-                                                                  _globalFooterAspect,
-                                                              showDatesOnCover:
-                                                                  _showDatesOnCover,
-                                                              preferDesignedCover:
-                                                                  _preferDesignedCover,
-                                                              coverTitle: _coverTitleCtrl
-                                                                      .text
-                                                                      .trim()
-                                                                      .isEmpty
-                                                                  ? 'أقوى عروض سفير ماركت'
-                                                                  : _coverTitleCtrl
-                                                                      .text
-                                                                      .trim(),
-                                                              validity:
-                                                                  _validityBanner,
-                                                              pageLabel:
-                                                                  'صفحة ${i + 1} من $pageCount',
-                                                              style: _style,
-                                                              themeCustom:
-                                                                  _themeCustom,
-                                                              itemOverrides:
-                                                                  _itemOverrides,
-                                                              mergedByPrimary:
-                                                                  mergedByPrimary,
-                                                              selectedProductId:
-                                                                  _selectedProductId,
-                                                              selectedIds:
-                                                                  _selectedIds,
-                                                              swapMode:
-                                                                  _swapMode,
-                                                              showSelection:
-                                                                  !_busy && !_viewerOpen,
-                                                              onProductTap: _viewerOpen
-                                                                  ? (_) {}
-                                                                  : _onProductTap,
-                                                              effectivePrimary:
-                                                                  _effectivePrimary,
-                                                              effectiveAccent:
-                                                                  _effectiveAccent,
-                                                              effectiveHeadline:
-                                                                  _effectiveHeadline,
-                                                              snapFree:
-                                                                  _snapFree,
-                                                              onImagePan:
-                                                                  _panImage,
-                                                              onPriceDrag:
-                                                                  _dragPrice,
-                                                              onWeightDrag:
-                                                                  _dragWeight,
-                                                              onCardGestureEnd:
-                                                                  _onCardGestureEnd,
-                                                              onSwap:
-                                                                  _swapCards,
-                                                              onSpan: _setSpan,
-                                                              onFreeMove:
-                                                                  _freeMove,
-                                                              frameEditing: i ==
-                                                                      safeIndex &&
-                                                                  !_busy &&
-                                                                  !_viewerOpen,
-                                                              selectedZone:
-                                                                  _frameZone,
-                                                              onFrameSet: (f) =>
-                                                                  _commitFrame(
-                                                                      i, f),
-                                                              onZoneSelect:
-                                                                  _selectFrameZone,
-                                                              onFrameDragActive:
-                                                                  (active) =>
-                                                                      _canvasPanLock
-                                                                              .value =
-                                                                          active,
-                                                              selectedDesignLayer:
-                                                                  _designLayerId,
-                                                              onDesignSelect:
-                                                                  _selectDesignLayer,
-                                                              onCardCommit:
-                                                                  _commitCardMove,
-                                                              cardGuides:
-                                                                  _cardGuides,
-                                                              cardDrag:
-                                                                  _cardDrag,
-                                                              designDrag:
-                                                                  _designDrag,
-                                                              framePreview: i ==
-                                                                      safeIndex
-                                                                  ? _framePreview
-                                                                  : null,
-                                                            )),
-                                                    ),
-                                                ],
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                        ),
-                        if (!_viewerOpen) ...[
-                          VerticalDivider(width: 1, color: palette.border),
-                          RepaintBoundary(child: _buildInspector()),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (_busy)
-              Positioned.fill(
-                child: ColoredBox(
-                  color: Colors.black.withValues(alpha: 0.35),
-                  child: Center(
-                    child: Card(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 28, vertical: 22),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const CircularProgressIndicator(),
-                            const SizedBox(height: 14),
-                            Text(
-                              _progressLabel ?? 'جاري التجهيز…',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
+                                ],
                               ),
                             ),
-                          ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
+                ],
               ),
-              ],
             ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -12313,7 +12873,15 @@ class _FlyerPage extends StatelessWidget {
     this.cardDrag,
     this.designDrag,
     this.framePreview,
+    this.contentBgSelected = false,
+    this.onContentBgSelect,
   });
+
+  /// «خلفية منطقة الأصناف» picked (dashed, non-printable highlight).
+  final bool contentBgSelected;
+
+  /// Click on empty middle space (no card / design image under it).
+  final VoidCallback? onContentBgSelect;
 
   /// Current page in the editor: safe-area guides, split handles and the
   /// selected zone outline (never printed).
@@ -12432,117 +13000,207 @@ class _FlyerPage extends StatelessWidget {
         : (themeCustom.footerBytes != null ? null : globalFooterAspect);
     final frame = pageOverride?.frame;
     final chrome = !(frame?.hideDefaultHeaderFooter ?? false);
+    // Header / section pill / middle / label / footer. The ghost copy (same
+    // layout, chrome invisible) places «خلفية منطقة الأصناف» exactly in the
+    // middle band, under the design images.
+    Widget column(Widget middle, {bool ghost = false}) {
+      Widget hide(Widget w) => ghost
+          ? Visibility(
+              visible: false,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: w,
+            )
+          : w;
+      return Column(
+        children: [
+          if (chrome)
+            hide(_buildHeaderBand(
+              large: model.halfHero,
+              customBytes: model.halfHero
+                  ? (branding.coverBytes ?? headerBytes)
+                  : headerBytes,
+              customAspect: model.halfHero ? null : headerAspect,
+            )),
+          if (chrome && sectionTitle != null && sectionTitle.trim().isNotEmpty)
+            hide(Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Center(
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: _pillColor,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    sectionTitle.trim(),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+              ),
+            )),
+          Expanded(child: middle),
+          if (chrome && footerBytes != null)
+            hide(Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+              child: Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: Text(
+                  pageLabel,
+                  style: const TextStyle(
+                    color: _titleNavy,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            )),
+          if (chrome)
+            hide(_buildFooterBand(
+              customBytes: footerBytes,
+              customAspect: footerAspect,
+            )),
+        ],
+      );
+    }
 
     return Directionality(
       textDirection: TextDirection.rtl,
       child: _PageRoot(
         child: SizedBox(
-        width: _PromoMagazineDialogState._pageW,
-        height: _PromoMagazineDialogState._pageH,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Positioned.fill(child: _backgroundLayer()),
-            if (frame != null) ..._designHitArea(frame),
-            Column(
-              children: [
-                if (chrome)
-                _buildHeaderBand(
-                  large: model.halfHero,
-                  customBytes: model.halfHero
-                      ? (branding.coverBytes ?? headerBytes)
-                      : headerBytes,
-                  customAspect: model.halfHero ? null : headerAspect,
-                ),
-                if (chrome &&
-                    sectionTitle != null &&
-                    sectionTitle.trim().isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                    child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 7),
-                        decoration: BoxDecoration(
-                          color: _pillColor,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          sectionTitle.trim(),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w900,
-                            fontSize: 15,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                Expanded(
-                  child: frame == null
-                      ? ClipRect(child: _buildProductGrid())
-                      : _framedContent(frame),
-                ),
-                if (chrome && footerBytes != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
-                    child: Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: Text(
-                        pageLabel,
-                        style: const TextStyle(
-                          color: _titleNavy,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                  ),
-                if (chrome)
-                  _buildFooterBand(
-                    customBytes: footerBytes,
-                    customAspect: footerAspect,
-                  ),
-              ],
-            ),
-            if (_sticker != PromoPageSticker.none)
-              Positioned(
-                top: 16,
-                left: 12,
-                child: _PageSticker(
-                  label: _sticker.label,
-                  color: effectiveAccent,
+          width: _PromoMagazineDialogState._pageW,
+          height: _PromoMagazineDialogState._pageH,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fill(
+                child: _backgroundLayer(
+                  contentBg: frame != null && frame.hasContentBg
+                      ? IgnorePointer(
+                          child: column(_contentBgFill(frame), ghost: true),
+                        )
+                      : null,
                 ),
               ),
-            ..._editingOverlays(frame),
-          ],
-        ),
+              if (frame != null) ..._designHitArea(frame),
+              column(_contentArea(
+                frame == null
+                    ? ClipRect(child: _buildProductGrid())
+                    : _framedContent(frame),
+              )),
+              if (_sticker != PromoPageSticker.none)
+                Positioned(
+                  top: 16,
+                  left: 12,
+                  child: _PageSticker(
+                    label: _sticker.label,
+                    color: effectiveAccent,
+                  ),
+                ),
+              ..._editingOverlays(frame),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _backgroundLayer() {
+  /// Page base: theme / company design, with [contentBg] between the base
+  /// colour and the design images.
+  Widget _backgroundLayer({Widget? contentBg}) {
     final frame = pageOverride?.frame;
     if (frame != null &&
         (frame.designLayers.isNotEmpty || frame.pageBaseColor != null)) {
-      return _designBackground(frame);
+      return _designBackground(frame, contentBg: contentBg);
     }
     final mode = themeCustom.backgroundStyle;
+    final Widget base;
     if (mode == PromoPageBackgroundStyle.customImage &&
         themeCustom.backgroundBytes != null) {
-      return Image.memory(
+      base = Image.memory(
         themeCustom.backgroundBytes!,
         fit: _bleedBoxFit,
         width: _PromoMagazineDialogState._pageW,
         height: _PromoMagazineDialogState._pageH,
       );
+    } else if (mode == PromoPageBackgroundStyle.seasonalTint) {
+      base = ColoredBox(color: effectivePrimary.withValues(alpha: 0.10));
+    } else {
+      base = const ColoredBox(color: Colors.white);
     }
-    if (mode == PromoPageBackgroundStyle.seasonalTint) {
-      return ColoredBox(color: effectivePrimary.withValues(alpha: 0.10));
+    if (contentBg == null) return base;
+    return Stack(
+      fit: StackFit.expand,
+      children: [base, contentBg],
+    );
+  }
+
+  /// «خلفية منطقة الأصناف»: colour, then the image (fit / tile / opacity).
+  Widget _contentBgFill(PromoPageFrame f) {
+    final image = f.contentBgImage;
+    Widget? picture;
+    if (image != null) {
+      picture = f.contentBgFit == PromoContentBgFit.tile
+          ? Image.memory(
+              image,
+              repeat: ImageRepeat.repeat,
+              fit: BoxFit.none,
+              alignment: Alignment.topLeft,
+              gaplessPlayback: true,
+            )
+          : Image.memory(
+              image,
+              fit: switch (f.contentBgFit) {
+                PromoContentBgFit.contain => BoxFit.contain,
+                PromoContentBgFit.fill => BoxFit.fill,
+                _ => BoxFit.cover,
+              },
+              gaplessPlayback: true,
+              filterQuality: FilterQuality.high,
+            );
+      if (f.contentBgOpacity < 1) {
+        picture = Opacity(opacity: f.contentBgOpacity, child: picture);
+      }
     }
-    return const ColoredBox(color: Colors.white);
+    return ClipRect(
+      key: const ValueKey('content-area-bg'),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (f.contentBgColor != null) ColoredBox(color: f.contentBgColor!),
+          if (picture != null) picture,
+        ],
+      ),
+    );
+  }
+
+  /// The middle band: empty clicks select «خلفية منطقة الأصناف»; the tree
+  /// shape never changes so cards keep their state.
+  Widget _contentArea(Widget content) {
+    final select = frameEditing ? onContentBgSelect : null;
+    final designs = pageOverride?.frame?.designLayers ?? const [];
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(
+          child: select == null
+              ? const SizedBox.shrink()
+              : _ContentBgTapCatcher(designs: designs, onSelect: select),
+        ),
+        content,
+        if (frameEditing && contentBgSelected)
+          const Positioned.fill(
+            child: IgnorePointer(child: _ContentBgHighlight()),
+          ),
+      ],
+    );
   }
 
   Widget _buildProductGrid() {
