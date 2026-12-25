@@ -354,7 +354,13 @@ class PromoItemOverride {
     this.cardOffsetX = 0,
     this.cardOffsetY = 0,
     this.priceTag,
+    this.showCardFrame,
   });
+
+  /// «إخفاء إطار الكارت»: alse drops the outer box (fill, border, shadow)
+  /// even on a white-card page, 	rue forces a frame on a transparent page,
+  /// null follows the page card surface.
+  final bool? showCardFrame;
 
   /// Colours, digits, gap, layout and rotation of the price tag; null keeps
   /// the preset look.
@@ -528,6 +534,8 @@ class PromoItemOverride {
     double? cardOffsetX,
     double? cardOffsetY,
     PromoPriceTagStyle? priceTag,
+    bool? showCardFrame,
+    bool clearShowCardFrame = false,
     bool clearPriceTag = false,
     bool clearShowWeightBadge = false,
     bool clearWeightBadgeStyle = false,
@@ -630,10 +638,13 @@ class PromoItemOverride {
       cardOffsetX: (cardOffsetX ?? this.cardOffsetX).clamp(-1.0, 1.0),
       cardOffsetY: (cardOffsetY ?? this.cardOffsetY).clamp(-1.0, 1.0),
       priceTag: clearPriceTag ? null : (priceTag ?? this.priceTag),
+      showCardFrame:
+          clearShowCardFrame ? null : (showCardFrame ?? this.showCardFrame),
     );
   }
 
   Map<String, dynamic> toJson() => {
+        if (showCardFrame != null) 'showCardFrameOverride': showCardFrame,
         if (priceTag != null && !priceTag!.isDefault)
           'priceTagStyle': priceTag!.toJson(),
         if (cardOffsetX != 0) 'cardOffsetX': cardOffsetX,
@@ -765,6 +776,9 @@ class PromoItemOverride {
       freeH: _optFraction(json['freeH']),
       hero: json['hero'] == true,
       cardBgColor: cardBg,
+      showCardFrame: json['showCardFrameOverride'] is bool
+          ? json['showCardFrameOverride'] as bool
+          : null,
       isPoppedOut: popOut,
       cardScale: _finiteCardScale(json['cardScale']),
       priceBadgeStyle: json['priceBadgeStyle'] == null

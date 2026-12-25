@@ -477,13 +477,22 @@ class _FlyerProductCard extends StatelessWidget {
     final badgePosition =
         itemOverride?.priceBadgePosition ?? priceBadgePosition;
     final decor = itemOverride?.seasonalDecor ?? seasonalDecor;
-    final customBg = itemOverride?.cardBgColor;
-    final cardBg = customBg ??
-        switch (surface) {
-          PromoCardSurface.transparent => Colors.transparent,
-          PromoCardSurface.glass => Colors.white.withValues(alpha: 0.72),
-          _ => Colors.white,
-        };
+    // «إخفاء إطار الكارت»: no fill / border / shadow; content is untouched.
+    final frameOverride = itemOverride?.showCardFrame;
+    final frameless = frameOverride == false;
+    final surface = frameOverride == true &&
+            this.surface == PromoCardSurface.transparent
+        ? PromoCardSurface.white
+        : this.surface;
+    final customBg = frameless ? null : itemOverride?.cardBgColor;
+    final cardBg = frameless
+        ? Colors.transparent
+        : customBg ??
+            switch (surface) {
+              PromoCardSurface.transparent => Colors.transparent,
+              PromoCardSurface.glass => Colors.white.withValues(alpha: 0.72),
+              _ => Colors.white,
+            };
     final darkCard = customBg != null && _isDarkCardBg(customBg);
     final fg = darkCard ? Colors.white : _titleNavy;
     final pop = itemOverride?.isPoppedOut;
@@ -681,31 +690,36 @@ class _FlyerProductCard extends StatelessWidget {
           PromoCardSurface.glass => Colors.white.withValues(alpha: 0.65),
           null => _cardBorder,
         };
-        final restShadow = surface == PromoCardSurface.white && pop == null
-            ? const <BoxShadow>[
-                BoxShadow(
-                  color: Color(0x1F000000),
-                  blurRadius: 10,
-                  offset: Offset(0, 3),
-                ),
-              ]
-            : popShadow;
+        final restShadow = frameless
+            ? const <BoxShadow>[]
+            : surface == PromoCardSurface.white && pop == null
+                ? const <BoxShadow>[
+                    BoxShadow(
+                      color: Color(0x1F000000),
+                      blurRadius: 10,
+                      offset: Offset(0, 3),
+                    ),
+                  ]
+                : popShadow;
         Widget frame = DecoratedBox(
           decoration: BoxDecoration(
             color: cardBg,
             borderRadius: BorderRadius.circular(radius),
-            border: Border.all(
-              color: selected
-                  ? (multiSelected
-                      ? const Color(0xFFD4A017)
-                      : swapMode
-                          ? const Color(0xFFF59E0B)
-                          : const Color(0xFF2563EB))
-                  : (pop == true
-                      ? Colors.white.withValues(alpha: 0.85)
-                      : restBorder),
-              width: selected ? 3 : (pop == true ? 1.6 : 1.2),
-            ),
+            // Frameless cards only show the (non-printed) selection outline.
+            border: frameless && !selected
+                ? null
+                : Border.all(
+                    color: selected
+                        ? (multiSelected
+                            ? const Color(0xFFD4A017)
+                            : swapMode
+                                ? const Color(0xFFF59E0B)
+                                : const Color(0xFF2563EB))
+                        : (pop == true
+                            ? Colors.white.withValues(alpha: 0.85)
+                            : restBorder),
+                    width: selected ? 3 : (pop == true ? 1.6 : 1.2),
+                  ),
             boxShadow: restShadow,
           ),
           child: ClipRRect(

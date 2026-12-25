@@ -1506,6 +1506,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   var _itemsPerPage = 9;
   var _page1Layout = PromoMagazinePage1Layout.standard;
   var _showDatesOnCover = true;
+
+  /// «إظهار رقم الصفحة على التصميم»; off by default (no strip at all).
+  var _showPageNumber = false;
   var _preferDesignedCover = false;
   var _separateCategoriesByPage = false;
 
@@ -4421,6 +4424,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  ..._cardFrameControls('quick', [primary], po),
                   section('1. صورة الكارت'),
                   ..._cardImageBox(primary, keyPrefix: 'quick'),
                   section('2. الاسم والوصف'),
@@ -10004,6 +10008,18 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                 }),
               ),
             ),
+          SwitchListTile(
+            key: const Key('show-page-number'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('إظهار رقم الصفحة على التصميم'),
+            subtitle: const Text('«صفحة X من Y» — مخفي افتراضياً'),
+            value: _showPageNumber,
+            onChanged: (v) {
+              setState(() => _showPageNumber = v);
+              _markDirty();
+            },
+          ),
           if (_page1Layout != PromoMagazinePage1Layout.standard) ...[
             SwitchListTile(
               dense: true,
@@ -11354,6 +11370,63 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     );
   }
 
+  /// «إخفاء إطار الكارت» for [ids] in one undo step, plus one-click title
+  /// colours for text that now sits directly on the page background.
+  List<Widget> _cardFrameControls(
+    String k,
+    List<String> ids,
+    PromoItemOverride po,
+  ) {
+    final frameless = po.showCardFrame == false;
+    return [
+      SwitchListTile(
+        key: Key('$k-hide-frame'),
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        secondary: const Icon(Icons.crop_free_rounded),
+        title: const Text(
+          'إخفاء إطار الكارت (بدون خلفية وبوردر)',
+          style: TextStyle(fontWeight: FontWeight.w800),
+        ),
+        subtitle: const Text(
+          'الصورة والوصف والسعر والوزن تبقى كما هي',
+          style: TextStyle(fontSize: 11),
+        ),
+        value: frameless,
+        onChanged: (v) => _patchIds(
+          ids,
+          (p) => v
+              ? p.copyWith(showCardFrame: false)
+              : p.copyWith(clearShowCardFrame: true),
+        ),
+      ),
+      if (frameless)
+        Wrap(
+          spacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            const Text(
+              'لون الوصف:',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+            for (final (name, label, color) in const [
+              ('white', 'أبيض', Color(0xFFFFFFFF)),
+              ('black', 'أسود', Color(0xFF0F172A)),
+              ('yellow', 'أصفر', Color(0xFFFFD600)),
+            ])
+              ChoiceChip(
+                key: Key('$k-title-$name'),
+                label: Text(label),
+                selected: po.titleColor == color,
+                onSelected: (_) =>
+                    _patchIds(ids, (p) => p.copyWith(titleColor: color)),
+              ),
+          ],
+        ),
+      const SizedBox(height: 6),
+    ];
+  }
+
   List<Widget> _cardTab() {
     final layer = _selectedLayer;
     if (layer != null) return _layerEditor(layer);
@@ -11415,6 +11488,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         ),
       ),
       const SizedBox(height: 8),
+      ..._cardFrameControls('card', batch, po),
       ..._cardImageBox(primary),
       const SizedBox(height: 6),
       _accordion('1. الاسم والوصف', initiallyExpanded: true, [
@@ -12638,8 +12712,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                                                 : _coverTitleCtrl.text.trim(),
                                                                             validity:
                                                                                 _validityBanner,
-                                                                            pageLabel:
-                                                                                'صفحة ${i + 1} من $pageCount',
+                                                                            pageLabel: _showPageNumber
+                                                                                ? 'صفحة ${i + 1} من $pageCount'
+                                                                                : null,
                                                                             style:
                                                                                 _style,
                                                                             themeCustom:
@@ -12840,7 +12915,7 @@ class _FlyerPage extends StatelessWidget {
     required this.preferDesignedCover,
     required this.coverTitle,
     required this.validity,
-    required this.pageLabel,
+    this.pageLabel,
     required this.style,
     required this.themeCustom,
     required this.itemOverrides,
@@ -12939,7 +13014,9 @@ class _FlyerPage extends StatelessWidget {
   final bool preferDesignedCover;
   final String coverTitle;
   final String validity;
-  final String pageLabel;
+
+  /// «صفحة X من Y»; null (the default) renders nothing and reserves no space.
+  final String? pageLabel;
   final PromoStudioStyleSettings style;
   final PromoThemeCustomization themeCustom;
   final Map<String, PromoItemOverride> itemOverrides;
@@ -13000,9 +13077,10 @@ class _FlyerPage extends StatelessWidget {
         : (themeCustom.footerBytes != null ? null : globalFooterAspect);
     final frame = pageOverride?.frame;
     final chrome = !(frame?.hideDefaultHeaderFooter ?? false);
-    // Header / section pill / middle / label / footer. The ghost copy (same
-    // layout, chrome invisible) places «خلفية منطقة الأصناف» exactly in the
-    // middle band, under the design images.
+    final label = pageLabel;
+    // Header / section pill / middle / label / footer. The ghost copy (chrome
+    // invisible, no pill or label) places «خلفية منطقة الأصناف» flush from the
+    // header to the footer, under the design images.
     Widget column(Widget middle, {bool ghost = false}) {
       Widget hide(Widget w) => ghost
           ? Visibility(
@@ -13023,7 +13101,10 @@ class _FlyerPage extends StatelessWidget {
                   : headerBytes,
               customAspect: model.halfHero ? null : headerAspect,
             )),
-          if (chrome && sectionTitle != null && sectionTitle.trim().isNotEmpty)
+          if (!ghost &&
+              chrome &&
+              sectionTitle != null &&
+              sectionTitle.trim().isNotEmpty)
             hide(Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Center(
@@ -13047,13 +13128,13 @@ class _FlyerPage extends StatelessWidget {
               ),
             )),
           Expanded(child: middle),
-          if (chrome && footerBytes != null)
+          if (!ghost && chrome && footerBytes != null && label != null)
             hide(Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
               child: Align(
                 alignment: AlignmentDirectional.centerEnd,
                 child: Text(
-                  pageLabel,
+                  label,
                   style: const TextStyle(
                     color: _titleNavy,
                     fontSize: 10,
@@ -13719,19 +13800,20 @@ class _FlyerPage extends StatelessWidget {
                     ),
                   ),
                 ),
-              Positioned(
-                top: 20,
-                left: 24,
-                child: Text(
-                  pageLabel,
-                  style: TextStyle(
-                    color: (useDesigned ? Colors.white : _titleNavy)
-                        .withValues(alpha: 0.85),
-                    fontWeight: FontWeight.w800,
-                    fontSize: 13,
+              if (pageLabel case final label?)
+                Positioned(
+                  top: 20,
+                  left: 24,
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: (useDesigned ? Colors.white : _titleNavy)
+                          .withValues(alpha: 0.85),
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
         ),
@@ -13969,15 +14051,17 @@ class _FlyerPage extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Text(
-                    pageLabel,
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.9),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
+                  if (pageLabel case final label?) ...[
+                    const SizedBox(width: 10),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.9),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ],

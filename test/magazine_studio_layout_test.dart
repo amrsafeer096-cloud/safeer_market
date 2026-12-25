@@ -166,8 +166,19 @@ void main() {
     // «التحرير» shows the card editor in accordions.
     await tester.tap(find.byKey(const Key('studio-tab-2')));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('1. الاسم والوصف'), findsOneWidget);
+    expect(find.byKey(const Key('card-hide-frame')), findsOneWidget);
     expect(find.byKey(const Key('card-image-box')), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('1. الاسم والوصف'),
+      150,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('studio-tab-body-2')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(find.text('1. الاسم والوصف'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // Merged card: select two items, merge, open every editor section.

@@ -64,6 +64,21 @@ void main() {
       expect(o2.priceTag?.offerColor, const Color(0xFFFFFFFF));
       expect(const PromoItemOverride().toJson().containsKey('priceTagStyle'),
           isFalse);
+      // «إخفاء إطار الكارت»: tri-state, absent in old drafts.
+      for (final v in [true, false]) {
+        final f = PromoItemOverride.fromJson(
+          jsonDecode(jsonEncode(PromoItemOverride(showCardFrame: v).toJson()))
+              as Map<String, dynamic>,
+        );
+        expect(f.showCardFrame, v);
+      }
+      expect(PromoItemOverride.fromJson(const {}).showCardFrame, isNull);
+      expect(
+        const PromoItemOverride(showCardFrame: false)
+            .copyWith(clearShowCardFrame: true)
+            .showCardFrame,
+        isNull,
+      );
 
       const layer = PromoFreeLayer(
         id: 'L1',
@@ -250,11 +265,13 @@ void main() {
             .color,
         const Color(0xFFF5E6D3),
       );
-      // Only the middle band (between header and footer) is coloured.
+      // The middle band is coloured flush down to the footer: no «صفحة X من Y»
+      // strip in between (the band also runs up under the section pill).
       final band = tester.getRect(bg);
       final middle = tester.getRect(find.byKey(const Key('content-bg-hit')).first);
-      expect(band.top, closeTo(middle.top, 1));
-      expect(band.bottom, closeTo(middle.bottom, 1));
+      expect(band.top, lessThanOrEqualTo(middle.top + 0.5));
+      expect(band.bottom, closeTo(middle.bottom, 0.5));
+      expect(find.textContaining(RegExp(r'صفحة \d+ من \d+')), findsNothing);
       clipboard = null;
       await tapKey('content-bg-copy-color');
       expect(clipboard, '#F5E6D3');
@@ -265,6 +282,8 @@ void main() {
           if (jsonEncode(o).contains('"contentAreaBgColor":${0xFFF5E6D3}')) o,
       ];
       expect(framed, hasLength(3));
+      final saved0 = repo.rows.values.single['state_json'] as Map;
+      expect((saved0['studio'] as Map)['showPageNumberOnCanvas'], isFalse);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await settle(2);
       expect(find.byKey(const Key('content-bg-selected')), findsNothing);
@@ -412,6 +431,64 @@ void main() {
       expect(shown, hasLength(1));
       expect(shown.single, isA<bool>());
       expect(ov('a-3-4')['showWeightBadge'], isNull);
+
+      // «إخفاء إطار الكارت»: all selected cards, one undo step.
+      int framelessBoxes() => find
+          .byWidgetPredicate((w) =>
+              w is DecoratedBox &&
+              w.decoration is BoxDecoration &&
+              (w.decoration as BoxDecoration).color == Colors.transparent &&
+              (w.decoration as BoxDecoration).border == null &&
+              ((w.decoration as BoxDecoration).boxShadow?.isEmpty ?? true) &&
+              (w.decoration as BoxDecoration).borderRadius != null)
+          .evaluate()
+          .length;
+      final framedCount = framelessBoxes();
+      await selectCards();
+      await tapKey('card-hide-frame');
+      await tapKey('card-title-white');
+      studio = await saved();
+      for (final k in [0, 1, 2, 3]) {
+        expect(ov('a-3-$k')['showCardFrameOverride'], isFalse);
+        expect(ov('a-3-$k')['titleColor'], 0xFFFFFFFF);
+      }
+      expect(ov('a-3-4')['showCardFrameOverride'], isNull);
+      // Unselected frameless cards print no fill, border or shadow.
+      await tester.tap(find.text('صنف a-3-4').first, warnIfMissed: false);
+      await settle(3);
+      expect(framelessBoxes(), greaterThanOrEqualTo(framedCount + 4));
+      await ctrl(LogicalKeyboardKey.keyZ);
+      await ctrl(LogicalKeyboardKey.keyZ);
+      studio = await saved();
+      for (final k in [0, 1, 2, 3]) {
+        expect(ov('a-3-$k')['showCardFrameOverride'], isNull);
+      }
+
+      // Double-click «بيانات وتعديل الكارت» has the same switch.
+      await page(2);
+      final card = find.text('صنف a-3-4').first;
+      await tester.tap(card, warnIfMissed: false);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 450)),
+      );
+      await tester.tap(card, warnIfMissed: false);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.tap(card, warnIfMissed: false);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const Key('quick-card-editor')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('quick-hide-frame')));
+      await settle(2);
+      expect(
+        tester
+            .widget<SwitchListTile>(find.byKey(const Key('quick-hide-frame')))
+            .value,
+        isTrue,
+      );
+      await tester.tap(find.byKey(const Key('quick-done')));
+      await settle(4);
+      studio = await saved();
+      expect(ov('a-3-4')['showCardFrameOverride'], isFalse);
       expect(tester.takeException(), isNull);
     });
   });

@@ -359,6 +359,7 @@ extension _MagazineProjectState on _PromoMagazineDialogState {
       'itemsPerPage': _itemsPerPage,
       'page1Layout': _page1Layout.name,
       'showDatesOnCover': _showDatesOnCover,
+      'showPageNumberOnCanvas': _showPageNumber,
       'preferDesignedCover': _preferDesignedCover,
       'separateCategoriesByPage': _separateCategoriesByPage,
       'showCategoryHeader': _showCategoryHeader,
@@ -454,6 +455,7 @@ extension _MagazineProjectState on _PromoMagazineDialogState {
         _enumByName(PromoMagazinePage1Layout.values, s['page1Layout']) ??
             _page1Layout;
     _showDatesOnCover = s['showDatesOnCover'] != false;
+    _showPageNumber = s['showPageNumberOnCanvas'] == true;
     _preferDesignedCover = s['preferDesignedCover'] == true;
     _separateCategoriesByPage = s['separateCategoriesByPage'] == true;
     _showCategoryHeader = s['showCategoryHeader'] == true;
