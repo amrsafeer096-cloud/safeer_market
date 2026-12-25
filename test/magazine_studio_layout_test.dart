@@ -248,6 +248,68 @@ void main() {
     expect(find.byKey(const ValueKey('card-merged-art-a-1-0')), findsWidgets);
     expect(find.byKey(const Key('card-restore-app-images')), findsNothing);
 
+    // «×» on one app photo of the merged card: the other fills the card.
+    Future<void> tapKey(String key) async {
+      final f = find.byKey(Key(key));
+      await reveal(f, delta: -150);
+      await tester.tap(f);
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    Future<void> undo() async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    // The sidebar may be scrolled: look past the viewport.
+    Finder k(String key) => find.byKey(Key(key), skipOffstage: false);
+    Finder t(String text) => find.text(text, skipOffstage: false);
+    final mergedArt =
+        find.byKey(const ValueKey('card-merged-art-a-1-0'), skipOffstage: false);
+
+    expect(k('card-app-thumb-a-1-1'), findsOneWidget);
+    await tapKey('card-app-remove-a-1-1');
+    expect(find.byKey(const Key('image-lightbox')), findsNothing);
+    expect(k('card-app-thumb-a-1-1'), findsNothing);
+    expect(mergedArt, findsNothing);
+    expect(t('صور التطبيق (1)'), findsOneWidget);
+    // The last photo cannot be removed; the merge itself is untouched.
+    expect(k('card-app-remove-a-1-0'), findsNothing);
+    expect(k('card-restore-hidden-app'), findsOneWidget);
+    await undo();
+    expect(mergedArt, findsWidgets);
+    expect(k('card-app-thumb-a-1-1'), findsOneWidget);
+    await tapKey('card-app-remove-a-1-1');
+    await tapKey('card-restore-hidden-app');
+    expect(mergedArt, findsWidgets);
+    expect(t('صور التطبيق (2)'), findsOneWidget);
+
+    // Thumbnail → center lightbox, ‹ › / arrow keys, «استخدام هذه الصورة فقط».
+    await tapKey('card-app-thumb-a-1-0');
+    expect(find.byKey(const Key('image-lightbox')), findsOneWidget);
+    expect(find.text('1 / 2'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('2 / 2'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('lightbox-next')));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('1 / 2'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('lightbox-prev')));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const Key('lightbox-download')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('lightbox-use-only')));
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(find.byKey(const Key('image-lightbox')), findsNothing);
+    expect(k('card-app-thumb-a-1-0'), findsNothing);
+    expect(k('card-app-thumb-a-1-1'), findsOneWidget);
+    await undo();
+    expect(k('card-app-thumb-a-1-0'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
     // Card title is pre-filled and Backspace edits it.
     final title = find.byKey(const Key('card-title-field'));
     await reveal(title, delta: -150);

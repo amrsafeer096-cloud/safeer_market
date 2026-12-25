@@ -33,8 +33,15 @@ class _MagazineHistorySnapshot {
     this.hiddenPages = const {},
     this.progPageOf = const {},
     this.progSub = const {},
+    this.programs = const [],
+    this.products = const [],
   });
 
+  /// Cards as they were (prices included), shared by reference.
+  final List<Product> products;
+
+  /// Program mode: the program list (sync / add / remove undo as one step).
+  final List<MagazineProgramSource> programs;
   final Map<int, List<PromoFreeLayer>> pageLayers;
   final Set<int> hiddenPages;
   final Map<String, int> progPageOf;

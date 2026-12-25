@@ -43,13 +43,16 @@ import '../../data/promo_white_bg_cutout.dart';
 import '../../domain/product_search_filter.dart';
 import '../providers/staff_session_providers.dart';
 import 'magazine_program_sources.dart';
+import 'magazine_program_sync.dart';
 
 part 'promo_brand_zone_widgets.dart';
 part 'promo_color_picker.dart';
 part 'promo_price_tag_studio.dart';
 part 'promo_flyer_badges.dart';
+part 'promo_image_lightbox.dart';
 part 'promo_magazine_history.dart';
 part 'promo_magazine_launcher.dart';
+part 'promo_magazine_program_sync.dart';
 part 'promo_magazine_project_state.dart';
 part 'promo_magazine_pickers.dart';
 part 'promo_design_layers.dart';
@@ -540,7 +543,7 @@ Future<void> showPromotionalMagazineGenerator(
   return Navigator.of(context).push<void>(
     MaterialPageRoute(
       fullscreenDialog: true,
-      builder: (_) => _MagazineProgramsHost(
+      builder: (_) => _studioScaffold(_MagazineProgramsHost(
         products: products,
         initialStart: initialStart,
         initialEnd: initialEnd,
@@ -548,10 +551,15 @@ Future<void> showPromotionalMagazineGenerator(
         programPageNotes: programPageNotes,
         programPageNames: programPageNames,
         programs: programs,
-      ),
+      )),
     ),
   );
 }
+
+/// The studio route's own messenger, so its toasts show above the editor
+/// instead of on the screen underneath.
+Widget _studioScaffold(Widget host) =>
+    ScaffoldMessenger(child: Scaffold(body: host));
 
 /// Owns the ordered program selection; rebuilds the studio when it changes.
 class _MagazineProgramsHost extends StatefulWidget {
@@ -602,6 +610,17 @@ class _MagazineProjectSession {
   int? savedPageIndex;
 }
 
+/// Tests: serves program snapshots instead of Supabase (read-only).
+@visibleForTesting
+Future<MagazineProgramSource?> Function(String id)? debugMagazineProgramLoader;
+
+Future<MagazineProgramSource?> _loadMagazineProgram(String id) async {
+  final loader = debugMagazineProgramLoader;
+  if (loader != null) return loader(id);
+  final snapshot = await PromoProgramService().loadSnapshot(id);
+  return snapshot == null ? null : MagazineProgramSource.fromSnapshot(snapshot);
+}
+
 String _defaultProjectTitle() =>
     'مجلة عروض ${DateFormat('yyyy/MM/dd').format(DateTime.now())}';
 
@@ -611,6 +630,10 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
   final _edited = ValueNotifier<bool>(false);
   var _generation = 0;
   var _loading = false;
+
+  /// The open studio; replaced only when the magazine is rebuilt.
+  var _studioKey = GlobalKey<_PromoMagazineDialogState>();
+  int? _skippedDuplicates;
 
   /// Barcode → product photo, fetched once per barcode for all programs.
   final _imageUrls = <String, String>{};
@@ -767,9 +790,35 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
     return out;
   }
 
-  /// Program lines have no photo; fetch `image_url` by barcode before the
-  /// studio is built so cards never flash placeholders or reset mid-edit.
-  Future<void> _hydrate(List<MagazineProgramSource> programs) async {
+  /// «تحديث برامج العروض»: the open programs as saved now, plus photos for
+  /// barcodes not fetched yet. Read-only.
+  Future<({List<MagazineProgramSource> programs, Map<String, String> images})>
+      _loadLatestPrograms() async {
+    final latest = <MagazineProgramSource>[];
+    for (final program in _programs) {
+      if (program.id == 'current') continue;
+      if (await _loadMagazineProgram(program.id) case final fresh?) {
+        latest.add(fresh);
+      }
+    }
+    await _fetchImages(latest);
+    return (programs: latest, images: Map<String, String>.of(_imageUrls));
+  }
+
+  /// The studio re-laid its programs out (sync / add / remove / undo).
+  void _programsChanged(List<MagazineProgramSource> next) {
+    if (!mounted || identical(next, _programs)) return;
+    setState(() {
+      _programs = next;
+      _skippedDuplicates = combineMagazinePrograms(next).skippedDuplicates;
+    });
+  }
+
+  /// Fetches `image_url` for barcodes of [programs] not tried yet.
+  Future<void> _fetchImages(
+    List<MagazineProgramSource> programs, {
+    bool showLoading = false,
+  }) async {
     final eans = <String, String>{};
     for (final program in programs) {
       for (final line in program.lines) {
@@ -778,18 +827,23 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
         eans[barcode] = line.itemEan?.trim() ?? '';
       }
     }
-    if (eans.isNotEmpty) {
-      if (mounted) setState(() => _imagesReady = false);
-      try {
-        final urls = await PromoProgramService()
-            .fetchImageUrls(eans.keys, itemEans: eans)
-            .timeout(const Duration(seconds: 12));
-        _imageUrls.addAll(urls);
-        _imagesTried.addAll(eans.keys);
-      } catch (e) {
-        debugPrint('magazine images: $e');
-      }
+    if (eans.isEmpty) return;
+    if (showLoading && mounted) setState(() => _imagesReady = false);
+    try {
+      final urls = await PromoProgramService()
+          .fetchImageUrls(eans.keys, itemEans: eans)
+          .timeout(const Duration(seconds: 12));
+      _imageUrls.addAll(urls);
+      _imagesTried.addAll(eans.keys);
+    } catch (e) {
+      debugPrint('magazine images: $e');
     }
+  }
+
+  /// Program lines have no photo; fetch `image_url` by barcode before the
+  /// studio is built so cards never flash placeholders or reset mid-edit.
+  Future<void> _hydrate(List<MagazineProgramSource> programs) async {
+    await _fetchImages(programs, showLoading: true);
     if (!mounted) return;
     setState(() {
       _bundle = programs.isEmpty
@@ -827,6 +881,8 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
   void _apply(List<MagazineProgramSource> next) {
     _session.generation++;
     setState(() {
+      _studioKey = GlobalKey<_PromoMagazineDialogState>();
+      _skippedDuplicates = null;
       _restoreStudio = null;
       _programs = next;
       _bundle = next.isEmpty
@@ -853,22 +909,19 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
             .every((i) => picked[i] == current[i])) {
       return;
     }
-    if (!await _confirmRebuild() || !mounted) return;
     setState(() => _loading = true);
     final byId = {for (final p in _programs) p.id: p};
     final next = <MagazineProgramSource>[];
     String? error;
     try {
-      final service = PromoProgramService();
       for (final id in picked) {
         final existing = byId[id];
         if (existing != null) {
           next.add(existing);
           continue;
         }
-        final snapshot = await service.loadSnapshot(id);
-        if (snapshot != null) {
-          next.add(MagazineProgramSource.fromSnapshot(snapshot));
+        if (await _loadMagazineProgram(id) case final program?) {
+          next.add(program);
         }
       }
     } catch (e) {
@@ -890,22 +943,80 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
         ),
       );
     }
-    if (error == null) _apply(next);
+    if (error == null) await _change(next);
   }
 
-  Future<void> _remove(int index) async {
-    if (!await _confirmRebuild() || !mounted) return;
-    _apply([..._programs]..removeAt(index));
-  }
+  Future<void> _remove(int index) =>
+      _change([..._programs]..removeAt(index));
 
   Future<void> _move(int index, int delta) async {
     final target = index + delta;
     if (target < 0 || target >= _programs.length) return;
-    if (!await _confirmRebuild() || !mounted) return;
     final next = [..._programs];
     final item = next.removeAt(index);
     next.insert(target, item);
-    _apply(next);
+    await _change(next);
+  }
+
+  /// The open program-mode studio (programs change in place there).
+  _PromoMagazineDialogState? get _liveStudio {
+    final studio = _studioKey.currentState;
+    if (studio == null || !studio.mounted || _programs.isEmpty) return null;
+    return studio._programMode ? studio : null;
+  }
+
+  /// Applies the program list [next]: in the open studio only the pages of
+  /// added / removed programs change (one undo step); without a studio, or
+  /// when nothing would remain, the magazine is rebuilt as before.
+  Future<void> _change(List<MagazineProgramSource> next) async {
+    final studio = _liveStudio;
+    if (studio == null || next.isEmpty) {
+      if (!await _confirmRebuild() || !mounted) return;
+      _apply(next);
+      return;
+    }
+    final removed = [
+      for (final p in _programs)
+        if (!next.any((n) => n.id == p.id)) p,
+    ];
+    if (removed.isNotEmpty) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          key: const Key('confirm-remove-program'),
+          title: const Text('إزالة برنامج من المجلة'),
+          content: Text(
+            'سيتم حذف صفحات ${removed.map((p) => p.shortLabel).join('، ')} '
+            'فقط. باقي الصفحات وتصميمها لا يتغير (Ctrl+Z للتراجع). متابعة؟',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              key: const Key('confirm-remove-program-ok'),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('حذف صفحاته'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    setState(() => _loading = true);
+    await _fetchImages(next);
+    if (!mounted) return;
+    setState(() => _loading = false);
+    final live = _liveStudio;
+    if (live == null) return;
+    final added = live._reshapePrograms(next, Map<String, String>.of(_imageUrls));
+    live._showStudioMessage([
+      if (added > 0) 'تمت إضافة $added صنف في صفحات جديدة بعد الصفحات الحالية',
+      if (removed.isNotEmpty) 'تم حذف صفحات ${removed.length} برنامج فقط',
+      if (added == 0 && removed.isEmpty) 'تم تحديث ترتيب البرامج',
+    ].join(' • ') +
+        ' — بدون المساس بباقي التصميم. اضغط حفظ المشروع لتثبيت التعديلات');
   }
 
   @override
@@ -914,7 +1025,8 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
     final bar = _MagazineProgramBar(
       programs: _programs,
       loading: _loading,
-      skippedDuplicates: bundle?.skippedDuplicates ?? 0,
+      skippedDuplicates:
+          _skippedDuplicates ?? bundle?.skippedDuplicates ?? 0,
       onAdd: () => unawaited(_add()),
       onRemove: (i) => unawaited(_remove(i)),
       onMove: (i, delta) => unawaited(_move(i, delta)),
@@ -988,7 +1100,7 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
       );
     }
     return _PromoMagazineDialog(
-      key: ValueKey(_generation),
+      key: _studioKey,
       products: bundle.products,
       initialStart: bundle.startAt,
       initialEnd: bundle.endAt,
@@ -1008,6 +1120,9 @@ class _MagazineProgramsHostState extends State<_MagazineProgramsHost> {
       programLabels: [for (final p in _programs) p.label],
       programPageSourceIds: _pageSources,
       onRefreshPrices: _refreshProgramPrices,
+      programs: _programs,
+      onLoadLatestPrograms: _loadLatestPrograms,
+      onProgramsChanged: _programsChanged,
     );
   }
 }
@@ -1442,8 +1557,24 @@ class _PromoMagazineDialog extends StatefulWidget {
     this.programLabels = const [],
     this.programPageSourceIds = const {},
     this.onRefreshPrices,
+    this.programs = const [],
+    this.onLoadLatestPrograms,
+    this.onProgramsChanged,
     super.key,
   });
+
+  /// Programs the pages come from; the studio owns them from here on
+  /// («تحديث برامج العروض» / add / remove re-lay them out in place).
+  final List<MagazineProgramSource> programs;
+
+  /// Latest saved version of the open programs plus barcode → photo.
+  final Future<
+          ({List<MagazineProgramSource> programs, Map<String, String> images})>
+      Function()? onLoadLatestPrograms;
+
+  /// The studio changed its program list (sync / undo); the host keeps it
+  /// for the program bar and the project save.
+  final ValueChanged<List<MagazineProgramSource>>? onProgramsChanged;
 
   /// Saved project this studio edits («حفظ واستكمال مشاريع المجلة»).
   final _MagazineProjectSession? project;
@@ -1628,6 +1759,23 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   late final Map<String, int> _progPageOf = {...widget.programPageOf};
   final _progSub = <String, int>{};
 
+  /// Program mode: the programs as laid out now and their page numbering.
+  late List<MagazineProgramSource> _programs = widget.programs;
+  late MagazineProgramLayout _progLayout = magazineProgramLayout(_programs);
+
+  /// Products added after the studio opened (sync / added programs), so
+  /// undo / redo can bring them back.
+  final _catalog = <String, Product>{};
+
+  Map<int, String> get _progNotes =>
+      _programs.isEmpty ? widget.programPageNotes : _progLayout.notes;
+  Map<int, String> get _progNames =>
+      _programs.isEmpty ? widget.programPageNames : _progLayout.names;
+  Map<int, String> get _progOrigins =>
+      _programs.isEmpty ? widget.programPageOrigins : _progLayout.origins;
+  Map<int, String> get _progSources =>
+      _programs.isEmpty ? widget.programPageSourceIds : _progLayout.sources;
+
   /// Free text / price / image layers per magazine page index.
   final _pageLayers = <int, List<PromoFreeLayer>>{};
 
@@ -1692,10 +1840,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     for (final page in _progPageOf.values) {
       if (page > last) last = page;
     }
-    for (final page in [
-      ...widget.programPageNotes.keys,
-      ...widget.programPageNames.keys,
-    ]) {
+    for (final page in [..._progNotes.keys, ..._progNames.keys]) {
       if (page > last) last = page;
     }
     final byPage = <int, Map<int, List<Product>>>{};
@@ -1728,7 +1873,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (index < 0 || index >= pages.length) return null;
     final page = pages[index].programPage;
     if (page == null) return null;
-    final note = widget.programPageNotes[page]?.trim();
+    final note = _progNotes[page]?.trim();
     return note == null || note.isEmpty ? null : note;
   }
 
@@ -1736,14 +1881,14 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (index < 0 || index >= pages.length) return null;
     final page = pages[index].programPage;
     if (page == null) return null;
-    final name = widget.programPageNames[page]?.trim();
+    final name = _progNames[page]?.trim();
     return name == null || name.isEmpty ? null : name;
   }
 
   String? _programOriginFor(List<_FlyerPageModel> pages, int index) {
     if (index < 0 || index >= pages.length) return null;
     final page = pages[index].programPage;
-    return page == null ? null : widget.programPageOrigins[page];
+    return page == null ? null : _progOrigins[page];
   }
 
   List<Product> get _sortedProducts {
@@ -2023,25 +2168,34 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       hiddenPages: Set<int>.from(_hiddenPages),
       progPageOf: Map<String, int>.from(_progPageOf),
       progSub: Map<String, int>.from(_progSub),
+      programs: _programs,
+      products: List<Product>.unmodifiable(_orderedProducts),
     );
   }
 
   void _applyHistory(_MagazineHistorySnapshot snap) {
     final byId = <String, Product>{
+      ..._catalog,
       for (final product in widget.products) product.id: product,
       for (final product in _orderedProducts) product.id: product,
+      for (final product in snap.products) product.id: product,
     };
     _orderedProducts = [
       for (final id in snap.orderedProductIds)
         if (byId[id] != null) byId[id]!,
     ];
-    // Keep any products not listed (shouldn't happen) at the end.
+    // Keep any products not listed (shouldn't happen) at the end. Program
+    // snapshots list every product (a removed program's items stay out).
     final seen = snap.orderedProductIds.toSet();
-    for (final product in widget.products) {
+    for (final product
+        in snap.programs.isEmpty ? widget.products : const <Product>[]) {
       if (!seen.contains(product.id) &&
           !_orderedProducts.any((p) => p.id == product.id)) {
         _orderedProducts.add(product);
       }
+    }
+    if (snap.programs.isNotEmpty && !identical(snap.programs, _programs)) {
+      _setPrograms(snap.programs);
     }
     _excludedIds
       ..clear()
@@ -3080,8 +3234,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           id: project.id,
           title: draft.title,
           state: external,
-          programIds: widget.programIds,
-          programLabels: widget.programLabels,
+          programIds: _programs.isEmpty
+              ? widget.programIds
+              : [for (final p in _programs) p.id],
+          programLabels: _programs.isEmpty
+              ? widget.programLabels
+              : [for (final p in _programs) p.label],
           totalPages: draft.total,
           savedPagesCount: draft.saved,
           lastActivePageIndex: pageIndex,
@@ -3182,56 +3340,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       }
       if (updated.isNotEmpty) {
         _pushHistory();
-        setState(() {
-          _orderedProducts = [
-            for (final p in _orderedProducts) updated[p.id] ?? p,
-          ];
-          for (var i = 0; i < _extraPages.length; i++) {
-            final page = _extraPages[i];
-            if (!page.products.any((p) => updated.containsKey(p.id))) continue;
-            _extraPages[i] = _FlyerPageModel._(
-              isCover: page.isCover,
-              products: [for (final p in page.products) updated[p.id] ?? p],
-              halfHero: page.halfHero,
-              categoryLabel: page.categoryLabel,
-              isPromoBlank: page.isPromoBlank,
-              programPage: page.programPage,
-              subPage: page.subPage,
-            );
-          }
-          for (final entry in updated.entries) {
-            final o = _itemOverrides[entry.key];
-            if (o == null ||
-                (o.baseOfferPrice == null && o.baseOriginalPrice == null)) {
-              continue;
-            }
-            final p = entry.value;
-            _itemOverrides[entry.key] = o.copyWith(
-              baseOfferPrice:
-                  o.baseOfferPrice == null ? null : _magazineOfferPrice(p),
-              baseOriginalPrice: o.baseOriginalPrice == null
-                  ? null
-                  : (_magazineListPrice(p) ?? o.baseOriginalPrice),
-            );
-          }
-          for (final entry in _pageLayers.entries.toList()) {
-            _pageLayers[entry.key] = [
-              for (final l in entry.value)
-                if (l.kind == PromoLayerKind.price &&
-                    updated[l.linkedProductId] != null)
-                  () {
-                    final prices = _stampPrices(updated[l.linkedProductId]!);
-                    return l.copyWith(
-                      price: prices.price,
-                      oldPrice: prices.oldPrice,
-                      clearOldPrice: prices.oldPrice == null,
-                    );
-                  }()
-                else
-                  l,
-            ];
-          }
-        });
+        setState(() => _applyPriceRows(updated));
         _pushHistory();
         _markDirty();
       }
@@ -3249,6 +3358,415 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       }
     }
     _showStudioMessage(message);
+  }
+
+  /// New prices for cards, extra pages, weight bases and linked price stamps
+  /// (weight unit, photos, titles and layout stay).
+  void _applyPriceRows(Map<String, Product> updated) {
+    _orderedProducts = [
+      for (final p in _orderedProducts) updated[p.id] ?? p,
+    ];
+    for (var i = 0; i < _extraPages.length; i++) {
+      final page = _extraPages[i];
+      if (!page.products.any((p) => updated.containsKey(p.id))) continue;
+      _extraPages[i] = _FlyerPageModel._(
+        isCover: page.isCover,
+        products: [for (final p in page.products) updated[p.id] ?? p],
+        halfHero: page.halfHero,
+        categoryLabel: page.categoryLabel,
+        isPromoBlank: page.isPromoBlank,
+        programPage: page.programPage,
+        subPage: page.subPage,
+      );
+    }
+    for (final entry in updated.entries) {
+      final o = _itemOverrides[entry.key];
+      if (o == null ||
+          (o.baseOfferPrice == null && o.baseOriginalPrice == null)) {
+        continue;
+      }
+      final p = entry.value;
+      _itemOverrides[entry.key] = o.copyWith(
+        baseOfferPrice:
+            o.baseOfferPrice == null ? null : _magazineOfferPrice(p),
+        baseOriginalPrice: o.baseOriginalPrice == null
+            ? null
+            : (_magazineListPrice(p) ?? o.baseOriginalPrice),
+      );
+    }
+    for (final entry in _pageLayers.entries.toList()) {
+      _pageLayers[entry.key] = [
+        for (final l in entry.value)
+          if (l.kind == PromoLayerKind.price &&
+              updated[l.linkedProductId] != null)
+            () {
+              final prices = _stampPrices(updated[l.linkedProductId]!);
+              return l.copyWith(
+                price: prices.price,
+                oldPrice: prices.oldPrice,
+                clearOldPrice: prices.oldPrice == null,
+              );
+            }()
+          else
+            l,
+      ];
+    }
+  }
+
+  void _setPrograms(List<MagazineProgramSource> next) {
+    _programs = next;
+    _progLayout = magazineProgramLayout(next);
+    widget.onProgramsChanged?.call(next);
+  }
+
+  /// Keys of every item anywhere in the magazine: cards (removed / merged
+  /// too), extra pages, brand zones and transferred price stamps.
+  Set<String> _magazineItemKeys() {
+    final keys = <String>{};
+    void add(String id) {
+      final p = _catalog[id] ?? _productById(id);
+      keys.addAll(magazineItemKeys(id: id, barcode: p?.barcode));
+    }
+
+    for (final p in _orderedProducts) {
+      keys.addAll(magazineItemKeys(id: p.id, barcode: p.barcode));
+    }
+    for (final page in _extraPages) {
+      for (final p in page.products) {
+        keys.addAll(magazineItemKeys(id: p.id, barcode: p.barcode));
+      }
+    }
+    for (final group in _mergeGroups) {
+      group.forEach(add);
+    }
+    for (final config in _brandPages.values) {
+      for (final zone in config.zones.values) {
+        zone.productIds.forEach(add);
+      }
+    }
+    for (final layers in _pageLayers.values) {
+      for (final layer in layers) {
+        if (layer.linkedProductId case final id?) add(id);
+      }
+    }
+    return keys;
+  }
+
+  /// Lays the magazine out for [next] programs in place: every page keeps
+  /// its overrides, layers, zones and hidden flag by identity (program page
+  /// + continuation), [add] products land at the end of their page, pages of
+  /// programs no longer in [next] go. One undo step; marks dirty only.
+  void _relayoutPrograms(
+    List<MagazineProgramSource> next, {
+    List<({Product product, String programId, int page})> add = const [],
+    Map<String, Product> priced = const {},
+    Set<String> exclude = const {},
+  }) {
+    if (_historyDebounce?.isActive ?? false) {
+      _historyDebounce!.cancel();
+      _pushHistory();
+    }
+    final oldPrograms = _programs;
+    final oldLayout = _progLayout;
+    final newLayout = magazineProgramLayout(next);
+    final newIndexOf = {for (var i = 0; i < next.length; i++) next[i].id: i};
+    int? moved(int global) {
+      for (var i = oldPrograms.length - 1; i >= 0; i--) {
+        final start = oldLayout.offsets[i];
+        if (global <= start) continue;
+        final j = newIndexOf[oldPrograms[i].id];
+        return j == null ? null : newLayout.offsets[j] + global - start;
+      }
+      return global;
+    }
+
+    List<String> keysOf(List<_FlyerPageModel> pages, int? Function(int) map) {
+      final extraStart = pages.length - _extraPages.length;
+      return [
+        for (var i = 0; i < pages.length; i++)
+          if (pages[i].isCover)
+            'cover'
+          else if (i >= extraStart)
+            'x:${i - extraStart}'
+          else if (pages[i].programPage case final g?)
+            switch (map(g)) {
+              final m? => 'p:$m:${pages[i].subPage}',
+              null => 'gone:$i',
+            }
+          else
+            'i:$i',
+      ];
+    }
+
+    final oldKeys = keysOf(_pages, moved);
+    _historyLocked = true;
+    try {
+      final gone = {
+        for (final e in _progPageOf.entries)
+          if (moved(e.value) == null) e.key,
+      };
+      _programs = next;
+      _progLayout = newLayout;
+      _progPageOf
+        ..removeWhere((id, _) => gone.contains(id))
+        ..updateAll((_, g) => moved(g) ?? g);
+      _progSub.removeWhere((id, _) => gone.contains(id));
+      if (gone.isNotEmpty) {
+        _orderedProducts = [
+          for (final p in _orderedProducts)
+            if (!gone.contains(p.id)) p,
+        ];
+        _excludedIds.removeAll(gone);
+        for (final group in _mergeGroups) {
+          group.removeWhere(gone.contains);
+        }
+        _mergeGroups.removeWhere((g) => g.length < 2);
+        _stripProductsFromBrandZones(gone);
+      }
+      if (priced.isNotEmpty) _applyPriceRows(priced);
+      for (final id in exclude) {
+        final group = _mergeGroupFor(id);
+        if (group != null && group.length > 1 && group.first != id) {
+          group.remove(id);
+          if (group.length < 2) _mergeGroups.remove(group);
+        }
+        _excludedIds.add(id);
+      }
+      final placed = <String>[];
+      for (final a in add) {
+        final id = a.product.id;
+        final j = newIndexOf[a.programId];
+        if (j == null || _orderedProducts.any((p) => p.id == id)) continue;
+        final g = newLayout.offsets[j] + a.page;
+        var sub = 0;
+        for (final e in _progPageOf.entries) {
+          if (e.value == g) sub = math.max(sub, _progSub[e.key] ?? 0);
+        }
+        _orderedProducts.add(a.product);
+        _catalog[id] = a.product;
+        _progPageOf[id] = g;
+        if (sub > 0) _progSub[id] = sub;
+        placed.add(id);
+      }
+      final pages = _pages;
+      final newKeys = keysOf(pages, (g) => g);
+      final newIndex = {
+        for (var i = 0; i < newKeys.length; i++) newKeys[i]: i,
+      };
+      _remapPageState({
+        for (var i = 0; i < oldKeys.length; i++)
+          if (newIndex[oldKeys[i]] case final k?) i: k,
+      });
+      for (final id in placed) {
+        final index = pages.indexWhere(
+            (page) => !page.isCover && page.products.any((p) => p.id == id));
+        if (index < 0) continue;
+        final zones = zonesForLayout(_brandConfig(index).layout);
+        if (zones.isNotEmpty) _addProductToZone(index, zones.last, id);
+      }
+    } finally {
+      _historyLocked = false;
+    }
+    _historyDebounce?.cancel();
+    setState(() {
+      _ensureKeys();
+      _clampPageIndex();
+    });
+    _pushHistory();
+    _markDirty();
+    widget.onProgramsChanged?.call(next);
+  }
+
+  /// Moves page-indexed state to the pages' new indices ([map] old → new);
+  /// pages missing from [map] were removed.
+  void _remapPageState(Map<int, int> map) {
+    Map<int, T> remap<T>(Map<int, T> src) => {
+          for (final e in src.entries)
+            if (map[e.key] case final k?) k: e.value,
+        };
+    final layers = remap(_pageLayers);
+    _pageLayers
+      ..clear()
+      ..addAll(layers);
+    final overrides = remap(_pageOverrides);
+    _pageOverrides
+      ..clear()
+      ..addAll(overrides);
+    final brand = remap(_brandPages);
+    _brandPages
+      ..clear()
+      ..addAll(brand);
+    final hidden = {
+      for (final i in _hiddenPages)
+        if (map[i] case final k?) k,
+    };
+    _hiddenPages
+      ..clear()
+      ..addAll(hidden);
+    _savedPageKeys = {
+      for (final key in _savedPageKeys)
+        if (!key.startsWith('blank-'))
+          key
+        else if (map[int.tryParse(key.substring(6)) ?? -1] case final k?)
+          'blank-$k',
+    };
+    _pageIndex = map[_pageIndex] ?? _pageIndex;
+    _stampSourcePage = null;
+    _bgPasteTarget = null;
+    _scheduleBrandSave();
+    _scheduleLayerSave();
+  }
+
+  /// «تحديث برامج العروض»: loads the programs again, previews what changed
+  /// and applies only the ticked changes — existing pages stay as designed.
+  Future<void> _syncPrograms() async {
+    final load = widget.onLoadLatestPrograms;
+    if (load == null || _busy) return;
+    setState(() {
+      _busy = true;
+      _progressLabel = 'جاري قراءة برامج العروض…';
+    });
+    ({List<MagazineProgramSource> programs, Map<String, String> images})?
+        latest;
+    String? error;
+    try {
+      latest = await load();
+    } catch (e) {
+      error = '$e';
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progressLabel = null;
+        });
+      }
+    }
+    if (!mounted) return;
+    if (latest == null) {
+      _showStudioMessage('تعذّر تحميل برامج العروض: $error');
+      return;
+    }
+    final plan = diffMagazinePrograms(
+      current: _programs,
+      latest: latest.programs,
+      inMagazine: _magazineItemKeys(),
+      shown: {
+        for (final p in _orderedProducts)
+          if (!_excludedIds.contains(p.id)) p.id,
+      },
+      prices: {
+        for (final p in _orderedProducts)
+          p.id: (price: p.price, offer: p.discountPrice),
+      },
+    );
+    if (plan.isEmpty) {
+      _showStudioMessage(
+          'كل برامج العروض محدّثة بالفعل — لا توجد صفحات أو أصناف جديدة ✓');
+      return;
+    }
+    final selected = await showDialog<Set<String>>(
+      context: context,
+      builder: (_) => _ProgramSyncDialog(
+        plan: plan,
+        lockedRemovals: {
+          for (final group in _mergeGroups)
+            if (group.length > 1) group.first,
+        },
+      ),
+    );
+    if (selected == null || selected.isEmpty || !mounted) return;
+    _applySync(plan, selected, latest.images);
+  }
+
+  void _applySync(
+    MagazineProgramSyncPlan plan,
+    Set<String> selected,
+    Map<String, String> images,
+  ) {
+    final chosen = [
+      for (final c in plan.all)
+        if (selected.contains(c.key)) c,
+    ];
+    final add = <({Product product, String programId, int page})>[];
+    final priced = <String, Product>{};
+    final exclude = <String>{};
+    var pages = 0;
+    var notes = 0;
+    for (final c in chosen) {
+      switch (c.kind) {
+        case MagazineSyncKind.page || MagazineSyncKind.item:
+          if (c.kind == MagazineSyncKind.page) pages++;
+          for (final line in c.lines) {
+            add.add((
+              product: magazineProductFromLine(line, imageUrls: images),
+              programId: c.programId,
+              page: line.pageNumber,
+            ));
+          }
+        case MagazineSyncKind.price:
+          final p = _productById(c.productId!);
+          final line = c.line!;
+          if (p != null) {
+            priced[p.id] = _productWithPrices(
+              p,
+              line.retailPrice,
+              line.offerPrice > 0 ? line.offerPrice : null,
+            );
+          }
+        case MagazineSyncKind.note:
+          notes++;
+        case MagazineSyncKind.removed:
+          exclude.add(c.productId!);
+      }
+    }
+    _relayoutPrograms(
+      applyMagazineSync(_programs, plan, selected),
+      add: add,
+      priced: priced,
+      exclude: exclude,
+    );
+    _showStudioMessage([
+      if (pages > 0) 'تمت إضافة $pages صفحة',
+      if (add.isNotEmpty) 'إضافة ${add.length} صنف',
+      if (priced.isNotEmpty) 'تحديث ${priced.length} سعر',
+      if (notes > 0) 'تحديث $notes ملاحظة',
+      if (exclude.isNotEmpty) 'حذف ${exclude.length} صنف',
+    ].join(' و') +
+        ' بنجاح — اضغط حفظ المشروع لتثبيت التعديلات');
+  }
+
+  /// «اختيار برامج العروض» with the studio open: pages of added programs go
+  /// after the existing ones, removed programs' pages go, the rest stays.
+  /// Returns the number of products added.
+  int _reshapePrograms(
+    List<MagazineProgramSource> next,
+    Map<String, String> images,
+  ) {
+    final known = {for (final p in _programs) p.id};
+    final keys = _magazineItemKeys();
+    for (final program in _programs) {
+      if (!next.any((p) => p.id == program.id)) continue;
+      for (final line in program.lines) {
+        if (!line.offerInvalid) keys.addAll(magazineLineKeys(line));
+      }
+    }
+    final add = <({Product product, String programId, int page})>[];
+    for (final program in next) {
+      if (known.contains(program.id)) continue;
+      for (final line in PromoProgramPages.inPageOrder(program.lines)) {
+        if (line.offerInvalid) continue;
+        final lineKeys = magazineLineKeys(line);
+        if (lineKeys.any(keys.contains)) continue;
+        keys.addAll(lineKeys);
+        add.add((
+          product: magazineProductFromLine(line, imageUrls: images),
+          programId: program.id,
+          page: line.pageNumber,
+        ));
+      }
+    }
+    _relayoutPrograms(next, add: add);
+    return add.length;
   }
 
   /// Loose-product magazines: latest prices from the catalog.
@@ -3316,6 +3834,26 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             ),
           ],
         ),
+        if (_programMode &&
+            _programs.isNotEmpty &&
+            widget.onLoadLatestPrograms != null) ...[
+          const SizedBox(height: 6),
+          Tooltip(
+            message: 'يضيف الصفحات والأصناف الجديدة ويحدّث الأسعار والملاحظات '
+                'بدون المساس بتصميم الصفحات الحالية',
+            child: FilledButton.tonalIcon(
+              key: const Key('project-sync-programs'),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                textStyle:
+                    const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+              ),
+              onPressed: _busy ? null : () => unawaited(_syncPrograms()),
+              icon: const Icon(Icons.sync_rounded, size: 16),
+              label: const Text('تحديث برامج العروض'),
+            ),
+          ),
+        ],
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: TextButton.icon(
@@ -3412,9 +3950,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
 
   void _showStudioMessage(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), duration: const Duration(seconds: 3)),
-    );
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(content: Text(message), duration: const Duration(seconds: 3)),
+      );
   }
 
   Future<bool> _confirmDestructive({
@@ -4128,46 +4668,173 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     }
   }
 
-  Widget _imageThumb(Widget child, {VoidCallback? onRemove, Key? key}) {
+  Widget _imageThumb(
+    Widget child, {
+    VoidCallback? onRemove,
+    VoidCallback? onOpen,
+    Key? key,
+    Key? removeKey,
+    String removeTooltip = 'حذف الصورة',
+  }) {
+    Widget box = Container(
+      width: 64,
+      height: 64,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFCBD5E1)),
+      ),
+      child: child,
+    );
+    if (onOpen != null) {
+      box = Tooltip(
+        message: 'اضغط لتكبير الصورة أو نسخها',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: onOpen,
+          child: Stack(
+            children: [
+              box,
+              const PositionedDirectional(
+                bottom: 3,
+                start: 3,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Color(0xAA0F172A),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Padding(
+                    padding: EdgeInsets.all(2),
+                    child: Icon(Icons.zoom_in, size: 12, color: Colors.white),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Padding(
       key: key,
-      padding: const EdgeInsetsDirectional.only(end: 6),
+      padding: const EdgeInsetsDirectional.only(end: 8),
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          Container(
-            width: 64,
-            height: 64,
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFFCBD5E1)),
-            ),
-            child: child,
-          ),
+          box,
           if (onRemove != null)
             PositionedDirectional(
               top: -6,
               end: -6,
-              child: Material(
-                color: const Color(0xFFDC2626),
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: onRemove,
-                  child: const Padding(
-                    padding: EdgeInsets.all(2),
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 14,
-                      color: Colors.white,
+              child: Tooltip(
+                message: removeTooltip,
+                child: Material(
+                  key: removeKey,
+                  color: const Color(0xFFDC2626),
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: onRemove,
+                    child: const Padding(
+                      padding: EdgeInsets.all(2),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 14,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  /// Merged members whose app photo shows on the card (never none: the card
+  /// falls back to the first one, like the canvas does).
+  List<Product> _visibleArtMembers(String primary) {
+    final hidden =
+        _itemOverrides[primary]?.hiddenVariantIds ?? const <String>[];
+    final members = [
+      for (final id in _mergeGroupFor(primary) ?? [primary]) _productById(id),
+    ].whereType<Product>().toList();
+    final shown = [
+      for (final m in members)
+        if (!hidden.contains(m.id)) m,
+    ];
+    return shown.isEmpty && members.isNotEmpty ? [members.first] : shown;
+  }
+
+  /// «×» on an app photo: hides it on the card only (the merged item, its
+  /// title, price and barcode stay). One undo step; the last photo stays.
+  void _hideAppImage(String primary, String memberId) {
+    if (_visibleArtMembers(primary).length < 2) return;
+    _patchIds(
+      [primary],
+      (o) => o.copyWith(hiddenVariantIds: [...o.hiddenVariantIds, memberId]),
+    );
+    _noteImage('تم حذف الصورة من الكارت — Ctrl+Z للتراجع');
+  }
+
+  void _restoreHiddenAppImages(String primary) {
+    _patchIds([primary], (o) => o.copyWith(hiddenVariantIds: const []));
+    _noteImage('تم استرجاع كل صور التطبيق');
+  }
+
+  /// «استخدام هذه الصورة فقط في الكارت»: hides every other app photo.
+  void _useOnlyAppImage(String primary, String memberId) {
+    final group = _mergeGroupFor(primary) ?? [primary];
+    _patchIds(
+      [primary],
+      (o) => o.copyWith(hiddenVariantIds: [
+        for (final id in group)
+          if (id != memberId) id,
+      ]),
+    );
+    _noteImage('الكارت يعرض هذه الصورة فقط الآن — Ctrl+Z للتراجع');
+  }
+
+  /// Photos the card shows, for the lightbox (user photos win, like the art).
+  List<_LightboxImage> _lightboxImages(String primary) {
+    final po = _itemOverrides[primary] ?? const PromoItemOverride();
+    final custom = po.cardImages;
+    if (custom.isNotEmpty) {
+      return [
+        for (var i = 0; i < custom.length; i++)
+          _LightboxImage(bytes: custom[i], label: 'صورة مخصصة ${i + 1}'),
+      ];
+    }
+    final url = po.imageUrl?.trim();
+    if (url != null && url.isNotEmpty) {
+      return [_LightboxImage(url: url, label: 'صورة من رابط')];
+    }
+    return [
+      for (final m in _visibleArtMembers(primary))
+        _LightboxImage(
+          url: m.hasValidImageUrl ? m.imageUrl : null,
+          label: m.name,
+          memberId: m.id,
+        ),
+    ];
+  }
+
+  Future<void> _openImageLightbox(String primary, int index) async {
+    final images = _lightboxImages(primary);
+    if (images.isEmpty) return;
+    final po = _itemOverrides[primary];
+    final appPhotos = (po?.cardImages.isEmpty ?? true) &&
+        (po?.imageUrl?.trim().isEmpty ?? true);
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.62),
+      builder: (_) => _ImageLightbox(
+        images: images,
+        initialIndex: index.clamp(0, images.length - 1),
+        onUseOnly: appPhotos && images.length > 1
+            ? (memberId) => _useOnlyAppImage(primary, memberId)
+            : null,
       ),
     );
   }
@@ -4179,6 +4846,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final members = [
       for (final id in _mergeGroupFor(primary) ?? [primary]) _productById(id),
     ].whereType<Product>().toList();
+    final visible = _visibleArtMembers(primary);
+    final appPhotos = custom.isEmpty && po.imageUrl == null;
+    final hiddenCount = members.length - visible.length;
     final muted = context.palette.muted;
     return [
       Material(
@@ -4203,7 +4873,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                         ? 'صورك المخصصة (${custom.length}) — صور التطبيق مخفية'
                         : po.imageUrl != null
                             ? 'صورة من رابط — صور التطبيق مخفية'
-                            : 'صور التطبيق (${members.length})',
+                            : 'صور التطبيق (${visible.length})',
                     style: const TextStyle(
                       fontWeight: FontWeight.w800,
                       fontSize: 12,
@@ -4224,21 +4894,58 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                       _imageThumb(
                         Image.memory(custom[i], fit: BoxFit.contain),
                         key: Key('$keyPrefix-custom-thumb-$i'),
+                        removeKey: Key('$keyPrefix-custom-remove-$i'),
                         onRemove: () => _removeCardImage(primary, i),
+                        onOpen: () =>
+                            unawaited(_openImageLightbox(primary, i)),
                       )
+                  else if (!appPhotos)
+                    _imageThumb(
+                      ProductImage(
+                        imageUrl: po.imageUrl,
+                        fit: BoxFit.contain,
+                        iconSize: 18,
+                      ),
+                      onOpen: () => unawaited(_openImageLightbox(primary, 0)),
+                    )
                   else
-                    for (final m in members)
+                    for (var i = 0; i < visible.length; i++)
                       _imageThumb(
                         ProductImage(
-                          imageUrl: po.imageUrl ??
-                              (m.hasValidImageUrl ? m.imageUrl : null),
+                          imageUrl: visible[i].hasValidImageUrl
+                              ? visible[i].imageUrl
+                              : null,
                           fit: BoxFit.contain,
                           iconSize: 18,
                         ),
+                        key: Key('$keyPrefix-app-thumb-${visible[i].id}'),
+                        removeKey:
+                            Key('$keyPrefix-app-remove-${visible[i].id}'),
+                        removeTooltip: 'حذف هذه الصورة من الكارت',
+                        onRemove: visible.length > 1
+                            ? () => _hideAppImage(primary, visible[i].id)
+                            : null,
+                        onOpen: () =>
+                            unawaited(_openImageLightbox(primary, i)),
                       ),
                 ],
               ),
             ),
+            if (appPhotos && hiddenCount > 0)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  key: Key('$keyPrefix-restore-hidden-app'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    textStyle: const TextStyle(
+                        fontSize: 11.5, fontWeight: FontWeight.w800),
+                  ),
+                  onPressed: () => _restoreHiddenAppImages(primary),
+                  icon: const Icon(Icons.restore_rounded, size: 15),
+                  label: Text('استرجاع كل صور التطبيق ($hiddenCount)'),
+                ),
+              ),
             const SizedBox(height: 4),
             Text(
               'انسخ أي صورة واضغط Ctrl+V هنا مباشرة أو اختر ملفاً من جهازك',

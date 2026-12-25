@@ -415,7 +415,7 @@ extension _MagazineProjectState on _PromoMagazineDialogState {
           'page_number': i + 1,
           if (_programPageNameFor(pages, i) case final name?) 'page_name': name,
           if (pages[i].programPage case final page?)
-            if (widget.programPageSourceIds[page] case final id?)
+            if (_progSources[page] case final id?)
               'source_program_id': id,
           if (_designerNoteFor(pages, i) case final note?)
             'designer_note': note,

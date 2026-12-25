@@ -77,11 +77,24 @@ class MagazineProgramSource {
   final pageOf = <String, int>{};
   for (final line in PromoProgramPages.inPageOrder(lines)) {
     if (line.offerInvalid) continue;
-    final id = line.productId ?? line.barcode;
+    final id = magazineLineId(line);
     if (pageOf.containsKey(id)) continue;
     pageOf[id] = line.pageNumber;
-    products.add(Product(
-      id: id,
+    products.add(magazineProductFromLine(line, imageUrls: imageUrls));
+  }
+  return (products: products, pageOf: pageOf);
+}
+
+/// Magazine product id of a program line.
+String magazineLineId(PromoProgramLine line) => line.productId ?? line.barcode;
+
+/// One program line as a magazine card (photo from [imageUrls] by barcode).
+Product magazineProductFromLine(
+  PromoProgramLine line, {
+  Map<String, String> imageUrls = const {},
+}) =>
+    Product(
+      id: magazineLineId(line),
       name: line.name,
       price: line.retailPrice,
       barcode: line.barcode,
@@ -92,9 +105,57 @@ class MagazineProgramSource {
       posItemEan: line.itemEan,
       lastCost: line.lastCost,
       pieces: line.pieces,
-    ));
+    );
+
+/// Global page numbering of [programs] laid out in order, with the editor-only
+/// page names / notes / origins and the program each page comes from.
+class MagazineProgramLayout {
+  const MagazineProgramLayout({
+    required this.offsets,
+    required this.notes,
+    required this.names,
+    required this.origins,
+    required this.sources,
+  });
+
+  /// Program `i`'s page `p` is magazine program page `offsets[i] + p`.
+  final List<int> offsets;
+  final Map<int, String> notes;
+  final Map<int, String> names;
+  final Map<int, String> origins;
+  final Map<int, String> sources;
+}
+
+MagazineProgramLayout magazineProgramLayout(
+  List<MagazineProgramSource> programs,
+) {
+  final offsets = <int>[];
+  final notes = <int, String>{};
+  final names = <int, String>{};
+  final origins = <int, String>{};
+  final sources = <int, String>{};
+  var offset = 0;
+  for (final program in programs) {
+    offsets.add(offset);
+    final span = program.pageSpan;
+    for (var page = 1; page <= span; page++) {
+      final global = offset + page;
+      sources[global] = program.id;
+      if (program.pageNotes[page] case final note?) notes[global] = note;
+      if (program.pageNames[page] case final name?) names[global] = name;
+      if (programs.length > 1) {
+        origins[global] = 'برنامج ${program.shortLabel} • ص $page';
+      }
+    }
+    offset += span;
   }
-  return (products: products, pageOf: pageOf);
+  return MagazineProgramLayout(
+    offsets: offsets,
+    notes: notes,
+    names: names,
+    origins: origins,
+    sources: sources,
+  );
 }
 
 /// Several programs laid out one after another as magazine pages.

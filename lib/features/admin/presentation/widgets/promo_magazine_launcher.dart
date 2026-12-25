@@ -67,10 +67,10 @@ Future<void> openMagazineProject(BuildContext context, String projectId) {
   return Navigator.of(context).push<void>(
     MaterialPageRoute(
       fullscreenDialog: true,
-      builder: (_) => _MagazineProgramsHost(
+      builder: (_) => _studioScaffold(_MagazineProgramsHost(
         products: const [],
         resumeProjectId: projectId,
-      ),
+      )),
     ),
   );
 }

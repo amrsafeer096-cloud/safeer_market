@@ -73,6 +73,12 @@ void main() {
         expect(f.showCardFrame, v);
       }
       expect(PromoItemOverride.fromJson(const {}).showCardFrame, isNull);
+      // «×» on a merged card's app photo: hidden member ids, [] by default.
+      final hiddenArt = PromoItemOverride.fromJson(jsonDecode(jsonEncode(
+        const PromoItemOverride(hiddenVariantIds: ['m2']).toJson(),
+      )) as Map<String, dynamic>);
+      expect(hiddenArt.hiddenVariantIds, ['m2']);
+      expect(PromoItemOverride.fromJson(const {}).hiddenVariantIds, isEmpty);
       expect(
         const PromoItemOverride(showCardFrame: false)
             .copyWith(clearShowCardFrame: true)
@@ -476,6 +482,16 @@ void main() {
       await tester.pump(const Duration(milliseconds: 40));
       await tester.tap(card, warnIfMissed: false);
       await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const Key('quick-card-editor')), findsOneWidget);
+      // Single card: its one photo opens the lightbox but has no «×».
+      expect(find.byKey(const Key('quick-app-remove-a-3-4')), findsNothing);
+      await tester.tap(find.byKey(const Key('quick-app-thumb-a-3-4')));
+      await settle(3);
+      expect(find.byKey(const Key('image-lightbox')), findsOneWidget);
+      expect(find.byKey(const Key('lightbox-use-only')), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(4);
+      expect(find.byKey(const Key('image-lightbox')), findsNothing);
       expect(find.byKey(const Key('quick-card-editor')), findsOneWidget);
       await tester.tap(find.byKey(const Key('quick-hide-frame')));
       await settle(2);
