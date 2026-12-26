@@ -289,6 +289,7 @@ class _FlyerProductCard extends StatelessWidget {
     this.onPanUpdate,
     this.onPanEnd,
     this.onPanCancel,
+    this.imagePanLive,
     this.resizeHandle,
     this.onPriceDrag,
     this.onPriceDragEnd,
@@ -341,6 +342,10 @@ class _FlyerProductCard extends StatelessWidget {
   final GestureDragUpdateCallback? onPanUpdate;
   final GestureDragEndCallback? onPanEnd;
   final GestureDragCancelCallback? onPanCancel;
+
+  /// Live photo pan for a selected absolute card. Zero when idle, so the
+  /// saved [PromoItemOverride.imageOffsetX] / Y render unchanged.
+  final ValueNotifier<Offset>? imagePanLive;
   final Widget? resizeHandle;
 
   String? get _packBadge {
@@ -580,8 +585,25 @@ class _FlyerProductCard extends StatelessWidget {
     }
     final ox = itemOverride?.imageOffsetX ?? 0;
     final oy = itemOverride?.imageOffsetY ?? 0;
-    if (ox != 0 || oy != 0) {
-      photo = FractionalTranslation(translation: Offset(ox, oy), child: photo);
+    Widget shifted(Widget child, double dx, double dy) {
+      if (dx == 0 && dy == 0) return child;
+      return FractionalTranslation(translation: Offset(dx, dy), child: child);
+    }
+
+    final live = imagePanLive;
+    if (live == null) {
+      photo = shifted(photo, ox, oy);
+    } else {
+      // Idle (live == 0) uses the same stored offsets as before.
+      photo = ValueListenableBuilder<Offset>(
+        valueListenable: live,
+        child: photo,
+        builder: (context, d, child) => shifted(
+          child!,
+          d == Offset.zero ? ox : (ox + d.dx).clamp(-0.6, 0.6).toDouble(),
+          d == Offset.zero ? oy : (oy + d.dy).clamp(-0.6, 0.6).toDouble(),
+        ),
+      );
     }
     final titleAlign = switch (itemOverride?.titleAlign) {
       'start' => TextAlign.start,
@@ -658,6 +680,7 @@ class _FlyerProductCard extends StatelessWidget {
           priceTag = MouseRegion(
             cursor: SystemMouseCursors.move,
             child: GestureDetector(
+              key: ValueKey('price-badge-${product.id}'),
               behavior: HitTestBehavior.opaque,
               onPanUpdate: (d) => onPriceDrag!(d.delta),
               onPanEnd: (_) => onPriceDragEnd?.call(),
@@ -746,7 +769,9 @@ class _FlyerProductCard extends StatelessWidget {
                         const SizedBox(height: 3),
                       ],
                       Expanded(
-                        child: Stack(
+                        child: KeyedSubtree(
+                          key: ValueKey('card-photo-${product.id}'),
+                          child: Stack(
                           fit: StackFit.expand,
                           clipBehavior: Clip.none,
                           children: [
@@ -782,6 +807,7 @@ class _FlyerProductCard extends StatelessWidget {
                                 ),
                               ),
                           ],
+                          ),
                         ),
                       ),
                       if (!titleOnTop) ...[

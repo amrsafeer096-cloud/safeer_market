@@ -328,25 +328,7 @@ extension _FlyerPageCards on _FlyerPage {
     final only = selected && single && selectedProductId != null;
     final commit = onCardRectCommit;
     final editable = showSelection && commit != null && !swapMode;
-    Widget card = _cardWidget(
-      p,
-      merged: merged,
-      item: o,
-      selected: selected,
-      compact: rect.height < 170 || rect.width < 125,
-      enlarged: false,
-      textScale: math.min(ref.height / 190, ref.width / 150)
-          .clamp(0.62, 1.0)
-          .toDouble(),
-      surface: pageOverride?.frame?.cardSurface,
-      onPriceDrag: only && onPriceDrag != null
-          ? (d) => onPriceDrag!(p.id, d)
-          : null,
-      onWeightDrag: only && onWeightDrag != null
-          ? (d) => onWeightDrag!(p.id, d)
-          : null,
-    );
-    card = _ScaledCard(ref: ref, child: card);
+    final imagePan = only && editable && onImagePan != null;
     final live = cardRectDrag;
     Widget body = _CardMarker(
       id: p.id,
@@ -357,6 +339,7 @@ extension _FlyerPageCards on _FlyerPage {
         ref: ref,
         enabled: editable,
         selected: selected,
+        imagePanEnabled: imagePan,
         groupIds: selectedIds,
         overrides: itemOverrides,
         live: live,
@@ -364,8 +347,31 @@ extension _FlyerPageCards on _FlyerPage {
         onCommit: commit,
         onResize: onCardResize,
         onActive: onFrameDragActive,
+        onImagePan: onImagePan,
+        onGestureEnd: onCardGestureEnd,
         guides: cardGuides,
-        child: card,
+        builder: (imagePanLive) => _ScaledCard(
+          ref: ref,
+          child: _cardWidget(
+            p,
+            merged: merged,
+            item: o,
+            selected: selected,
+            compact: rect.height < 170 || rect.width < 125,
+            enlarged: false,
+            textScale: math.min(ref.height / 190, ref.width / 150)
+                .clamp(0.62, 1.0)
+                .toDouble(),
+            surface: pageOverride?.frame?.cardSurface,
+            imagePanLive: imagePanLive,
+            onPriceDrag: only && onPriceDrag != null
+                ? (d) => onPriceDrag!(p.id, d)
+                : null,
+            onWeightDrag: only && onWeightDrag != null
+                ? (d) => onWeightDrag!(p.id, d)
+                : null,
+          ),
+        ),
       ),
     );
     if (live == null) return Positioned.fromRect(rect: rect, child: body);
@@ -380,8 +386,9 @@ extension _FlyerPageCards on _FlyerPage {
   }
 }
 
-/// Tap selects (the studio handles Ctrl / Shift and double click), drag on
-/// the body or the «✥» pill moves the card, corner handles resize it.
+/// Tap selects (the studio handles Ctrl / Shift and double click). On a
+/// selected card, a drag on the photo pans the photo; the «✥» pill, the
+/// title and the card padding move the card. Corner handles resize it.
 /// Pointer travel is measured on the page root, so zoom never skews it.
 class _AbsoluteCardGestures extends StatefulWidget {
   const _AbsoluteCardGestures({
@@ -391,14 +398,17 @@ class _AbsoluteCardGestures extends StatefulWidget {
     required this.ref,
     required this.enabled,
     required this.selected,
+    required this.imagePanEnabled,
     required this.groupIds,
     required this.overrides,
     required this.onTap,
-    required this.child,
+    required this.builder,
     this.live,
     this.onCommit,
     this.onResize,
     this.onActive,
+    this.onImagePan,
+    this.onGestureEnd,
     this.guides,
   });
 
@@ -407,14 +417,17 @@ class _AbsoluteCardGestures extends StatefulWidget {
   final Size ref;
   final bool enabled;
   final bool selected;
+  final bool imagePanEnabled;
   final Set<String> groupIds;
   final Map<String, PromoItemOverride> overrides;
   final VoidCallback onTap;
-  final Widget child;
+  final Widget Function(ValueNotifier<Offset>? imagePanLive) builder;
   final ValueNotifier<PromoCardRectDrag?>? live;
   final void Function(Map<String, Rect> rects)? onCommit;
   final void Function(String id, Rect rect, Size ref)? onResize;
   final ValueChanged<bool>? onActive;
+  final void Function(String id, Offset fractionDelta)? onImagePan;
+  final VoidCallback? onGestureEnd;
   final ValueNotifier<List<PromoSnapGuide>>? guides;
 
   @override
@@ -429,6 +442,141 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
   var _last = <String, Rect>{};
   int? _corner; // 0 TL, 1 TR, 2 BL, 3 BR
   var _resizeLabel = '';
+  final _imagePan = ValueNotifier(Offset.zero);
+  final _grabbing = ValueNotifier(false);
+  var _panningImage = false;
+  var _imagePending = false;
+  var _overPhoto = false;
+  var _photoPress = false;
+  Offset? _pressLocal;
+  Offset _imageDelta = Offset.zero;
+
+  @override
+  void dispose() {
+    _imagePan.dispose();
+    _grabbing.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AbsoluteCardGestures oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The committed offsets are now on the card; drop the live preview.
+    if (_imagePending) {
+      _imagePending = false;
+      _imagePan.value = Offset.zero;
+    }
+  }
+
+  bool _hits(String key, Offset global) {
+    var hit = false;
+    void walk(Element element) {
+      if (hit) return;
+      final widgetKey = element.widget.key;
+      if (widgetKey is ValueKey<String> && widgetKey.value == key) {
+        final render = element.renderObject;
+        if (render is RenderBox && render.hasSize) {
+          final local = render.globalToLocal(global);
+          if ((Offset.zero & render.size).contains(local)) hit = true;
+        }
+      }
+      element.visitChildren(walk);
+    }
+
+    context.visitChildElements(walk);
+    return hit;
+  }
+
+  bool _hitsPrefix(String prefix, Offset global) {
+    var hit = false;
+    void walk(Element element) {
+      if (hit) return;
+      final widgetKey = element.widget.key;
+      if (widgetKey is ValueKey<String> &&
+          widgetKey.value.startsWith(prefix)) {
+        final render = element.renderObject;
+        if (render is RenderBox && render.hasSize) {
+          final local = render.globalToLocal(global);
+          if ((Offset.zero & render.size).contains(local)) hit = true;
+        }
+      }
+      element.visitChildren(walk);
+    }
+
+    context.visitChildElements(walk);
+    return hit;
+  }
+
+  bool _hitsPhoto(Offset global) {
+    var hit = false;
+    void walk(Element element) {
+      if (hit) return;
+      final widgetKey = element.widget.key;
+      if (widgetKey is ValueKey<String> &&
+          widgetKey.value.startsWith('card-photo-')) {
+        final render = element.renderObject;
+        if (render is RenderBox && render.hasSize) {
+          final local = render.globalToLocal(global);
+          if ((Offset.zero & render.size).contains(local)) hit = true;
+        }
+      }
+      element.visitChildren(walk);
+    }
+
+    context.visitChildElements(walk);
+    return hit;
+  }
+
+  bool _photoPanAt(Offset global) {
+    if (!widget.imagePanEnabled || !_hitsPhoto(global)) return false;
+    if (_hits('card-move-${widget.id}', global)) return false;
+    if (_hits('price-badge-${widget.id}', global)) return false;
+    if (_hitsPrefix('weight-badge-', global)) return false;
+    for (var c = 0; c < 4; c++) {
+      if (_hits('card-resize-${widget.id}-$c', global)) return false;
+    }
+    return true;
+  }
+
+  void _beginImagePan() {
+    _panningImage = true;
+    _grabbing.value = true;
+    // Measure from the press, not from where the pan was recognized, so the
+    // photo stays under the pointer (slop is not lost).
+    _down = _pressLocal ?? _down;
+    _imageDelta = Offset.zero;
+    _imagePan.value = Offset.zero;
+  }
+
+  void _updateImagePan(Offset global) {
+    final down = _down;
+    final rect = widget.rect;
+    if (down == null || rect.width <= 0 || rect.height <= 0) return;
+    // Same units the card already stores: fractions of the displayed card
+    // width, and of 78% of its displayed height. Page-root deltas already
+    // exclude canvas zoom; dividing by the displayed box excludes FittedBox.
+    final page = _local(global) - down;
+    _imageDelta = Offset(
+      page.dx / rect.width,
+      page.dy / (rect.height * 0.78),
+    );
+    _imagePan.value = _imageDelta;
+  }
+
+  void _endImagePan({required bool commit}) {
+    final delta = _imageDelta;
+    _panningImage = false;
+    _grabbing.value = false;
+    _down = null;
+    _imageDelta = Offset.zero;
+    if (!commit || delta == Offset.zero) {
+      _imagePan.value = Offset.zero;
+      return;
+    }
+    _imagePending = true;
+    widget.onImagePan?.call(widget.id, delta);
+    widget.onGestureEnd?.call();
+  }
 
   Offset _local(Offset global) {
     final root = context.findAncestorRenderObjectOfType<_RenderPageRoot>();
@@ -594,23 +742,69 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
   @override
   Widget build(BuildContext context) {
     final w = widget;
-    // A pan on the card body moves it; the price / weight badges keep their
-    // own drag (their recognizers win the gesture arena).
-    return GestureDetector(
+    // A pan on the card body moves it, except a selected card's photo,
+    // which pans the image. Price / weight badges keep their own drag.
+    return ValueListenableBuilder<bool>(
+      valueListenable: _grabbing,
+      builder: (context, grabbing, child) => MouseRegion(
+      cursor: grabbing
+          ? SystemMouseCursors.grabbing
+          : (_overPhoto ? SystemMouseCursors.grab : MouseCursor.defer),
+      onHover: w.imagePanEnabled
+          ? (e) {
+              final over = _photoPanAt(e.position);
+              if (over != _overPhoto) setState(() => _overPhoto = over);
+            }
+          : null,
+      onExit: w.imagePanEnabled
+          ? (_) {
+              if (_overPhoto) setState(() => _overPhoto = false);
+            }
+          : null,
+      child: child,
+    ),
+      child: Listener(
+        onPointerDown: w.enabled
+            ? (e) {
+                _pressLocal = _local(e.position);
+                _photoPress = _photoPanAt(e.position);
+              }
+            : null,
+        child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: w.onTap,
-      onPanStart: w.enabled ? (d) => _beginMove(d.globalPosition) : null,
+      onPanStart: w.enabled
+          ? (d) {
+              if (_photoPress) {
+                _beginImagePan();
+                return;
+              }
+              _beginMove(d.globalPosition);
+            }
+          : null,
       onPanUpdate: w.enabled
           ? (d) {
+              if (_panningImage) {
+                _updateImagePan(d.globalPosition);
+                return;
+              }
               if (_down != null && _corner == null) _move(d.globalPosition);
             }
           : null,
       onPanEnd: w.enabled
           ? (_) {
+              if (_panningImage) {
+                _endImagePan(commit: true);
+                return;
+              }
               if (_corner == null) _endMove();
             }
           : null,
       onPanCancel: () {
+        if (_panningImage) {
+          _endImagePan(commit: false);
+          return;
+        }
         _down = null;
         if (_moved) {
           widget.onActive?.call(false);
@@ -621,7 +815,7 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
         clipBehavior: Clip.none,
         fit: StackFit.expand,
         children: [
-          w.child,
+          w.builder(w.imagePanEnabled ? _imagePan : null),
           if (w.selected && w.enabled)
             Positioned.fill(
               child: IgnorePointer(
@@ -683,6 +877,8 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
             ),
         ],
       ),
+    ),
+    ),
     );
   }
 }

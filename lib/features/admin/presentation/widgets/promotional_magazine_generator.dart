@@ -14705,10 +14705,12 @@ class _FlyerPage extends StatelessWidget {
     GestureDragEndCallback? onPanEnd,
     ValueChanged<Offset>? onPriceDrag,
     ValueChanged<Offset>? onWeightDrag,
+    ValueNotifier<Offset>? imagePanLive,
   }) {
     return _FlyerProductCard(
       onPanUpdate: onPanUpdate,
       onPanEnd: onPanEnd,
+      imagePanLive: imagePanLive,
       onPriceDrag: onPriceDrag,
       onWeightDrag: onWeightDrag,
       weightDefaults: _weightDefaults,

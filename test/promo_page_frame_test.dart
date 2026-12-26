@@ -400,6 +400,48 @@ void main() {
           w.key is ValueKey<String> &&
           (w.key! as ValueKey<String>).value.startsWith('card-move-'));
       expect(handle, findsOneWidget);
+      final cardId = (tester.widget(handle).key! as ValueKey<String>)
+          .value
+          .substring('card-move-'.length);
+      Future<void> undo() async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await settle(3);
+      }
+
+      List<Offset> shifts() => [
+            for (final w in tester.widgetList<FractionalTranslation>(
+              find.byType(FractionalTranslation),
+            ))
+              w.translation,
+          ];
+      final cardBox = tester.getRect(find.byKey(ValueKey('flyer-card-$cardId')));
+      final photo = tester.getRect(find.byKey(ValueKey('card-photo-$cardId')));
+      final shiftsBefore = shifts();
+      final photoDrag = await tester.startGesture(photo.center);
+      await photoDrag.moveBy(const Offset(48, 24));
+      await tester.pump();
+      await photoDrag.moveBy(const Offset(16, 8));
+      await tester.pump();
+      // The photo pans; the card box stays put.
+      expect(
+        tester.getRect(find.byKey(ValueKey('flyer-card-$cardId'))),
+        cardBox,
+      );
+      expect(shifts(), isNot(shiftsBefore));
+      await photoDrag.up();
+      await settle(3);
+      expect(shifts(), isNot(shiftsBefore));
+      await undo();
+      expect(shifts(), shiftsBefore);
+      expect(
+        tester.getRect(find.byKey(ValueKey('flyer-card-$cardId'))),
+        cardBox,
+      );
+      // Undo restores the history snapshot, which may predate the selection.
+      await tester.tap(find.text('صنف رقم 0').first, warnIfMissed: false);
+      await settle(3);
       final before = card(0);
       final gesture = await tester.startGesture(tester.getCenter(handle));
       await gesture.moveBy(const Offset(-30, 0));
