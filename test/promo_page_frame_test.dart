@@ -470,7 +470,8 @@ void main() {
       await settle(15);
       final row = repo.rows.values.single;
       final state = Map<String, dynamic>.from(row['state_json'] as Map);
-      expect(jsonEncode(state), contains('"cardOffsetY"'));
+      // Moved cards are saved as absolute boxes (the old offset is folded in).
+      expect(jsonEncode(state), contains('"rectY"'));
       // Add two design banners (top + bottom) to the framed page, as the
       // upload / paste buttons would store them.
       final banner = img.Image(width: 600, height: 200);

@@ -781,32 +781,6 @@ class _FlyerProductCard extends StatelessWidget {
                                   ),
                                 ),
                               ),
-                            if (merged)
-                              Positioned(
-                                left: 0,
-                                right: 0,
-                                bottom: 2,
-                                child: Center(
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: pillColor,
-                                      borderRadius: BorderRadius.circular(999),
-                                    ),
-                                    child: Text(
-                                      '${variants.length} أنواع',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w900,
-                                        fontSize: 10,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
                           ],
                         ),
                       ),

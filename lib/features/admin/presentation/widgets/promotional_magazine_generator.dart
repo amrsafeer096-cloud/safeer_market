@@ -48,6 +48,7 @@ import 'magazine_program_sync.dart';
 part 'promo_brand_zone_widgets.dart';
 part 'promo_color_picker.dart';
 part 'promo_price_tag_studio.dart';
+part 'promo_card_geometry.dart';
 part 'promo_flyer_badges.dart';
 part 'promo_image_lightbox.dart';
 part 'promo_magazine_history.dart';
@@ -1737,6 +1738,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   /// Live drag previews: only the listening overlay / card / layer repaints
   /// while the pointer moves; the model is committed once on release.
   final _cardDrag = ValueNotifier<PromoCardDrag?>(null);
+
+  /// Live box of the card being moved / resized on the absolute canvas.
+  final _cardRectDrag = ValueNotifier<PromoCardRectDrag?>(null);
   final _designDrag = ValueNotifier<PromoDesignLayer?>(null);
   final _framePreview = ValueNotifier<PromoPageFrame?>(null);
 
@@ -2068,6 +2072,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (_materializeRects()) setState(() {});
       _pushHistory();
       _studioFocusNode.requestFocus();
       _projectArmed = true;
@@ -2093,6 +2098,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _globalHeaderAspect = headerAspect;
       _globalFooterAspect = footerAspect;
     });
+    if (_materializeRects()) setState(() {});
   }
 
   @override
@@ -2104,6 +2110,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _nudgeCommit?.cancel();
     _cardGuides.dispose();
     _cardDrag.dispose();
+    _cardRectDrag.dispose();
     _designDrag.dispose();
     _framePreview.dispose();
     _layerDrag.dispose();
@@ -2342,6 +2349,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       }
     });
     _ensureKeys();
+    if (_materializeRects()) setState(() {});
   }
 
   Future<void> _loadStudioPrefs() async {
@@ -2376,6 +2384,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       _pageIndex = 0;
     });
     _ensureKeys();
+    if (_materializeRects()) setState(() {});
   }
 
   Future<void> _loadBrandPages() async {
@@ -2811,9 +2820,32 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
 
   /// Sidebar edit: one undo step.
   void _editFrame(int page, PromoPageFrame Function(PromoPageFrame f) patch) {
-    setState(() => _putFrame(page, patch(_frameOf(page))));
+    setState(() {
+      final before = _frameOf(page);
+      final after = patch(before);
+      _putFrame(page, after);
+      // Safe area / split / last-row alignment are layout choices: re-lay
+      // the cards out. Design images and backgrounds leave cards alone.
+      final relayout = before.safeTop != after.safeTop ||
+          before.safeBottom != after.safeBottom ||
+          before.safeLeft != after.safeLeft ||
+          before.safeRight != after.safeRight ||
+          before.split != after.split ||
+          before.lastRowAlign != after.lastRowAlign ||
+          before.hideDefaultHeaderFooter != after.hideDefaultHeaderFooter ||
+          !_sameRatios(before.ratios, after.ratios);
+      if (relayout) _materializeRects(force: true, only: [page]);
+    });
     _pushHistory();
     _markDirty();
+  }
+
+  static bool _sameRatios(List<double> a, List<double> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   /// Keyboard nudge of a design image (history on a short pause).
@@ -2826,6 +2858,252 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _editFrame(page, (_) => frame);
     _framePreview.value = null;
     _designDrag.value = null;
+  }
+
+  /// Product area of page [i] in page pixels (same bands [_FlyerPage] draws).
+  Rect _productAreaOf(int i, _FlyerPageModel model) {
+    final o = _pageOverrides[i];
+    final frame = o?.frame;
+    final chrome = !(frame?.hideDefaultHeaderFooter ?? false);
+    final headerBytes =
+        o?.headerBytes ?? _themeCustom.headerBytes ?? _branding.headerBytes;
+    final headerAspect = o?.headerBytes != null
+        ? o?.headerAspect
+        : (_themeCustom.headerBytes != null ? null : _globalHeaderAspect);
+    final footerBytes =
+        o?.footerBytes ?? _themeCustom.footerBytes ?? _branding.footerBytes;
+    final footerAspect = o?.footerBytes != null
+        ? o?.footerAspect
+        : (_themeCustom.footerBytes != null ? null : _globalFooterAspect);
+    final label = _labelForPage(i, model);
+    return promoProductArea(
+      chrome: chrome,
+      halfHero: model.halfHero,
+      customHeader: headerBytes != null && !model.halfHero,
+      headerAspect: headerAspect,
+      customFooter: footerBytes != null,
+      footerAspect: footerAspect,
+      sectionPill: chrome && label != null && label.trim().isNotEmpty,
+      pageLabel: _showPageNumber,
+      frame: frame,
+    );
+  }
+
+  /// Grid boxes for every card of page [i] as the layout draws them now.
+  Map<String, Rect> _layoutRectsOf(int i, List<_FlyerPageModel> pages) {
+    final model = pages[i];
+    if (model.isCover || _brandConfig(i).layout.isBrandAd) return const {};
+    final items = _renderSlots(i, model);
+    final o = _pageOverrides[i];
+    final layout = o?.layout ?? _style.layout;
+    final frame = o?.frame;
+    final area = _productAreaOf(i, model);
+    final gap = (o?.gridGap ?? _style.gridGap).px;
+    Map<String, Rect> grid(List<Product> list, Rect box, PromoRowAlign align) =>
+        promoLayoutCardRects(
+          products: list,
+          overrides: _itemOverrides,
+          layout: layout,
+          halfHero: model.halfHero,
+          freeform: o?.freeform ?? false,
+          bentoCols: (o?.bentoCols ?? layout.cols).clamp(1, 6),
+          centerHero: o?.centerHero ?? false,
+          gap: gap,
+          area: box,
+          align: align,
+        );
+    if (frame == null || frame.split == PromoZoneSplit.none) {
+      return grid(items, area, frame?.lastRowAlign ?? PromoRowAlign.center);
+    }
+    // Company zones: lay each zone out inside its own box (logo strip and
+    // zone padding included).
+    final safe = area.inflate(0); // padding removed below
+    final safeBox = Rect.fromLTRB(
+        safe.left - 16, safe.top - 12, safe.right + 16, safe.bottom + 14);
+    final zones = promoZoneRects(
+        frame.split, frame.ratios, safeBox.size, frame.zoneGap);
+    final byId = {for (final p in items) p.id: p};
+    final buckets = frame.bucket([for (final p in items) p.id]);
+    final out = <String, Rect>{};
+    for (var z = 0; z < zones.length && z < buckets.length; z++) {
+      final zone = frame.zoneAt(z);
+      final r = zones[z].shift(safeBox.topLeft);
+      final logo = zone.hasLogoStrip ? r.height * zone.logoHeight : 0.0;
+      final inner = Rect.fromLTRB(
+        r.left + r.width * zone.padSide,
+        r.top + logo + r.height * zone.padTop,
+        r.right - r.width * zone.padSide,
+        r.bottom - r.height * zone.padBottom,
+      );
+      final list = [
+        for (final id in buckets[z])
+          if (byId[id] case final p?) p,
+      ];
+      if (list.isEmpty) continue;
+      final zgap = gap.clamp(3.0, 10.0);
+      final hero = zone.heroFirst && list.length > 2;
+      final slots = list.length + (hero ? 1 : 0);
+      final cols = zone.columns > 0
+          ? zone.columns
+          : promoAutoColumns(slots, inner.width, inner.height, gap: zgap);
+      out.addAll(promoLayoutCardRects(
+        products: list,
+        overrides: {
+          for (final p in list)
+            p.id: (p.id == list.first.id && hero)
+                ? (_itemOverrides[p.id] ?? const PromoItemOverride())
+                    .copyWith(hero: true)
+                : (_itemOverrides[p.id] ?? const PromoItemOverride())
+                    .copyWith(hero: false),
+        },
+        layout: PromoFlyerLayout.standard9,
+        halfHero: false,
+        freeform: false,
+        bentoCols: cols,
+        centerHero: false,
+        gap: zgap,
+        area: inner,
+        align: zone.lastRowAlign ?? frame.lastRowAlign,
+      ));
+      // uniform() uses layout.cols (3); zones may differ, so redo directly.
+      out.removeWhere((id, _) => list.any((p) => p.id == id));
+      final rowsList = <List<({Product p, int span})>>[];
+      var row = <({Product p, int span})>[];
+      var used = 0;
+      for (var k = 0; k < list.length; k++) {
+        final span = hero && k == 0 ? math.min(2, cols) : 1;
+        if (used > 0 && used + span > cols) {
+          rowsList.add(row);
+          row = [];
+          used = 0;
+        }
+        row.add((p: list[k], span: span));
+        used += span;
+        if (used >= cols) {
+          rowsList.add(row);
+          row = [];
+          used = 0;
+        }
+      }
+      if (row.isNotEmpty) rowsList.add(row);
+      final rowH = (inner.height - (rowsList.length - 1) * zgap) /
+          math.max(1, rowsList.length);
+      for (var rI = 0; rI < rowsList.length; rI++) {
+        final rects = _promoRowRects(
+          inner,
+          [for (final c in rowsList[rI]) c.span],
+          cols,
+          zgap,
+          inner.top + rI * (rowH + zgap),
+          rowH,
+          zone.lastRowAlign ?? frame.lastRowAlign,
+        );
+        for (var c = 0; c < rects.length; c++) {
+          out[rowsList[rI][c].p.id] = rects[c];
+        }
+      }
+    }
+    return out;
+  }
+
+  /// Gives every card without a stored box one (once). Cards already placed
+  /// keep theirs; new cards take a free slot. No history, no dirty flag.
+  bool _materializeRects({bool force = false, Iterable<int>? only}) {
+    final pages = _pages;
+    var changed = false;
+    for (var i = 0; i < pages.length; i++) {
+      if (only != null && !only.contains(i)) continue;
+      final items = _renderSlots(i, pages[i]);
+      if (items.isEmpty) continue;
+      final missing = [
+        for (final p in items)
+          if (force || !(_itemOverrides[p.id]?.hasRect ?? false)) p,
+      ];
+      if (missing.isEmpty) continue;
+      final layout = _layoutRectsOf(i, pages);
+      if (layout.isEmpty) continue;
+      final area = _productAreaOf(i, pages[i]);
+      final taken = <Rect>[
+        for (final p in items)
+          if (!missing.contains(p)) promoCardRectPx(_itemOverrides[p.id]!),
+      ];
+      for (final p in missing) {
+        final o = _itemOverrides[p.id] ?? const PromoItemOverride();
+        Rect? rect = force || taken.isEmpty ? layout[p.id] : null;
+        rect ??= promoFreeCardSlot(taken, layout.values.toList(), area);
+        final scale = (o.cardScale ?? 1).clamp(0.5, 2.0);
+        final box = scale == 1
+            ? rect
+            : Rect.fromCenter(
+                center: rect.center,
+                width: rect.width * scale,
+                height: rect.height * scale,
+              );
+        _itemOverrides[p.id] = promoWithRect(o, box).copyWith(
+          baseRefW: rect.width / _pageW,
+          baseRefH: rect.height / _pageH,
+        );
+        taken.add(box);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  void _commitCardRects(Map<String, Rect> rects) {
+    setState(() {
+      for (final e in rects.entries) {
+        final o = _itemOverrides[e.key];
+        if (o == null) continue;
+        _itemOverrides[e.key] = promoWithRect(o, e.value);
+      }
+    });
+    _cardRectDrag.value = null;
+    _pushHistory();
+    _rememberOverrides();
+  }
+
+  void _commitCardResize(String id, Rect rect, Size ref) {
+    final o = _itemOverrides[id];
+    if (o == null) return;
+    setState(() {
+      _itemOverrides[id] = promoWithRect(o, rect).copyWith(
+        baseRefW: ref.width / _pageW,
+        baseRefH: ref.height / _pageH,
+        clearCardScale: true,
+      );
+    });
+    _cardRectDrag.value = null;
+    _pushHistory();
+    _rememberOverrides();
+  }
+
+  /// «حجم الكارت» slider: scales the selected cards around their centres.
+  void _scaleSelectedCards(double scale, {required bool commit}) {
+    final ids = {
+      ..._selectedIds,
+      if (_selectedProductId != null) _primaryOf(_selectedProductId!),
+    };
+    setState(() {
+      for (final id in ids) {
+        final o = _itemOverrides[id];
+        if (o == null || !o.hasRect) continue;
+        final ref = promoCardRefPx(o, promoCardRectPx(o));
+        final c = promoCardRectPx(o).center;
+        _itemOverrides[id] = promoWithRect(
+          o,
+          Rect.fromCenter(
+            center: c,
+            width: (ref.width * scale).clamp(0.08 * _pageW, 0.98 * _pageW),
+            height: ref.height * scale,
+          ),
+        );
+      }
+    });
+    if (commit) {
+      _pushHistory();
+      _rememberOverrides();
+    }
   }
 
   void _commitCardMove(String id, Offset px) {
@@ -3041,6 +3319,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   void _nudgeCard(String id, Offset px) {
+    final stored = _itemOverrides[id];
+    if (stored != null && stored.hasRect) {
+      _commitCardRects({id: promoCardRectPx(stored).shift(px)});
+      return;
+    }
     final o = _itemOverrides[id] ?? const PromoItemOverride();
     _moveCard(id, Offset(o.cardOffsetX * _pageW, o.cardOffsetY * _pageH) + px);
     _nudgeCommit?.cancel();
@@ -3057,22 +3340,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   void _resetAllCardOffsets(int page) {
-    final ids = [
-      for (final p in _slotsForPage(page, _pages[page]))
-        if (_itemOverrides[p.id]?.hasCardOffset ?? false) p.id,
-    ];
-    if (ids.isEmpty) {
-      _showStudioMessage('كل الكروت في أماكنها الأصلية');
-      return;
-    }
-    setState(() {
-      for (final id in ids) {
-        _itemOverrides[id] =
-            _itemOverrides[id]!.copyWith(cardOffsetX: 0, cardOffsetY: 0);
-      }
-    });
+    setState(() => _materializeRects(force: true, only: [page]));
     _onCardGestureEnd();
-    _showStudioMessage('تمت إعادة ${ids.length} كارت لمكانه في الشبكة');
+    _showStudioMessage('تمت إعادة الكروت لأماكنها في الشبكة');
   }
 
   /// «توسيط أفقي بالصفحة»: shifts the card so its centre is the page centre.
@@ -3086,6 +3356,17 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       return;
     }
     final o = _itemOverrides[id] ?? const PromoItemOverride();
+    if (o.hasRect) {
+      final box = promoCardRectPx(o);
+      _commitCardRects({
+        id: Rect.fromCenter(
+          center: Offset(_pageW / 2, box.center.dy),
+          width: box.width,
+          height: box.height,
+        ),
+      });
+      return;
+    }
     _moveCard(
       id,
       Offset(
@@ -3575,6 +3856,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _pushHistory();
     _markDirty();
     widget.onProgramsChanged?.call(next);
+    // New items get a free slot; every existing card keeps its box.
+    if (_materializeRects()) setState(() {});
   }
 
   /// Moves page-indexed state to the pages' new indices ([map] old → new);
@@ -7290,19 +7573,41 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
               ),
             ],
           ),
-          Text(
-            'حجم الكارت ${(override?.cardScale ?? _style.cardScale).toStringAsFixed(2)}',
-            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
-          ),
-          Slider(
-            value: (override?.cardScale ?? _style.cardScale).clamp(0.65, 1.50),
-            min: 0.65,
-            max: 1.50,
-            divisions: 17,
-            onChanged: (v) => _patchSelection(
-              (prev) => prev.copyWith(cardScale: v),
+          if (override?.hasRect ?? false) ...[
+            Text(
+              'حجم الكارت ${(((override!.rectW! * _pageW) / ((override.baseRefW ?? override.rectW!) * _pageW)) * 100).round()}%',
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
             ),
-          ),
+            Slider(
+              key: const Key('card-size-slider'),
+              value: (override.rectW! / (override.baseRefW ?? override.rectW!))
+                  .clamp(0.5, 2.0),
+              min: 0.5,
+              max: 2.0,
+              onChanged: (v) => _scaleSelectedCards(v, commit: false),
+              onChangeEnd: (v) => _scaleSelectedCards(v, commit: true),
+            ),
+            TextButton(
+              key: const Key('card-size-reset'),
+              onPressed: () => _scaleSelectedCards(1, commit: true),
+              child: const Text('إعادة الحجم 100%'),
+            ),
+          ] else ...[
+            Text(
+              'حجم الكارت ${(override?.cardScale ?? _style.cardScale).toStringAsFixed(2)}',
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+            ),
+            Slider(
+              value:
+                  (override?.cardScale ?? _style.cardScale).clamp(0.65, 1.50),
+              min: 0.65,
+              max: 1.50,
+              divisions: 17,
+              onChanged: (v) => _patchSelection(
+                (prev) => prev.copyWith(cardScale: v),
+              ),
+            ),
+          ],
           Text(
             'حجم الصورة ${(override?.imageZoom ?? 1).toStringAsFixed(2)}',
             style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
@@ -9667,9 +9972,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (_scopeAllPages) {
       _setStyle(_style.copyWith(layout: layout));
       _patchPages((o) => o.copyWith(clearLayout: true, freeform: false));
-      return;
+    } else {
+      _patchPages((o) => o.copyWith(layout: layout, freeform: false));
     }
-    _patchPages((o) => o.copyWith(layout: layout, freeform: false));
+    // Explicit preset: re-lay the cards out neatly (part of the same step).
+    setState(() => _materializeRects(force: true, only: _scopePages));
   }
 
   void _applyGapScoped(PromoGridGap gap) {
@@ -9679,6 +9986,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       return;
     }
     _patchPages((o) => o.copyWith(gridGap: gap));
+    setState(() => _materializeRects(force: true, only: _scopePages));
   }
 
   void _applyBadgeStyleScoped(PromoPriceBadgeStyle style) {
@@ -9723,6 +10031,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           freeform: false,
         );
       }
+      _materializeRects(force: true, only: _scopePages);
     });
     _ensureKeys();
     _pushHistory();
@@ -13484,6 +13793,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                                                                 _cardGuides,
                                                                             cardDrag:
                                                                                 _cardDrag,
+                                                                            cardRectDrag:
+                                                                                _cardRectDrag,
+                                                                            onCardRectCommit:
+                                                                                _commitCardRects,
+                                                                            onCardResize:
+                                                                                _commitCardResize,
                                                                             designDrag:
                                                                                 _designDrag,
                                                                             framePreview: i == safeIndex
@@ -13657,7 +13972,19 @@ class _FlyerPage extends StatelessWidget {
     this.framePreview,
     this.contentBgSelected = false,
     this.onContentBgSelect,
+    this.cardRectDrag,
+    this.onCardRectCommit,
+    this.onCardResize,
   });
+
+  /// Live box of the card being moved / resized (page pixels).
+  final ValueNotifier<PromoCardRectDrag?>? cardRectDrag;
+
+  /// Move released: final box of every moved card (one undo step).
+  final void Function(Map<String, Rect> rects)? onCardRectCommit;
+
+  /// Corner resize released: final box and reference box (page pixels).
+  final void Function(String id, Rect rect, Size ref)? onCardResize;
 
   /// «خلفية منطقة الأصناف» picked (dashed, non-printable highlight).
   final bool contentBgSelected;
@@ -13883,6 +14210,7 @@ class _FlyerPage extends StatelessWidget {
                     ? ClipRect(child: _buildProductGrid())
                     : _framedContent(frame),
               )),
+              if (_absoluteCards) Positioned.fill(child: _cardCanvas()),
               if (_sticker != PromoPageSticker.none)
                 Positioned(
                   top: 16,
@@ -13991,7 +14319,14 @@ class _FlyerPage extends StatelessWidget {
     );
   }
 
+  /// Every card has a stored box: cards are drawn on the page canvas.
+  bool get _absoluteCards =>
+      products.isNotEmpty &&
+      products.every((p) => itemOverrides[p.id]?.hasRect ?? false);
+
   Widget _buildProductGrid() {
+    // Stored boxes: the cards are drawn by [_cardCanvas] on the page stack.
+    if (_absoluteCards) return const SizedBox.expand();
     if (model.halfHero) {
       return _uniformGrid(
         products,

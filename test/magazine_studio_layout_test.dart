@@ -156,6 +156,29 @@ void main() {
     await tester.tap(find.byKey(const Key('studio-tab-1')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('12 كارت • 12 صنف'), findsOneWidget);
+    // Stored boxes: deleting a card leaves the others exactly where they were.
+    Rect box(String id) =>
+        tester.getRect(find.byKey(ValueKey('flyer-card-$id')));
+    final beforeDelete = {for (var i = 1; i < 12; i++) i: box('a-1-$i')};
+    await tester.tap(find.text('صنف a-1-0').first, warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await settle(4);
+    expect(find.byKey(const ValueKey('flyer-card-a-1-0')), findsNothing);
+    for (var i = 1; i < 12; i++) {
+      final now = box('a-1-$i');
+      expect(now.left, closeTo(beforeDelete[i]!.left, 0.5), reason: 'a-1-$i');
+      expect(now.top, closeTo(beforeDelete[i]!.top, 0.5), reason: 'a-1-$i');
+      expect(now.width, closeTo(beforeDelete[i]!.width, 0.5));
+      expect(now.height, closeTo(beforeDelete[i]!.height, 0.5));
+    }
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await settle(3);
+    expect(find.textContaining('أنواع'), findsNothing);
+    await tester.tap(find.byKey(const Key('studio-tab-1')));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.byKey(const Key('studio-split-two')), findsOneWidget);
     await tester.tap(find.descendant(
       of: find.byKey(const Key('studio-items-list')),

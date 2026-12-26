@@ -246,6 +246,7 @@ extension _FlyerPageFrame on _FlyerPage {
   /// (or the manual override), text and badges scaled to the cell.
   Widget _zoneGrid(PromoPageZone zone, List<Product> items) {
     if (items.isEmpty) return const SizedBox.shrink();
+    if (_absoluteCards) return const SizedBox.expand();
     return LayoutBuilder(
       builder: (context, box) {
         final w = box.maxWidth;

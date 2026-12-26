@@ -355,7 +355,33 @@ class PromoItemOverride {
     this.cardOffsetY = 0,
     this.priceTag,
     this.showCardFrame,
+    this.rectX,
+    this.rectY,
+    this.rectW,
+    this.rectH,
+    this.baseRefW,
+    this.baseRefH,
   });
+
+  /// Absolute card box on the full page (fractions of page width / height).
+  /// Null until the page grid is materialised once; afterwards the only
+  /// source of the card's position and size.
+  final double? rectX;
+  final double? rectY;
+  final double? rectW;
+  final double? rectH;
+
+  /// Box the card content is laid out in at 100% (fractions of the page).
+  final double? baseRefW;
+  final double? baseRefH;
+
+  bool get hasRect =>
+      rectX != null &&
+      rectY != null &&
+      rectW != null &&
+      rectH != null &&
+      rectW! > 0 &&
+      rectH! > 0;
 
   /// «إخفاء إطار الكارت»: alse drops the outer box (fill, border, shadow)
   /// even on a white-card page, 	rue forces a frame on a transparent page,
@@ -535,6 +561,13 @@ class PromoItemOverride {
     double? cardOffsetY,
     PromoPriceTagStyle? priceTag,
     bool? showCardFrame,
+    double? rectX,
+    double? rectY,
+    double? rectW,
+    double? rectH,
+    double? baseRefW,
+    double? baseRefH,
+    bool clearRect = false,
     bool clearShowCardFrame = false,
     bool clearPriceTag = false,
     bool clearShowWeightBadge = false,
@@ -640,11 +673,25 @@ class PromoItemOverride {
       priceTag: clearPriceTag ? null : (priceTag ?? this.priceTag),
       showCardFrame:
           clearShowCardFrame ? null : (showCardFrame ?? this.showCardFrame),
+      rectX: clearRect ? null : (rectX ?? this.rectX),
+      rectY: clearRect ? null : (rectY ?? this.rectY),
+      rectW: clearRect ? null : (rectW ?? this.rectW),
+      rectH: clearRect ? null : (rectH ?? this.rectH),
+      baseRefW: clearRect ? null : (baseRefW ?? this.baseRefW),
+      baseRefH: clearRect ? null : (baseRefH ?? this.baseRefH),
     );
   }
 
   Map<String, dynamic> toJson() => {
         if (showCardFrame != null) 'showCardFrameOverride': showCardFrame,
+        if (hasRect) ...{
+          'rectX': rectX,
+          'rectY': rectY,
+          'rectW': rectW,
+          'rectH': rectH,
+          if (baseRefW != null) 'baseRefW': baseRefW,
+          if (baseRefH != null) 'baseRefH': baseRefH,
+        },
         if (priceTag != null && !priceTag!.isDefault)
           'priceTagStyle': priceTag!.toJson(),
         if (cardOffsetX != 0) 'cardOffsetX': cardOffsetX,
@@ -818,6 +865,12 @@ class PromoItemOverride {
       cardOffsetX: _finiteRange(json['cardOffsetX'], 0, -1, 1),
       cardOffsetY: _finiteRange(json['cardOffsetY'], 0, -1, 1),
       priceTag: PromoPriceTagStyle.fromJson(json['priceTagStyle']),
+      rectX: _optFraction(json['rectX']),
+      rectY: _optFraction(json['rectY']),
+      rectW: _optFraction(json['rectW']),
+      rectH: _optFraction(json['rectH']),
+      baseRefW: _optFraction(json['baseRefW']),
+      baseRefH: _optFraction(json['baseRefH']),
     );
   }
 
