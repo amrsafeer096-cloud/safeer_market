@@ -61,6 +61,7 @@ part 'promo_page_frame_tools.dart';
 part 'promo_page_frame_widgets.dart';
 part 'promo_studio_layers.dart';
 part 'promo_studio_bento.dart';
+part 'promo_manual_card.dart';
 
 /// Safeer Market branch line printed on every flyer page.
 const _branchAddress =
@@ -1662,6 +1663,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   /// Extra pages appended after auto-pagination (duplicates / blank promos).
   final _extraPages = <_FlyerPageModel>[];
   late List<Product> _orderedProducts;
+
+  /// Studio-only cards. Not in [_orderedProducts], so pagination stays put.
+  final _manualProducts = <Product>[];
+  final _manualBind = <String, _ManualBind>{};
+  var _manualDialogOpen = false;
+  void Function(Uint8List bytes)? _manualImagePaste;
   final _excludedIds = <String>{};
   final _itemOverrides = <String, PromoItemOverride>{};
   String? _selectedProductId;
@@ -1959,6 +1966,19 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   List<_FlyerPageModel> get _pages {
+    final pages = _builtPages;
+    if (pages.isNotEmpty || _manualProducts.isEmpty) return pages;
+    // A magazine with only manual cards still needs a page to hold them.
+    if (_page1Layout == PromoMagazinePage1Layout.fullCover) {
+      return const [
+        _FlyerPageModel.cover(),
+        _FlyerPageModel.products([]),
+      ];
+    }
+    return const [_FlyerPageModel.products([])];
+  }
+
+  List<_FlyerPageModel> get _builtPages {
     final items = _visibleProducts;
     if (items.isEmpty) {
       if (_page1Layout == PromoMagazinePage1Layout.fullCover) {
@@ -2002,6 +2022,19 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
   }
 
   List<Product> _productsForPage(int index, _FlyerPageModel model) {
+    final base = _baseProductsForPage(index, model);
+    if (_manualProducts.isEmpty || model.isCover) return base;
+    final extra = _manualsOnPage(index, _pages);
+    if (extra.isEmpty) return base;
+    final seen = {for (final p in base) p.id};
+    return [
+      ...base,
+      for (final p in extra)
+        if (seen.add(p.id)) p,
+    ];
+  }
+
+  List<Product> _baseProductsForPage(int index, _FlyerPageModel model) {
     final override = _pageOverrides[index];
     final categoryId = override?.categoryId;
     if (categoryId == null || model.isCover) return model.products;
@@ -2177,6 +2210,8 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       progSub: Map<String, int>.from(_progSub),
       programs: _programs,
       products: List<Product>.unmodifiable(_orderedProducts),
+      manualProducts: List<Product>.unmodifiable(_manualProducts),
+      manualBind: Map<String, _ManualBind>.from(_manualBind),
     );
   }
 
@@ -2260,6 +2295,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _progSub
       ..clear()
       ..addAll(snap.progSub);
+    _manualProducts
+      ..clear()
+      ..addAll(snap.manualProducts);
+    _manualBind
+      ..clear()
+      ..addAll(snap.manualBind);
     _ensureKeys();
     _clampPageIndex();
     _scheduleLayerSave();
@@ -2573,6 +2614,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     _hiddenPages
       ..clear()
       ..addAll(hidden);
+    _shiftManualPages(from, delta);
     _scheduleBrandSave();
     _scheduleLayerSave();
   }
@@ -2606,6 +2648,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       if (key != entry.key) changed = true;
       next[key] = entry.value;
     }
+    _reindexManualPagesAfterRemove(removed);
     if (!changed) return;
     _brandPages
       ..clear()
@@ -3894,6 +3937,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           'blank-$k',
     };
     _pageIndex = map[_pageIndex] ?? _pageIndex;
+    _remapManualPages(map);
     _stampSourcePage = null;
     _bgPasteTarget = null;
     _scheduleBrandSave();
@@ -3935,7 +3979,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       inMagazine: _magazineItemKeys(),
       shown: {
         for (final p in _orderedProducts)
-          if (!_excludedIds.contains(p.id)) p.id,
+          if (!_excludedIds.contains(p.id) &&
+              _itemOverrides[p.id]?.isManualItem != true)
+            p.id,
       },
       prices: {
         for (final p in _orderedProducts)
@@ -3999,6 +4045,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         case MagazineSyncKind.note:
           notes++;
         case MagazineSyncKind.removed:
+          if (_isManualId(c.productId)) break;
           exclude.add(c.productId!);
       }
     }
@@ -4907,6 +4954,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
 
   void _onPastedImage(Uint8List bytes) {
     if (!mounted) return;
+    if (_manualDialogOpen) {
+      _manualImagePaste?.call(bytes);
+      return;
+    }
     final bg = _bgPasteTarget;
     if (bg != null) {
       _bgPasteTarget = null;
@@ -5434,6 +5485,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                       );
                     },
                   ),
+                  ..._manualPriceFields(primary),
                   section('3. الوزن والسعر'),
                   _weightUnitSegments(
                     id: 'quick-weight-unit',
@@ -5557,6 +5609,16 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final pages = _pages;
     if (pageIndex < 0 || pageIndex >= pages.length) return;
     if (pages[pageIndex].isCover) return;
+    if (_isManualId(id)) {
+      setState(() {
+        _bindManual(id, pageIndex, pages[pageIndex]);
+        _selectedProductId = id;
+        _swapMode = false;
+      });
+      _pushHistory();
+      _markDirty();
+      return;
+    }
     if (_programMode) {
       _moveIdsToPageIndex([id], pageIndex);
       return;
@@ -5709,6 +5771,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     if (ei < 0 || ei >= _extraPages.length) return;
     final extra = _extraPages[ei];
     if (!extra.isPromoBlank && extra.products.isNotEmpty) return;
+    if (_slotsForPage(i, page).isNotEmpty) return;
     setState(() {
       _extraPages.removeAt(ei);
       _pageOverrides.remove(i);
@@ -6017,6 +6080,9 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
 
   Product? _productById(String id) {
     for (final product in _orderedProducts) {
+      if (product.id == id) return product;
+    }
+    for (final product in _manualProducts) {
       if (product.id == id) return product;
     }
     return null;
@@ -8030,7 +8096,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                                       page.clamp(0, pagesNow.length - 1)];
                               final canDelete = cur != null &&
                                   (cur.isPromoBlank || cur.products.isEmpty) &&
-                                  !cur.isCover;
+                                  !cur.isCover &&
+                                  _slotsForPage(
+                                    page.clamp(0, pagesNow.length - 1),
+                                    cur,
+                                  ).isEmpty;
                               if (!canDelete) return;
                               Navigator.pop(ctx, false);
                               _deleteCurrentEmptyPage();
@@ -9825,6 +9895,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         } else {
           _progSub[id] = target.subPage;
         }
+        if (_isManualId(id)) _bindManual(id, pageIndex, target);
       }
       _reconcileRemovedPages(before);
       final idx = _pageKeys(_pages).indexOf(targetKey);
@@ -9845,6 +9916,11 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
       if (entry.value != progPage) continue;
       final sub = _progSub[entry.key] ?? 0;
       if (sub > s) _progSub[entry.key] = sub + count;
+    }
+    for (final e in _manualBind.entries.toList()) {
+      final b = e.value;
+      if (b.programPage != progPage || b.subPage <= s) continue;
+      _manualBind[e.key] = b.copyWith(subPage: b.subPage + count);
     }
     _shiftPageStateFrom(index + 1, count);
     return s + 1;
@@ -11184,6 +11260,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
           icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
           label: const Text('صورة / شارة'),
         ),
+        FilledButton.tonalIcon(
+          key: const Key('layer-add-manual'),
+          onPressed: () => unawaited(_promptManualCard()),
+          icon: const Icon(Icons.add_box_outlined, size: 16),
+          label: const Text('+ إضافة صنف يدوي'),
+        ),
       ],
     );
     final layer = _selectedLayer;
@@ -12155,6 +12237,10 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             (!_programMode ||
                 _progPageOf[p.id] == pages[page].programPage))
           p,
+      for (final p in _manualProducts)
+        if (_excludedIds.contains(p.id) &&
+            _manualPageIndex(p.id, pages) == page)
+          p,
     ];
     final canReorder = q.isEmpty && rows.length > 1;
     return [
@@ -12162,6 +12248,12 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
         spacing: 6,
         runSpacing: 6,
         children: [
+          FilledButton.tonalIcon(
+            key: const Key('studio-add-manual-items'),
+            onPressed: () => unawaited(_promptManualCard()),
+            icon: const Icon(Icons.add_box_outlined, size: 16),
+            label: const Text('+ إضافة صنف يدوي'),
+          ),
           FilledButton.tonalIcon(
             key: const Key('studio-merge-selected'),
             onPressed: sel.length >= 2
@@ -12525,6 +12617,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
             );
           },
         ),
+        ..._manualPriceFields(primary),
         _slider(
           label: 'حجم الخط',
           value: po.titleFontSize ?? _style.nameFontSize,
@@ -13442,6 +13535,7 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
     final mergedByPrimary = _mergedByPrimary;
     final productsById = <String, Product>{
       for (final product in _orderedProducts) product.id: product,
+      for (final product in _manualProducts) product.id: product,
     };
     _ensureKeys();
     final pageCount = pages.length;

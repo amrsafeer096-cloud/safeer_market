@@ -1,7 +1,9 @@
 part of 'promotional_magazine_generator.dart';
 
 /// Live box of the card being moved / resized, in page pixels.
-typedef PromoCardRectDrag = ({String id, Rect rect});
+/// [ref] is set only while a side handle reflows the card; move and corner
+/// resize leave it null so the existing scaled layout stays untouched.
+typedef PromoCardRectDrag = ({String id, Rect rect, Size? ref});
 
 const _promoPageW = _PromoMagazineDialogState._pageW;
 const _promoPageH = _PromoMagazineDialogState._pageH;
@@ -330,13 +332,14 @@ extension _FlyerPageCards on _FlyerPage {
     final editable = showSelection && commit != null && !swapMode;
     final imagePan = only && editable && onImagePan != null;
     final live = cardRectDrag;
-    Widget body = _CardMarker(
+    Widget bodyFor(Rect box, Size boxRef) => _CardMarker(
       id: p.id,
       child: _AbsoluteCardGestures(
         key: ValueKey('flyer-card-${p.id}'),
         id: p.id,
-        rect: rect,
-        ref: ref,
+        rect: box,
+        ref: boxRef,
+        hitLift: selected && editable && selectedIds.length <= 1 ? 32.0 : 0.0,
         enabled: editable,
         selected: selected,
         imagePanEnabled: imagePan,
@@ -350,16 +353,16 @@ extension _FlyerPageCards on _FlyerPage {
         onImagePan: onImagePan,
         onGestureEnd: onCardGestureEnd,
         guides: cardGuides,
-        builder: (imagePanLive) => _ScaledCard(
-          ref: ref,
+        builder: (imagePanLive, liveBox, liveRef) => _ScaledCard(
+          ref: liveRef,
           child: _cardWidget(
             p,
             merged: merged,
             item: o,
             selected: selected,
-            compact: rect.height < 170 || rect.width < 125,
+            compact: liveBox.height < 170 || liveBox.width < 125,
             enlarged: false,
-            textScale: math.min(ref.height / 190, ref.width / 150)
+            textScale: math.min(liveRef.height / 190, liveRef.width / 150)
                 .clamp(0.62, 1.0)
                 .toDouble(),
             surface: pageOverride?.frame?.cardSurface,
@@ -374,14 +377,74 @@ extension _FlyerPageCards on _FlyerPage {
         ),
       ),
     );
-    if (live == null) return Positioned.fromRect(rect: rect, child: body);
+    final body = bodyFor(rect, ref);
+    // The «✥» pill sits above the card, outside its box. Lift the hit box
+    // so that pill stays clickable without changing the card rectangle.
+    final lift = selected && editable && selectedIds.length <= 1 ? 32.0 : 0.0;
+    Widget place(Rect box, Widget child) {
+      if (lift == 0) return Positioned.fromRect(rect: box, child: child);
+      return Positioned(
+        left: box.left,
+        top: box.top - lift,
+        width: box.width,
+        height: box.height + lift,
+        child: child,
+      );
+    }
+
+    if (live == null) return place(rect, body);
     return ValueListenableBuilder<PromoCardRectDrag?>(
       valueListenable: live,
       child: RepaintBoundary(child: body),
-      builder: (context, drag, child) => Positioned.fromRect(
-        rect: drag != null && drag.id == p.id ? drag.rect : rect,
-        child: child!,
-      ),
+      builder: (context, drag, child) {
+        final liveThis = drag != null && drag.id == p.id;
+        final box = liveThis ? drag.rect : rect;
+        final liveRef = liveThis ? drag.ref : null;
+        // Keep the same parent chain while a side handle is dragged so the
+        // active gesture is not cancelled by a reparent.
+        final liveDrag = liveRef == null ? null : drag;
+        final horizontal = liveDrag != null &&
+            (liveDrag.rect.height - rect.height).abs() < 0.5;
+        final hint = liveDrag == null
+            ? null
+            : horizontal
+                ? 'العرض: ${(liveDrag.rect.width / _promoPageW * 100).round()}%'
+                : 'الارتفاع: ${(liveDrag.rect.height / _promoPageH * 100).round()}%';
+        return place(
+          box,
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              child!,
+              if (hint != null)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: -22,
+                  child: IgnorePointer(
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        color: const Color(0xFF2563EB),
+                        child: Text(
+                          hint,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -399,6 +462,7 @@ class _AbsoluteCardGestures extends StatefulWidget {
     required this.enabled,
     required this.selected,
     required this.imagePanEnabled,
+    this.hitLift = 0,
     required this.groupIds,
     required this.overrides,
     required this.onTap,
@@ -418,10 +482,17 @@ class _AbsoluteCardGestures extends StatefulWidget {
   final bool enabled;
   final bool selected;
   final bool imagePanEnabled;
+
+  /// Extra hit area above the card so the «✥» pill can sit outside the box.
+  final double hitLift;
   final Set<String> groupIds;
   final Map<String, PromoItemOverride> overrides;
   final VoidCallback onTap;
-  final Widget Function(ValueNotifier<Offset>? imagePanLive) builder;
+  final Widget Function(
+    ValueNotifier<Offset>? imagePanLive,
+    Rect box,
+    Size ref,
+  ) builder;
   final ValueNotifier<PromoCardRectDrag?>? live;
   final void Function(Map<String, Rect> rects)? onCommit;
   final void Function(String id, Rect rect, Size ref)? onResize;
@@ -534,6 +605,7 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
     if (_hitsPrefix('weight-badge-', global)) return false;
     for (var c = 0; c < 4; c++) {
       if (_hits('card-resize-${widget.id}-$c', global)) return false;
+      if (_hits('card-side-${widget.id}-$c', global)) return false;
     }
     return true;
   }
@@ -622,7 +694,7 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
     _last = {
       for (final e in _groupStart.entries) e.key: e.value.shift(delta),
     };
-    widget.live?.value = (id: widget.id, rect: _last[widget.id]!);
+    widget.live?.value = (id: widget.id, rect: _last[widget.id]!, ref: null);
     // Other selected cards follow through the studio's overrides on commit;
     // during the drag only the grabbed card is live.
   }
@@ -641,12 +713,93 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
     if (_last.isNotEmpty) widget.onCommit?.call(_last);
   }
 
+  int? _side; // 0 left, 1 right, 2 top, 3 bottom
+  Size? _startRef;
+
   void _beginResize(int corner, Offset global) {
     _corner = corner;
+    _side = null;
     _down = _local(global);
     _startRect = widget.rect;
+    _startRef = widget.ref;
     _moved = false;
     widget.onActive?.call(true);
+  }
+
+  void _beginSide(int side, Offset global) {
+    _side = side;
+    _corner = null;
+    _down = _local(global);
+    _startRect = widget.rect;
+    _startRef = widget.ref;
+    _moved = false;
+    widget.onActive?.call(true);
+  }
+
+  /// One edge moves. The opposite edge stays put. Page pixels, zoom already removed.
+  Rect _sideRect(Offset global) {
+    final start = _startRect!;
+    final d = _local(global) - _down!;
+    const minW = 0.08 * _promoPageW;
+    const minH = 0.06 * _promoPageH;
+    var left = start.left;
+    var top = start.top;
+    var right = start.right;
+    var bottom = start.bottom;
+    switch (_side!) {
+      case 0:
+        final maxLeft = right - minW;
+        final minLeft = math.min(0.0, start.left);
+        left = (start.left + d.dx).clamp(minLeft, math.max(minLeft, maxLeft));
+      case 1:
+        right = (start.right + d.dx).clamp(
+          left + minW,
+          math.max(start.right, _promoPageW),
+        );
+      case 2:
+        final maxTop = bottom - minH;
+        final minTop = math.min(0.0, start.top);
+        top = (start.top + d.dy).clamp(minTop, math.max(minTop, maxTop));
+      default:
+        bottom = (start.bottom + d.dy).clamp(
+          top + minH,
+          math.max(start.bottom, _promoPageH),
+        );
+    }
+    return Rect.fromLTRB(left, top, right, bottom);
+  }
+
+  /// Keep the current uniform scale and let the reference box follow the new edge.
+  Size _sideRef(Rect next) {
+    final start = _startRect!;
+    final ref = _startRef ?? widget.ref;
+    if (_side == 0 || _side == 1) {
+      final scale = ref.height <= 0 ? 1.0 : start.height / ref.height;
+      final safe = scale <= 0 ? 1.0 : scale;
+      return Size(next.width / safe, ref.height);
+    }
+    final scale = ref.width <= 0 ? 1.0 : start.width / ref.width;
+    final safe = scale <= 0 ? 1.0 : scale;
+    return Size(ref.width, next.height / safe);
+  }
+
+  void _resizeSide(Offset global) {
+    if (_side == null || _down == null || _startRect == null) return;
+    _moved = true;
+    final next = _sideRect(global);
+    widget.live?.value = (id: widget.id, rect: next, ref: _sideRef(next));
+  }
+
+  void _endSide() {
+    if (_side == null) return;
+    final live = widget.live?.value;
+    final rect = live?.rect ?? _startRect!;
+    final ref = live?.ref ?? _startRef ?? widget.ref;
+    _side = null;
+    _down = null;
+    widget.onActive?.call(false);
+    widget.live?.value = null;
+    if (_moved) widget.onResize?.call(widget.id, rect, ref);
   }
 
   Rect _resized(Offset global) {
@@ -685,7 +838,7 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
   void _resize(Offset global) {
     if (_corner == null || _down == null) return;
     _moved = true;
-    widget.live?.value = (id: widget.id, rect: _resized(global));
+    widget.live?.value = (id: widget.id, rect: _resized(global), ref: null);
     setState(() {});
   }
 
@@ -698,6 +851,63 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
     widget.live?.value = null;
     setState(() => _resizeLabel = '');
     if (_moved) widget.onResize?.call(widget.id, rect, widget.ref);
+  }
+
+  /// Side resize reflows this card only. Move and corner resize keep the
+  /// committed reference box, so those drags do not rebuild the content.
+  Widget _liveCard() {
+    final pan = widget.imagePanEnabled ? _imagePan : null;
+    Widget card(Rect box, Size ref) => widget.builder(pan, box, ref);
+    final live = widget.live;
+    if (live == null) return card(widget.rect, widget.ref);
+    return ValueListenableBuilder<PromoCardRectDrag?>(
+      valueListenable: live,
+      child: card(widget.rect, widget.ref),
+      builder: (context, drag, child) {
+        final ref = drag != null && drag.id == widget.id ? drag.ref : null;
+        if (ref == null) return child!;
+        return card(drag!.rect, ref);
+      },
+    );
+  }
+
+  Widget _sideHandle(int side) {
+    final left = side == 0;
+    final right = side == 1;
+    final top = side == 2;
+    final vertical = left || right;
+    return Positioned(
+      left: left ? -9 : (right ? null : 0),
+      right: right ? -9 : (left ? null : 0),
+      top: top ? -9 : (side == 3 ? null : 0),
+      bottom: side == 3 ? -9 : (top ? null : 0),
+      width: vertical ? 18 : null,
+      height: vertical ? null : 18,
+      child: MouseRegion(
+        cursor: vertical
+            ? SystemMouseCursors.resizeLeftRight
+            : SystemMouseCursors.resizeUpDown,
+        child: GestureDetector(
+          key: ValueKey('card-side-${widget.id}-$side'),
+          behavior: HitTestBehavior.opaque,
+          onPanStart: (d) => _beginSide(side, d.globalPosition),
+          onPanUpdate: (d) => _resizeSide(d.globalPosition),
+          onPanEnd: (_) => _endSide(),
+          onPanCancel: _endSide,
+          child: Center(
+            child: Container(
+              width: vertical ? 6 : 22,
+              height: vertical ? 22 : 6,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: const Color(0xFF2563EB), width: 2),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _handle(int corner) {
@@ -744,7 +954,7 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
     final w = widget;
     // A pan on the card body moves it, except a selected card's photo,
     // which pans the image. Price / weight badges keep their own drag.
-    return ValueListenableBuilder<bool>(
+    final chrome = ValueListenableBuilder<bool>(
       valueListenable: _grabbing,
       builder: (context, grabbing, child) => MouseRegion(
       cursor: grabbing
@@ -797,7 +1007,7 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
                 _endImagePan(commit: true);
                 return;
               }
-              if (_corner == null) _endMove();
+              if (_corner == null && _side == null) _endMove();
             }
           : null,
       onPanCancel: () {
@@ -815,7 +1025,7 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
         clipBehavior: Clip.none,
         fit: StackFit.expand,
         children: [
-          w.builder(w.imagePanEnabled ? _imagePan : null),
+          _liveCard(),
           if (w.selected && w.enabled)
             Positioned.fill(
               child: IgnorePointer(
@@ -828,31 +1038,7 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
             ),
           if (w.selected && w.enabled && w.groupIds.length <= 1) ...[
             for (var c = 0; c < 4; c++) _handle(c),
-            Positioned(
-              top: 3,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: Container(
-                  key: ValueKey('card-move-${w.id}'),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF2563EB),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: const Text(
-                    '✥',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w900,
-                      height: 1.2,
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            for (var s = 0; s < 4; s++) _sideHandle(s),
           ],
           if (_resizeLabel.isNotEmpty)
             Positioned(
@@ -879,6 +1065,70 @@ class _AbsoluteCardGesturesState extends State<_AbsoluteCardGestures> {
       ),
     ),
     ),
+    );
+    if (w.hitLift <= 0) return chrome;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned(
+          top: w.hitLift,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: chrome,
+        ),
+        if (w.selected && w.enabled && w.groupIds.length <= 1)
+          Positioned(
+            top: 2,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: w.enabled
+                    ? (d) => _beginMove(d.globalPosition)
+                    : null,
+                onPanUpdate: w.enabled
+                    ? (d) {
+                        if (_down != null && _corner == null && _side == null) {
+                          _move(d.globalPosition);
+                        }
+                      }
+                    : null,
+                onPanEnd: w.enabled
+                    ? (_) {
+                        if (_corner == null && _side == null) _endMove();
+                      }
+                    : null,
+                onPanCancel: () {
+                  _down = null;
+                  if (_moved) {
+                    widget.onActive?.call(false);
+                    widget.live?.value = null;
+                  }
+                },
+                child: Container(
+                  key: ValueKey('card-move-${w.id}'),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2563EB),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Text(
+                    '✥',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                      height: 1.2,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

@@ -368,8 +368,15 @@ extension _MagazineProjectState on _PromoMagazineDialogState {
       if (_end != null) 'end': _end!.toIso8601String(),
       'untilStock': _untilStock,
       'flatOrder': _flatOrder,
-      'products': [for (final p in _orderedProducts) _productJson(p)],
+      'products': [
+        for (final p in _orderedProducts) _productJson(p),
+        for (final p in _manualProducts) _productJson(p),
+      ],
       'orderedProductIds': [for (final p in _orderedProducts) p.id],
+      if (_manualBind.isNotEmpty)
+        'manualPages': {
+          for (final e in _manualBind.entries) e.key: e.value.toJson(),
+        },
       'excludedIds': _excludedIds.toList(),
       'mergeGroups': [for (final g in _mergeGroups) List<String>.from(g)],
       'itemOverrides': {
@@ -581,6 +588,34 @@ extension _MagazineProjectState on _PromoMagazineDialogState {
         PromoPriceTagStyle.none;
     _stampTransfer = s['stampAutoRemoveFromSource'] != false;
     _pageIndex = _jsonInt(s['pageIndex']) ?? 0;
+    _manualProducts.clear();
+    _manualBind.clear();
+    final savedBinds = _jsonMap(s['manualPages']);
+    _orderedProducts = [
+      for (final p in _orderedProducts)
+        if (!(p.id.startsWith('manual_') ||
+            (_itemOverrides[p.id]?.isManualItem ?? false)))
+          p
+        else
+          () {
+            _manualProducts.add(p);
+            return p;
+          }(),
+    ]..removeWhere((p) =>
+        p.id.startsWith('manual_') ||
+        (_itemOverrides[p.id]?.isManualItem ?? false));
+    for (final raw in (s['products'] as List? ?? const [])) {
+      final p = _productFromJson(raw);
+      if (p == null) continue;
+      final manual = p.id.startsWith('manual_') ||
+          (_itemOverrides[p.id]?.isManualItem ?? false);
+      if (!manual) continue;
+      if (_manualProducts.every((m) => m.id != p.id)) _manualProducts.add(p);
+    }
+    for (final p in _manualProducts) {
+      final bind = _ManualBind.fromJson(savedBinds[p.id]);
+      if (bind != null) _manualBind[p.id] = bind;
+    }
     _ensureKeys();
     _clampPageIndex();
   }

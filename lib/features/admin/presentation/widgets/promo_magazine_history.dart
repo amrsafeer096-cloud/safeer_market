@@ -35,6 +35,8 @@ class _MagazineHistorySnapshot {
     this.progSub = const {},
     this.programs = const [],
     this.products = const [],
+    this.manualProducts = const [],
+    this.manualBind = const {},
   });
 
   /// Cards as they were (prices included), shared by reference.
@@ -46,6 +48,8 @@ class _MagazineHistorySnapshot {
   final Set<int> hiddenPages;
   final Map<String, int> progPageOf;
   final Map<String, int> progSub;
+  final List<Product> manualProducts;
+  final Map<String, _ManualBind> manualBind;
 
   final List<String> orderedProductIds;
   final Set<String> excludedIds;

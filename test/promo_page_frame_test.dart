@@ -442,6 +442,34 @@ void main() {
       // Undo restores the history snapshot, which may predate the selection.
       await tester.tap(find.text('صنف رقم 0').first, warnIfMissed: false);
       await settle(3);
+      // Card 0 sits on the right, so the left edge has room to widen.
+      final side = find.byKey(ValueKey('card-side-$cardId-0'));
+      expect(side, findsOneWidget);
+      final sideBox = tester.getRect(find.byKey(ValueKey('flyer-card-$cardId')));
+      final sideDrag = await tester.startGesture(tester.getCenter(side));
+      await sideDrag.moveBy(const Offset(-36, 0));
+      await tester.pump();
+      await sideDrag.moveBy(const Offset(-24, 0));
+      await tester.pump();
+      final widened = tester.getRect(find.byKey(ValueKey('flyer-card-$cardId')));
+      expect(widened.height, closeTo(sideBox.height, 0.5));
+      expect(widened.top, closeTo(sideBox.top, 0.5));
+      expect(widened.right, closeTo(sideBox.right, 0.5));
+      expect(widened.width, greaterThan(sideBox.width + 20));
+      expect(find.textContaining('العرض:'), findsOneWidget);
+      await sideDrag.up();
+      await settle(3);
+      expect(
+        tester.getRect(find.byKey(ValueKey('flyer-card-$cardId'))).width,
+        closeTo(widened.width, 1),
+      );
+      await undo();
+      expect(
+        tester.getRect(find.byKey(ValueKey('flyer-card-$cardId'))),
+        sideBox,
+      );
+      await tester.tap(find.text('صنف رقم 0').first, warnIfMissed: false);
+      await settle(3);
       final before = card(0);
       final gesture = await tester.startGesture(tester.getCenter(handle));
       await gesture.moveBy(const Offset(-30, 0));

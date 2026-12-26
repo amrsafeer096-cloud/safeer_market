@@ -361,6 +361,7 @@ class PromoItemOverride {
     this.rectH,
     this.baseRefW,
     this.baseRefH,
+    this.isManualItem = false,
   });
 
   /// Absolute card box on the full page (fractions of page width / height).
@@ -374,6 +375,9 @@ class PromoItemOverride {
   /// Box the card content is laid out in at 100% (fractions of the page).
   final double? baseRefW;
   final double? baseRefH;
+
+  /// Studio-only card added with «إضافة صنف يدوي». Missing on older saves.
+  final bool isManualItem;
 
   bool get hasRect =>
       rectX != null &&
@@ -567,6 +571,7 @@ class PromoItemOverride {
     double? rectH,
     double? baseRefW,
     double? baseRefH,
+    bool? isManualItem,
     bool clearRect = false,
     bool clearShowCardFrame = false,
     bool clearPriceTag = false,
@@ -679,6 +684,7 @@ class PromoItemOverride {
       rectH: clearRect ? null : (rectH ?? this.rectH),
       baseRefW: clearRect ? null : (baseRefW ?? this.baseRefW),
       baseRefH: clearRect ? null : (baseRefH ?? this.baseRefH),
+      isManualItem: isManualItem ?? this.isManualItem,
     );
   }
 
@@ -754,6 +760,7 @@ class PromoItemOverride {
           'weightPriceRounding': weightPriceRounding.name,
         if (customImages.isNotEmpty)
           'customImagesB64': [for (final b in customImages) base64Encode(b)],
+        if (isManualItem) 'isManualItem': true,
       };
 
   factory PromoItemOverride.fromJson(Map<String, dynamic> json) {
@@ -871,6 +878,7 @@ class PromoItemOverride {
       rectH: _optFraction(json['rectH']),
       baseRefW: _optFraction(json['baseRefW']),
       baseRefH: _optFraction(json['baseRefH']),
+      isManualItem: json['isManualItem'] == true,
     );
   }
 
