@@ -44,6 +44,7 @@ import '../../domain/product_search_filter.dart';
 import '../providers/staff_session_providers.dart';
 import 'magazine_program_sources.dart';
 import 'magazine_program_sync.dart';
+import '../screens/shelf_labels_screen.dart';
 
 part 'promo_brand_zone_widgets.dart';
 part 'promo_color_picker.dart';
@@ -512,6 +513,14 @@ String _hexColor(Color color) {
   final rgb = color.toARGB32() & 0xFFFFFF;
   return '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
 }
+
+/// Same HSV picker the magazine studio uses, for other admin print screens.
+Future<Color?> showAdminHsvColorPicker(
+  BuildContext context, {
+  required Color initial,
+  String title = 'تخصيص درجة اللون',
+}) =>
+    showPromoColorPicker(context, initial: initial, title: title);
 
 /// Opens «إنشاء مجلة عروض». With [programs], pages come from those promo
 /// programs in that order (program 1's pages, then program 2's, …) and more
@@ -11474,6 +11483,21 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                           editingIndices,
                           savedIndices,
                         ),
+                        const SizedBox(height: 8),
+                        Tooltip(
+                          message: 'إنشاء ملصقات الرفوف لأصناف هذه المجلة',
+                          child: OutlinedButton.icon(
+                            key: const Key('studio-shelf-labels'),
+                            onPressed: _busy
+                                ? null
+                                : () => openShelfLabels(
+                                      context,
+                                      magazineState: _projectStateSnapshot(),
+                                    ),
+                            icon: const Icon(Icons.sell_outlined, size: 16),
+                            label: const Text('ملصقات الرفوف'),
+                          ),
+                        ),
                       ],
               ),
             ),
@@ -11533,6 +11557,16 @@ class _PromoMagazineDialogState extends State<_PromoMagazineDialog> {
                   _canUndo ? _undo : null),
               icon(Icons.redo_rounded, 'تقدم (Ctrl+Y)',
                   _canRedo ? _redo : null),
+              icon(
+                Icons.sell_outlined,
+                'إنشاء ملصقات الرفوف لأصناف هذه المجلة',
+                _busy
+                    ? null
+                    : () => openShelfLabels(
+                          context,
+                          magazineState: _projectStateSnapshot(),
+                        ),
+              ),
               icon(
                 Icons.keyboard_double_arrow_right_rounded,
                 'طي اللوحة',

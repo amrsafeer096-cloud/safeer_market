@@ -64,6 +64,7 @@ import '../widgets/prep_receipt_sheet.dart';
 import '../../data/promo_program_service.dart';
 import '../widgets/magazine_program_sources.dart';
 import '../widgets/promotional_magazine_generator.dart';
+import 'shelf_labels_screen.dart';
 import '../widgets/item_promo_program_dialog.dart';
 import '../widgets/promo_program_type_dialog.dart';
 import '../widgets/send_alternatives_sheet.dart';
@@ -1750,47 +1751,64 @@ class _SidebarMenu extends ConsumerWidget {
       width: isDesktop ? width : double.infinity,
       child: Material(
         color: palette.card,
-        child: ListView.builder(
-          itemCount: entries.length,
-          itemBuilder: (context, index) {
-            final entry = entries[index];
-            final isActive = activeMenu == entry.menu;
-            final icon = Icon(entry.icon,
-                color: isActive ? palette.accent : palette.muted);
-            return ListTile(
-              key: Key('admin-menu-${entry.menu}'),
-              leading: entry.menu == AdminMenu.support
-                  ? Badge(
-                      key: const Key('support-menu-badge'),
-                      isLabelVisible: supportUnread > 0,
-                      backgroundColor: Colors.red,
-                      label: Text(
-                        unreadLabel(supportUnread),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 11,
+        child: ListView(
+          children: [
+            for (final entry in entries) ...[
+              ListTile(
+                key: Key('admin-menu-${entry.menu}'),
+                leading: entry.menu == AdminMenu.support
+                    ? Badge(
+                        key: const Key('support-menu-badge'),
+                        isLabelVisible: supportUnread > 0,
+                        backgroundColor: Colors.red,
+                        label: Text(
+                          unreadLabel(supportUnread),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 11,
+                          ),
                         ),
-                      ),
-                      child: icon,
-                    )
-                  : icon,
-              title: Text(entry.label,
-                  style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: isActive ? palette.accent : palette.muted)),
-              selected: isActive,
-              selectedTileColor: palette.accent.withValues(alpha: 0.1),
-              onTap: () {
-                ref.read(adminMenuProvider.notifier).state = entry.menu;
-                ref.read(selectedOrderIdProvider.notifier).state =
-                    null; // تفريغ التحديد
-                if (!isDesktop) {
-                  Navigator.pop(context); // قفل الـ Drawer في الموبايل
-                }
-              },
-            );
-          },
+                        child: Icon(entry.icon,
+                            color: activeMenu == entry.menu
+                                ? palette.accent
+                                : palette.muted),
+                      )
+                    : Icon(entry.icon,
+                        color: activeMenu == entry.menu
+                            ? palette.accent
+                            : palette.muted),
+                title: Text(entry.label,
+                    style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: activeMenu == entry.menu
+                            ? palette.accent
+                            : palette.muted)),
+                selected: activeMenu == entry.menu,
+                selectedTileColor: palette.accent.withValues(alpha: 0.1),
+                onTap: () {
+                  ref.read(adminMenuProvider.notifier).state = entry.menu;
+                  ref.read(selectedOrderIdProvider.notifier).state =
+                      null; // تفريغ التحديد
+                  if (!isDesktop) {
+                    Navigator.pop(context); // قفل الـ Drawer في الموبايل
+                  }
+                },
+              ),
+              if (entry.menu == AdminMenu.promotions)
+                ListTile(
+                  key: const Key('admin-menu-shelf-labels'),
+                  leading: Icon(Icons.sell_outlined, color: palette.muted),
+                  title: Text('ملصقات الرفوف',
+                      style: TextStyle(
+                          fontWeight: FontWeight.bold, color: palette.muted)),
+                  onTap: () {
+                    if (!isDesktop) Navigator.pop(context);
+                    openShelfLabels(context);
+                  },
+                ),
+            ],
+          ],
         ),
       ),
     );
@@ -1837,6 +1855,12 @@ class _PromoProgramsView extends StatelessWidget {
                 onPressed: () => showItemPromoProgramDialog(context),
                 icon: const Icon(Icons.qr_code_2_rounded),
                 label: const Text('ترويج صنف'),
+              ),
+              FilledButton.tonalIcon(
+                key: const Key('promo-programs-shelf-labels'),
+                onPressed: () => openShelfLabels(context),
+                icon: const Icon(Icons.sell_outlined),
+                label: const Text('ملصقات الرفوف'),
               ),
             ],
           ),
@@ -5856,6 +5880,17 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                       : 'إنشاء مجلة عروض ($selectedCount)',
                 ),
               ),
+              if (ref
+                  .watch(staffAllowedMenusProvider)
+                  .contains(AdminMenu.promotions)) ...[
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  key: const Key('admin-shelf-labels'),
+                  onPressed: () => openShelfLabels(context),
+                  icon: const Icon(Icons.sell_outlined, size: 18),
+                  label: const Text('ملصقات الرفوف'),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 16),
