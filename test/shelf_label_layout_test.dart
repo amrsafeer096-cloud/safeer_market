@@ -27,6 +27,25 @@ void main() {
     expect(eight.tagHmm / 10, closeTo(6.8, 0.4));
   });
 
+  test('custom 5 × 4 cm fits 18 complete tags on A4', () {
+    final grid = shelfSheetGrid(
+      preset: ShelfSizePreset.custom,
+      customWidthCm: 5,
+      customHeightCm: 4,
+      header: true,
+    );
+    expect(grid.cols, 3);
+    expect(grid.rows, 6);
+    expect(grid.perSheet, 18);
+    expect(grid.tagWmm, closeTo(50, 0.05));
+    expect(grid.tagHmm, closeTo(40, 0.05));
+    final bottom = grid.originYmm +
+        grid.rows * grid.tagHmm +
+        (grid.rows - 1) * grid.gapMm;
+    expect(bottom, lessThanOrEqualTo(shelfA4HeightMm - shelfMarginMm + 0.05));
+    expect(grid.originYmm, greaterThanOrEqualTo(shelfMarginMm + shelfHeaderMm - 0.05));
+  });
+
   test('custom 8 × 5 cm computes a fitting grid', () {
     final grid = shelfSheetGrid(
       preset: ShelfSizePreset.custom,

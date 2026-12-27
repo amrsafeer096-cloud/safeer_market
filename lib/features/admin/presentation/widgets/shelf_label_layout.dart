@@ -39,7 +39,8 @@ class ShelfSheetGrid {
 const shelfA4WidthMm = 210.0;
 const shelfA4HeightMm = 297.0;
 const shelfMarginMm = 6.0;
-const shelfGapMm = 2.5;
+const shelfHeaderMm = 7.0;
+const shelfGapMm = 2.0;
 
 /// Fits [preset] on A4. Custom sizes are clamped to the printable area and
 /// the column / row counts are computed from the requested centimetres.
@@ -49,7 +50,7 @@ ShelfSheetGrid shelfSheetGrid({
   double customHeightCm = 5,
   bool header = false,
 }) {
-  final top = header ? 11.0 : shelfMarginMm;
+  final top = header ? shelfMarginMm + shelfHeaderMm : shelfMarginMm;
   final printableW = shelfA4WidthMm - shelfMarginMm * 2;
   final printableH = shelfA4HeightMm - top - shelfMarginMm;
 
@@ -60,13 +61,19 @@ ShelfSheetGrid shelfSheetGrid({
   if (preset == ShelfSizePreset.custom) {
     tagW = (customWidthCm * 10).clamp(30.0, printableW);
     tagH = (customHeightCm * 10).clamp(28.0, printableH);
-    cols = ((printableW + shelfGapMm) / (tagW + shelfGapMm)).floor().clamp(1, 6);
-    rows = ((printableH + shelfGapMm) / (tagH + shelfGapMm)).floor().clamp(1, 10);
-    // Shrink the tag if the requested size cannot sit in the computed grid.
-    final fitW = (printableW - (cols - 1) * shelfGapMm) / cols;
-    final fitH = (printableH - (rows - 1) * shelfGapMm) / rows;
-    if (tagW > fitW) tagW = fitW;
-    if (tagH > fitH) tagH = fitH;
+    cols = ((printableW + shelfGapMm) / (tagW + shelfGapMm)).floor().clamp(1, 8);
+    rows = ((printableH + shelfGapMm) / (tagH + shelfGapMm)).floor().clamp(1, 12);
+    // Keep the requested centimetres. Shrink only when one tag cannot fit.
+    if (tagW > printableW) tagW = printableW;
+    if (tagH > printableH) tagH = printableH;
+    final gridW = cols * tagW + (cols - 1) * shelfGapMm;
+    final gridH = rows * tagH + (rows - 1) * shelfGapMm;
+    if (gridW > printableW + 0.05) {
+      tagW = (printableW - (cols - 1) * shelfGapMm) / cols;
+    }
+    if (gridH > printableH + 0.05) {
+      tagH = (printableH - (rows - 1) * shelfGapMm) / rows;
+    }
   } else {
     cols = preset.cols;
     rows = preset.rows;

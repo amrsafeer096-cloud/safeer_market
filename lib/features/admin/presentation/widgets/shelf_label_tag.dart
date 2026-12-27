@@ -58,6 +58,15 @@ class ShelfTagStyle {
     required this.showBarcode,
     required this.showDate,
     required this.compact,
+    this.imageScale = 1,
+    this.titleScale = 1,
+    this.titleBold = true,
+    this.titleLines = 2,
+    this.offerScale = 1,
+    this.oldPriceScale = 1,
+    this.logoScale = 1,
+    this.badgeScale = 1,
+    this.logoBytes,
   });
 
   final ShelfTagTemplate template;
@@ -68,6 +77,15 @@ class ShelfTagStyle {
   final bool showBarcode;
   final bool showDate;
   final bool compact;
+  final double imageScale;
+  final double titleScale;
+  final bool titleBold;
+  final int titleLines;
+  final double offerScale;
+  final double oldPriceScale;
+  final double logoScale;
+  final double badgeScale;
+  final Uint8List? logoBytes;
 }
 
 /// Printable shelf talker. [compact] stacks photo above the title (3-col).
@@ -95,49 +113,59 @@ class ShelfLabelTag extends StatelessWidget {
         borderRadius: BorderRadius.circular(6),
         border: Border.all(color: palette.border, width: 0.8),
       ),
-      child: Column(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _header(palette),
           Expanded(
             child: Padding(
               padding: EdgeInsets.fromLTRB(
-                style.compact ? 5 : 7,
-                4,
-                style.compact ? 5 : 7,
-                3,
+                style.compact ? 3 : 6,
+                2,
+                style.compact ? 3 : 6,
+                2,
               ),
               child: style.compact ? _vertical(palette) : _horizontal(palette),
             ),
           ),
           _footer(palette),
         ],
+        ),
       ),
     );
   }
 
   Widget _header(_TagPalette palette) {
+    final logoH = ((style.compact ? 18.0 : 22.0) * style.logoScale).clamp(12.0, 42.0);
+    final darkHeader = palette.header.computeLuminance() < 0.55;
     return Container(
-      height: style.compact ? 16 : 20,
-      padding: const EdgeInsets.symmetric(horizontal: 6),
+      height: (style.showLogo ? logoH + 4 : (style.compact ? 14.0 : 18.0)),
+      padding: const EdgeInsets.symmetric(horizontal: 4),
       color: palette.header,
       child: Row(
         children: [
-          Text(
-            'عرض خاص',
-            style: TextStyle(
-              color: palette.headerText,
-              fontWeight: FontWeight.w900,
-              fontSize: style.compact ? 8 : 10,
-              height: 1,
+          Flexible(
+            child: Text(
+              'عرض خاص',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: palette.headerText,
+                fontWeight: FontWeight.w900,
+                fontSize: style.compact ? 8 : 10,
+                height: 1,
+              ),
             ),
           ),
-          const Spacer(),
+          const SizedBox(width: 4),
           if (style.showDate && (data.validUntil ?? '').isNotEmpty)
-            Padding(
-              padding: const EdgeInsetsDirectional.only(end: 4),
+            Flexible(
               child: Text(
                 data.validUntil!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: palette.headerText.withValues(alpha: 0.9),
                   fontSize: style.compact ? 7 : 8,
@@ -146,19 +174,49 @@ class ShelfLabelTag extends StatelessWidget {
                 ),
               ),
             ),
-          if (style.showLogo)
-            AppLogo(size: style.compact ? 12 : 15, fallbackColor: palette.headerText),
+          if (style.showLogo) ...[
+            const SizedBox(width: 4),
+            _logo(logoH, darkHeader, palette.headerText),
+          ],
         ],
       ),
     );
   }
 
+  Widget _logo(double height, bool darkHeader, Color fallback) {
+    final bytes = style.logoBytes;
+    final image = bytes != null && bytes.isNotEmpty
+        ? Image.memory(bytes, fit: BoxFit.contain, gaplessPlayback: true)
+        : Image.asset(
+            AppLogo.assetPath,
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.high,
+            gaplessPlayback: true,
+            errorBuilder: (_, __, ___) => Icon(
+              Icons.storefront_rounded,
+              size: height * 0.8,
+              color: fallback,
+            ),
+          );
+    return Container(
+      height: height,
+      width: height * 1.15,
+      padding: const EdgeInsets.all(1),
+      decoration: BoxDecoration(
+        color: darkHeader ? Colors.white : Colors.transparent,
+        borderRadius: BorderRadius.circular(3),
+      ),
+      child: image,
+    );
+  }
+
   Widget _horizontal(_TagPalette palette) {
+    final photoW = ((style.compact ? 46.0 : 62.0) * style.imageScale).clamp(24.0, 120.0);
     return Row(
       children: [
         if (data.showImage) ...[
-          _photo(palette, style.compact ? 46 : 62),
-          const SizedBox(width: 6),
+          _photo(palette, photoW),
+          const SizedBox(width: 4),
         ],
         Expanded(child: _copy(palette)),
       ],
@@ -166,11 +224,12 @@ class ShelfLabelTag extends StatelessWidget {
   }
 
   Widget _vertical(_TagPalette palette) {
+    final photoFlex = (5 * style.imageScale).round().clamp(2, 9);
     return Column(
       children: [
         if (data.showImage) ...[
-          Expanded(flex: 5, child: _photo(palette, double.infinity)),
-          const SizedBox(height: 3),
+          Expanded(flex: photoFlex, child: _photo(palette, double.infinity)),
+          const SizedBox(height: 2),
         ],
         Expanded(flex: 6, child: _copy(palette)),
       ],
@@ -244,18 +303,31 @@ class ShelfLabelTag extends StatelessWidget {
         Expanded(
           child: Text(
             data.title,
-            maxLines: 2,
+            maxLines: style.titleLines.clamp(1, 3),
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.right,
             style: TextStyle(
               color: palette.title,
-              fontWeight: FontWeight.w800,
-              fontSize: style.compact ? 9 : 11.5,
-              height: 1.15,
+              fontWeight: style.titleBold ? FontWeight.w800 : FontWeight.w500,
+              fontSize: (style.compact ? 9.0 : 11.5) * style.titleScale,
+              height: 1.1,
             ),
           ),
         ),
-        _priceBlock(palette),
+        Flexible(
+          child: LayoutBuilder(
+            builder: (context, box) {
+              return FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.bottomCenter,
+                child: SizedBox(
+                  width: box.maxWidth,
+                  child: _priceBlock(palette),
+                ),
+              );
+            },
+          ),
+        ),
       ],
     );
   }
@@ -270,14 +342,18 @@ class ShelfLabelTag extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (_showOld)
-                Text(
-                  data.oldPrice!.toStringAsFixed(2),
-                  style: TextStyle(
-                    color: palette.muted,
-                    fontSize: style.compact ? 8 : 10,
-                    decoration: TextDecoration.lineThrough,
-                    fontWeight: FontWeight.w700,
-                    height: 1,
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    data.oldPrice!.toStringAsFixed(2),
+                    style: TextStyle(
+                      color: palette.muted,
+                      fontSize: (style.compact ? 8.0 : 10.0) * style.oldPriceScale,
+                      decoration: TextDecoration.lineThrough,
+                      fontWeight: FontWeight.w700,
+                      height: 1,
+                    ),
                   ),
                 ),
               if (save != null)
@@ -292,7 +368,7 @@ class ShelfLabelTag extends StatelessWidget {
                     save,
                     style: TextStyle(
                       color: palette.saveFg,
-                      fontSize: style.compact ? 7 : 8.5,
+                      fontSize: (style.compact ? 7.0 : 8.5) * style.badgeScale,
                       fontWeight: FontWeight.w800,
                       height: 1.1,
                     ),
@@ -310,6 +386,7 @@ class ShelfLabelTag extends StatelessWidget {
               color: palette.price,
               highlight: palette.priceBg,
               compact: style.compact,
+              scale: style.offerScale,
             ),
           ),
         ),
@@ -346,7 +423,7 @@ class ShelfLabelTag extends StatelessWidget {
               weight,
               style: TextStyle(
                 color: palette.footerText,
-                fontSize: style.compact ? 7 : 8.5,
+                fontSize: (style.compact ? 7.0 : 8.5) * style.badgeScale,
                 fontWeight: FontWeight.w800,
                 height: 1,
               ),
@@ -380,12 +457,14 @@ class _OfferPrice extends StatelessWidget {
     required this.color,
     required this.highlight,
     required this.compact,
+    required this.scale,
   });
 
   final double value;
   final Color color;
   final Color? highlight;
   final bool compact;
+  final double scale;
 
   @override
   Widget build(BuildContext context) {
@@ -400,7 +479,7 @@ class _OfferPrice extends StatelessWidget {
           style: TextStyle(
             color: color,
             fontWeight: FontWeight.w900,
-            fontSize: compact ? 16 : 22,
+            fontSize: (compact ? 16.0 : 22.0) * scale,
             height: 0.9,
           ),
         ),
@@ -414,7 +493,7 @@ class _OfferPrice extends StatelessWidget {
                 style: TextStyle(
                   color: color,
                   fontWeight: FontWeight.w900,
-                  fontSize: compact ? 8 : 10,
+                  fontSize: (compact ? 8.0 : 10.0) * scale,
                   height: 1,
                 ),
               ),
@@ -423,7 +502,7 @@ class _OfferPrice extends StatelessWidget {
                 style: TextStyle(
                   color: color,
                   fontWeight: FontWeight.w800,
-                  fontSize: compact ? 7 : 8,
+                  fontSize: (compact ? 7.0 : 8.0) * scale,
                   height: 1,
                 ),
               ),

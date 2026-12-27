@@ -3,10 +3,12 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 
 import '../../../../core/web/web_file_download.dart';
 import '../../../../core/web/web_image_paste.dart';
@@ -17,6 +19,8 @@ import '../../domain/product_search_filter.dart';
 import '../widgets/magazine_program_sources.dart';
 import '../widgets/magazine_shelf_mapper.dart';
 import '../widgets/promotional_magazine_generator.dart';
+import '../../../../core/widgets/app_logo.dart';
+import '../../../home/presentation/widgets/product_image.dart';
 import '../widgets/shelf_label_layout.dart';
 import '../widgets/shelf_label_tag.dart';
 
@@ -141,9 +145,14 @@ enum _ShelfSort { pages, alpha, price }
 class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
   static const _pageW = 794.0;
   static const _pageH = 1123.0;
-  static const _captureRatio = 2.5;
+  static const _captureRatio = 3.0;
 
   final _search = TextEditingController();
+  final _pagesScroll = ScrollController();
+  final _itemsScroll = ScrollController();
+  final _settingsScroll = ScrollController();
+  final _previewV = ScrollController();
+  final _previewH = ScrollController();
   final _customW = TextEditingController(text: '8');
   final _customH = TextEditingController(text: '5');
   final _dateText = TextEditingController();
@@ -170,7 +179,19 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
   Map<String, dynamic>? _magazineState;
   var _sort = _ShelfSort.pages;
   var _sheetIndex = 0;
-  var _zoom = 0; // 0 fit, 1 100%, 2 125%
+  var _zoom = 0; // 0 fit, otherwise percent: 100 / 125 / 150 / 200
+  var _pagesOpen = true;
+  var _sizesOpen = true;
+  var _imageScale = 1.0;
+  var _titleScale = 1.0;
+  var _titleBold = true;
+  var _titleLines = 2;
+  var _offerScale = 1.0;
+  var _oldPriceScale = 1.0;
+  var _logoScale = 1.0;
+  var _badgeScale = 1.0;
+  Uint8List? _logoBytes;
+  var _exportCancelled = false;
   String? _editingId;
   String? _progress;
   var _exporting = false;
@@ -197,6 +218,11 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
     _customW.dispose();
     _customH.dispose();
     _dateText.dispose();
+    _pagesScroll.dispose();
+    _itemsScroll.dispose();
+    _settingsScroll.dispose();
+    _previewV.dispose();
+    _previewH.dispose();
     super.dispose();
   }
 
@@ -646,6 +672,26 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
     old.dispose();
   }
 
+  ShelfTagStyle _tagStyle({required bool compact}) => ShelfTagStyle(
+        template: _template,
+        accent: _accent,
+        showOldPrice: _showOld,
+        savings: _savings,
+        showLogo: _showLogo,
+        showBarcode: _showBarcode,
+        showDate: _showDate,
+        compact: compact,
+        imageScale: _imageScale,
+        titleScale: _titleScale,
+        titleBold: _titleBold,
+        titleLines: _titleLines,
+        offerScale: _offerScale,
+        oldPriceScale: _oldPriceScale,
+        logoScale: _logoScale,
+        badgeScale: _badgeScale,
+        logoBytes: _logoBytes,
+      );
+
   ShelfTagData _tagData(_ShelfItem item) {
     final date = _showDate ? _dateText.text.trim() : '';
     return ShelfTagData(
@@ -682,7 +728,7 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
             children: [
               if (_sheetHeader)
                 Positioned(
-                  top: 8,
+                  top: shelfMarginMm * mm,
                   left: 16,
                   right: 16,
                   child: Text(
@@ -712,16 +758,7 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
                           : () => unawaited(_editItem(slots[i]!)),
                       child: ShelfLabelTag(
                         data: _tagData(slots[i]!),
-                        style: ShelfTagStyle(
-                          template: _template,
-                          accent: _accent,
-                          showOldPrice: _showOld,
-                          savings: _savings,
-                          showLogo: _showLogo,
-                          showBarcode: _showBarcode,
-                          showDate: _showDate,
-                          compact: grid.cols >= 3,
-                        ),
+                        style: _tagStyle(compact: grid.cols >= 3),
                       ),
                     ),
                   ),
@@ -741,9 +778,38 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
     );
   }
 
+  Future<void> _precacheSheet(List<_ShelfItem?> slots) async {
+    if (!mounted) return;
+    await precacheImage(const AssetImage(AppLogo.assetPath), context);
+    final customLogo = _logoBytes;
+    if (customLogo != null && customLogo.isNotEmpty) {
+      await precacheImage(MemoryImage(customLogo), context);
+    }
+    final urls = <String>{};
+    for (final item in slots.whereType<_ShelfItem>()) {
+      urls.addAll(item.imageUrls);
+      final single = item.imageUrl?.trim() ?? '';
+      if (single.isNotEmpty) urls.add(single);
+    }
+    for (final url in urls) {
+      if (!mounted) return;
+      final provider = ProductImage.cachedProvider(
+        url,
+        width: 220,
+        devicePixelRatio: _captureRatio,
+      );
+      if (provider == null) continue;
+      try {
+        await precacheImage(provider, context);
+      } catch (_) {}
+    }
+  }
+
   Future<Uint8List?> _captureSheet(int index) async {
     final sheets = _sheets;
     if (index < 0 || index >= sheets.length) return null;
+    await _precacheSheet(sheets[index]);
+    if (!mounted) return null;
     final overlay = Overlay.of(context);
     final key = GlobalKey();
     final entry = OverlayEntry(
@@ -778,45 +844,186 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
     }
   }
 
-  Future<void> _exportPdf() async {
+  Future<Uint8List?> _buildPdf(List<int> indices) async {
+    if (indices.isEmpty) return null;
+    final doc = pw.Document();
+    for (var n = 0; n < indices.length; n++) {
+      if (!mounted || _exportCancelled) return null;
+      final i = indices[n];
+      setState(
+        () => _progress = 'جاري تجهيز ورقة ${n + 1} من ${indices.length}...',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 16));
+      final png = await _captureSheet(i);
+      if (_exportCancelled) return null;
+      if (png == null) continue;
+      final image = pw.MemoryImage(png);
+      doc.addPage(
+        pw.Page(
+          pageFormat: PdfPageFormat.a4,
+          margin: pw.EdgeInsets.zero,
+          build: (_) => pw.SizedBox(
+            width: PdfPageFormat.a4.width,
+            height: PdfPageFormat.a4.height,
+            child: pw.Image(image, fit: pw.BoxFit.fill),
+          ),
+        ),
+      );
+    }
+    if (_exportCancelled) return null;
+    setState(() => _progress = 'جاري حفظ PDF...');
+    return Uint8List.fromList(await doc.save());
+  }
+
+  Future<void> _exportPdf() => _openOutputDialog(preferPrint: false);
+
+  Future<void> _printA4() => _openOutputDialog(preferPrint: true);
+
+  Future<void> _openOutputDialog({required bool preferPrint}) async {
     final sheets = _sheets;
     if (sheets.isEmpty || _exporting) return;
+    final current = _sheetIndex.clamp(0, sheets.length - 1);
+    var scope = 'current';
+    final fromCtrl = TextEditingController(text: '1');
+    final toCtrl = TextEditingController(text: '${sheets.length}');
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            key: const Key('shelf-output-dialog'),
+            title: Text(preferPrint ? 'طباعة A4' : 'تصدير PDF للطباعة A4'),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  RadioGroup<String>(
+                    groupValue: scope,
+                    onChanged: (v) => setLocal(() => scope = v ?? scope),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        RadioListTile<String>(
+                          dense: true,
+                          title: Text('الورقة الحالية فقط (ورقة ${current + 1})'),
+                          value: 'current',
+                        ),
+                        RadioListTile<String>(
+                          dense: true,
+                          title: Text(
+                            'كل الأوراق (${sheets.length} ورقة — ${_printTags.length} ملصق)',
+                          ),
+                          value: 'all',
+                        ),
+                        const RadioListTile<String>(
+                          dense: true,
+                          title: Text('نطاق أوراق محدد'),
+                          value: 'range',
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (scope == 'range')
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: fromCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'من ورقة',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: toCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'إلى ورقة',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('إلغاء'),
+              ),
+              OutlinedButton(
+                key: const Key('shelf-download-pdf'),
+                onPressed: () => Navigator.pop(ctx, 'pdf:$scope'),
+                child: const Text('تحميل ملف PDF'),
+              ),
+              FilledButton(
+                key: const Key('shelf-print-now'),
+                onPressed: () => Navigator.pop(ctx, 'print:$scope'),
+                child: const Text('طباعة الآن'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    final from = int.tryParse(fromCtrl.text.trim()) ?? 1;
+    final to = int.tryParse(toCtrl.text.trim()) ?? sheets.length;
+    fromCtrl.dispose();
+    toCtrl.dispose();
+    if (choice == null || !mounted) return;
+    final parts = choice.split(':');
+    final action = parts.first;
+    final picked = parts.length > 1 ? parts[1] : 'current';
+    final indices = <int>[];
+    if (picked == 'all') {
+      indices.addAll([for (var i = 0; i < sheets.length; i++) i]);
+    } else if (picked == 'range') {
+      final start = from.clamp(1, sheets.length);
+      final end = to.clamp(1, sheets.length);
+      final lo = start < end ? start : end;
+      final hi = start < end ? end : start;
+      for (var n = lo; n <= hi; n++) {
+        indices.add(n - 1);
+      }
+    } else {
+      indices.add(current);
+    }
+    await _emitPdf(indices, printNow: action == 'print');
+  }
+
+  Future<void> _emitPdf(List<int> indices, {required bool printNow}) async {
+    if (indices.isEmpty || _exporting) return;
     setState(() {
       _exporting = true;
-      _progress = 'جاري تجهيز ورقة 1 من ${sheets.length}...';
+      _exportCancelled = false;
+      _progress = 'جاري تجهيز ورقة 1 من ${indices.length}...';
     });
     try {
-      final doc = pw.Document();
-      for (var i = 0; i < sheets.length; i++) {
-        if (!mounted) return;
-        setState(() => _progress = 'جاري تجهيز ورقة ${i + 1} من ${sheets.length}...');
-        await Future<void>.delayed(const Duration(milliseconds: 16));
-        final png = await _captureSheet(i);
-        if (png == null) continue;
-        final image = pw.MemoryImage(png);
-        doc.addPage(
-          pw.Page(
-            pageFormat: PdfPageFormat.a4,
-            margin: pw.EdgeInsets.zero,
-            build: (_) => pw.SizedBox(
-              width: PdfPageFormat.a4.width,
-              height: PdfPageFormat.a4.height,
-              child: pw.Image(image, fit: pw.BoxFit.fill),
-            ),
-          ),
+      final bytes = await _buildPdf(indices);
+      if (bytes == null || !mounted) return;
+      if (printNow) {
+        await Printing.layoutPdf(
+          onLayout: (_) async => bytes,
+          name: 'safeer_shelf_labels_a4.pdf',
+          format: PdfPageFormat.a4,
+        );
+      } else {
+        await downloadBytesToDevice(
+          bytes,
+          filename: 'safeer-shelf-labels.pdf',
+          mimeType: 'application/pdf',
         );
       }
-      setState(() => _progress = 'جاري حفظ PDF...');
-      final bytes = await doc.save();
-      await downloadBytesToDevice(
-        Uint8List.fromList(bytes),
-        filename: 'safeer-shelf-labels.pdf',
-        mimeType: 'application/pdf',
-      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذّر تصدير PDF: $e')),
+          SnackBar(content: Text('تعذّر تجهيز الطباعة: $e')),
         );
       }
     } finally {
@@ -865,14 +1072,21 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
         appBar: AppBar(
           title: const Text('ملصقات الرفوف'),
           actions: [
-            TextButton.icon(
+            IconButton(
               key: const Key('shelf-export-png'),
+              tooltip: 'تصدير الورقة PNG',
               onPressed: sheets.isEmpty || _exporting ? null : _exportPng,
               icon: const Icon(Icons.image_outlined),
-              label: const Text('تصدير هذه الورقة PNG'),
             ),
             const SizedBox(width: 6),
             FilledButton.icon(
+              key: const Key('shelf-print-a4'),
+              onPressed: sheets.isEmpty || _exporting ? null : _printA4,
+              icon: const Icon(Icons.print_rounded),
+              label: const Text('طباعة A4'),
+            ),
+            const SizedBox(width: 6),
+            FilledButton.tonalIcon(
               key: const Key('shelf-export-pdf'),
               onPressed: sheets.isEmpty || _exporting ? null : _exportPdf,
               icon: const Icon(Icons.picture_as_pdf_outlined),
@@ -906,6 +1120,14 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
                           const CircularProgressIndicator(),
                           const SizedBox(height: 10),
                           Text(_progress ?? 'جاري التحميل…'),
+                          if (_exporting) ...[
+                            const SizedBox(height: 8),
+                            TextButton(
+                              key: const Key('shelf-export-cancel'),
+                              onPressed: () => setState(() => _exportCancelled = true),
+                              child: const Text('إلغاء'),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -918,10 +1140,76 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
     );
   }
 
-  Widget _controls() {
-    return ListView(
-      padding: const EdgeInsets.all(12),
+  Future<void> _pickLogo() async {
+    final file = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+    );
+    if (file == null) return;
+    final bytes = await file.readAsBytes();
+    if (bytes.isEmpty || !mounted) return;
+    setState(() {
+      _logoBytes = bytes;
+      _showLogo = true;
+    });
+  }
+
+  void _resetSizes() {
+    setState(() {
+      _imageScale = 1;
+      _titleScale = 1;
+      _titleBold = true;
+      _titleLines = 2;
+      _offerScale = 1;
+      _oldPriceScale = 1;
+      _logoScale = 1;
+      _badgeScale = 1;
+    });
+  }
+
+  Widget _scaleSlider({
+    required String label,
+    required String keyName,
+    required double value,
+    required double min,
+    required double max,
+    required ValueChanged<double> onChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Row(
+          children: [
+            Expanded(child: Text(label, style: const TextStyle(fontSize: 13))),
+            Text(
+              '${(value * 100).round()}%',
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+            ),
+          ],
+        ),
+        Slider(
+          key: Key(keyName),
+          value: value.clamp(min, max),
+          min: min,
+          max: max,
+          onChanged: (v) => setState(() => onChanged(v)),
+        ),
+      ],
+    );
+  }
+
+  Widget _controls() {
+    return Scrollbar(
+      controller: _settingsScroll,
+      thumbVisibility: true,
+      interactive: true,
+      child: SingleChildScrollView(
+        key: const Key('shelf-settings-scroll'),
+        controller: _settingsScroll,
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 32),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
         FilledButton.icon(
           key: const Key('shelf-pick-programs'),
           onPressed: _loading ? null : _pickPrograms,
@@ -1113,11 +1401,31 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
           ],
         ),
         SwitchListTile(
+          key: const Key('shelf-show-logo'),
           dense: true,
           contentPadding: EdgeInsets.zero,
           title: const Text('إظهار شعار سفير'),
           value: _showLogo,
           onChanged: (v) => setState(() => _showLogo = v),
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: Wrap(
+            spacing: 4,
+            children: [
+              TextButton.icon(
+                key: const Key('shelf-change-logo'),
+                onPressed: _pickLogo,
+                icon: const Icon(Icons.image_outlined, size: 16),
+                label: const Text('تغيير الشعار'),
+              ),
+              if (_logoBytes != null)
+                TextButton(
+                  onPressed: () => setState(() => _logoBytes = null),
+                  child: const Text('استعادة الشعار'),
+                ),
+            ],
+          ),
         ),
         SwitchListTile(
           dense: true,
@@ -1189,7 +1497,106 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
             ),
           ],
         ),
-      ],
+        const SizedBox(height: 10),
+        InkWell(
+          key: const Key('shelf-sizes-toggle'),
+          onTap: () => setState(() => _sizesOpen = !_sizesOpen),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'أحجام العناصر داخل الملصق',
+                    style: TextStyle(fontWeight: FontWeight.w900),
+                  ),
+                ),
+                Icon(_sizesOpen ? Icons.expand_less : Icons.expand_more),
+              ],
+            ),
+          ),
+        ),
+        if (_sizesOpen) ...[
+          _scaleSlider(
+            label: 'حجم صورة المنتج',
+            keyName: 'shelf-scale-image',
+            value: _imageScale,
+            min: 0.5,
+            max: 1.8,
+            onChanged: (v) => _imageScale = v,
+          ),
+          _scaleSlider(
+            label: 'حجم خط الوصف',
+            keyName: 'shelf-scale-title',
+            value: _titleScale,
+            min: 0.6,
+            max: 1.8,
+            onChanged: (v) => _titleScale = v,
+          ),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('عريض (Bold)'),
+            value: _titleBold,
+            onChanged: (v) => setState(() => _titleBold = v),
+          ),
+          const Text('عدد السطور'),
+          Wrap(
+            spacing: 6,
+            children: [
+              for (final n in const [1, 2, 3])
+                ChoiceChip(
+                  key: Key('shelf-title-lines-$n'),
+                  label: Text('$n'),
+                  selected: _titleLines == n,
+                  onSelected: (_) => setState(() => _titleLines = n),
+                ),
+            ],
+          ),
+          _scaleSlider(
+            label: 'حجم سعر العرض',
+            keyName: 'shelf-scale-offer',
+            value: _offerScale,
+            min: 0.6,
+            max: 2.0,
+            onChanged: (v) => _offerScale = v,
+          ),
+          _scaleSlider(
+            label: 'حجم السعر قبل العرض',
+            keyName: 'shelf-scale-old',
+            value: _oldPriceScale,
+            min: 0.6,
+            max: 1.8,
+            onChanged: (v) => _oldPriceScale = v,
+          ),
+          _scaleSlider(
+            label: 'حجم شعار سفير',
+            keyName: 'shelf-scale-logo',
+            value: _logoScale,
+            min: 0.6,
+            max: 2.0,
+            onChanged: (v) => _logoScale = v,
+          ),
+          _scaleSlider(
+            label: 'حجم شارة التوفير والوزن',
+            keyName: 'shelf-scale-badge',
+            value: _badgeScale,
+            min: 0.6,
+            max: 1.6,
+            onChanged: (v) => _badgeScale = v,
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              key: const Key('shelf-reset-sizes'),
+              onPressed: _resetSizes,
+              child: const Text('إعادة ضبط الأحجام'),
+            ),
+          ),
+        ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -1224,48 +1631,110 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
                     : () => setState(() => _sheetIndex = safeSheet + 1),
                 child: const Text('التالي'),
               ),
-              SegmentedButton<int>(
-                segments: const [
-                  ButtonSegment(value: 0, label: Text('ملاءمة')),
-                  ButtonSegment(value: 1, label: Text('100%')),
-                  ButtonSegment(value: 2, label: Text('125%')),
-                ],
-                selected: {_zoom},
-                onSelectionChanged: (v) => setState(() => _zoom = v.first),
-              ),
+              for (final zoom in const [0, 100, 125, 150, 200])
+                ChoiceChip(
+                  key: Key('shelf-zoom-$zoom'),
+                  label: Text(zoom == 0 ? 'ملاءمة' : '$zoom%'),
+                  selected: _zoom == zoom,
+                  onSelected: (_) => setState(() => _zoom = zoom),
+                ),
             ],
           ),
         ),
         Expanded(
           child: sheets.isEmpty
               ? const Center(child: Text('لا توجد ملصقات للعرض'))
-              : LayoutBuilder(
-                  builder: (context, box) {
-                    final fit = (box.maxWidth / _pageW)
-                        .clamp(0.2, box.maxHeight / _pageH);
-                    final scale = switch (_zoom) {
-                      1 => 1.0,
-                      2 => 1.25,
-                      _ => fit,
-                    };
-                    return InteractiveViewer(
-                      minScale: 0.4,
-                      maxScale: 2,
-                      child: Center(
-                        child: Transform.scale(
-                          scale: scale,
-                          child: _sheet(
-                            sheets[safeSheet],
-                            safeSheet,
-                            sheets.length,
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
+              : _previewSheet(sheets[safeSheet], safeSheet, sheets.length),
         ),
       ],
+    );
+  }
+
+  Widget _sheetCard(List<_ShelfItem?> slots, int sheetNo, int sheetCount) {
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        boxShadow: [
+          BoxShadow(
+            color: Color(0x33000000),
+            blurRadius: 18,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: _sheet(slots, sheetNo, sheetCount),
+    );
+  }
+
+  Widget _previewSheet(List<_ShelfItem?> slots, int sheetNo, int sheetCount) {
+    final card = _sheetCard(slots, sheetNo, sheetCount);
+    if (_zoom == 0) {
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: Center(
+          child: AspectRatio(
+            key: const Key('shelf-a4-fit'),
+            aspectRatio: shelfA4WidthMm / shelfA4HeightMm,
+            child: FittedBox(
+              fit: BoxFit.contain,
+              child: card,
+            ),
+          ),
+        ),
+      );
+    }
+    final scale = _zoom / 100.0;
+    return Listener(
+      onPointerSignal: (event) {
+        if (event is! PointerScrollEvent) return;
+        GestureBinding.instance.pointerSignalResolver.register(event, (resolved) {
+          final scroll = resolved as PointerScrollEvent;
+          if (_previewV.hasClients) {
+            final next = (_previewV.offset + scroll.scrollDelta.dy).clamp(
+              0.0,
+              _previewV.position.maxScrollExtent,
+            );
+            _previewV.jumpTo(next);
+          }
+          if (_previewH.hasClients && scroll.scrollDelta.dx != 0) {
+            final next = (_previewH.offset + scroll.scrollDelta.dx).clamp(
+              0.0,
+              _previewH.position.maxScrollExtent,
+            );
+            _previewH.jumpTo(next);
+          }
+        });
+      },
+      child: Scrollbar(
+        controller: _previewV,
+        thumbVisibility: true,
+        interactive: true,
+        child: SingleChildScrollView(
+          controller: _previewV,
+          child: Scrollbar(
+            controller: _previewH,
+            thumbVisibility: true,
+            interactive: true,
+            notificationPredicate: (notification) =>
+                notification.metrics.axis == Axis.horizontal,
+            child: SingleChildScrollView(
+              controller: _previewH,
+              scrollDirection: Axis.horizontal,
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: SizedBox(
+                  width: _pageW * scale,
+                  height: _pageH * scale,
+                  child: FittedBox(
+                    fit: BoxFit.fill,
+                    child: card,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1280,7 +1749,7 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
           child: TextField(
             key: const Key('shelf-item-search'),
             controller: _search,
@@ -1294,39 +1763,11 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 4,
-            runSpacing: 4,
-            children: [
-              FilterChip(
-                label: const Text('كل الصفحات'),
-                selected: _hiddenPages.isEmpty,
-                onSelected: (_) => setState(() => _hiddenPages.clear()),
-              ),
-              for (final e in pages.entries)
-                FilterChip(
-                  label: Text(
-                    '${e.value} (${_items.where((item) => item.deptKey == e.key).length} ملصقات)',
-                    style: const TextStyle(fontSize: 11),
-                  ),
-                  selected: !_hiddenPages.contains(e.key),
-                  onSelected: (on) => setState(() {
-                    if (on) {
-                      _hiddenPages.remove(e.key);
-                    } else {
-                      _hiddenPages.add(e.key);
-                    }
-                    _sheetIndex = 0;
-                  }),
-                ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Wrap(
-            spacing: 4,
+            runSpacing: 2,
             children: [
               TextButton(
                 onPressed: () => setState(() {
@@ -1344,49 +1785,204 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
                 }),
                 child: const Text('إلغاء الكل'),
               ),
+              Container(
+                key: const Key('shelf-selected-count'),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE31E24),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '${_printTags.length} ملصق محدد',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
             ],
           ),
         ),
-        Expanded(
-          child: ListView.builder(
-            itemCount: visible.length,
-            itemBuilder: (context, i) {
-              final item = visible[i];
-              return ListTile(
-                dense: true,
-                onTap: () => unawaited(_editItem(item)),
-                leading: Checkbox(
-                  value: item.selected,
-                  onChanged: (v) => setState(() => item.selected = v ?? false),
+        InkWell(
+          key: const Key('shelf-pages-toggle'),
+          onTap: () => setState(() => _pagesOpen = !_pagesOpen),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'تصفية حسب الصفحة (${pages.length})',
+                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                  ),
                 ),
-                title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text(
-                  '${item.shelfOffer.toStringAsFixed(2)} • ${item.deptLabel}',
-                  maxLines: 1,
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
+                Icon(_pagesOpen ? Icons.expand_less : Icons.expand_more),
+              ],
+            ),
+          ),
+        ),
+        if (_pagesOpen)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 190),
+            child: Scrollbar(
+              controller: _pagesScroll,
+              thumbVisibility: true,
+              interactive: true,
+              child: SingleChildScrollView(
+                key: const Key('shelf-pages-scroll'),
+                controller: _pagesScroll,
+                padding: const EdgeInsets.fromLTRB(8, 0, 12, 6),
+                child: Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
                   children: [
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: item.copies <= 1
-                          ? null
-                          : () => setState(() => item.copies--),
-                      icon: const Icon(Icons.remove, size: 16),
+                    FilterChip(
+                      label: const Text('كل الصفحات'),
+                      selected: _hiddenPages.isEmpty,
+                      onSelected: (_) => setState(() => _hiddenPages.clear()),
                     ),
-                    Text('${item.copies}'),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => setState(() => item.copies++),
-                      icon: const Icon(Icons.add, size: 16),
-                    ),
+                    for (final e in pages.entries)
+                      FilterChip(
+                        label: Text(
+                          '${e.value} (${_items.where((item) => item.deptKey == e.key).length} ملصقات)',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        selected: !_hiddenPages.contains(e.key),
+                        onSelected: (on) => setState(() {
+                          if (on) {
+                            _hiddenPages.remove(e.key);
+                          } else {
+                            _hiddenPages.add(e.key);
+                          }
+                          _sheetIndex = 0;
+                        }),
+                      ),
                   ],
                 ),
-              );
-            },
+              ),
+            ),
+          ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(8, 4, 8, 2),
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: Text(
+              'الأصناف والصور',
+              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+            ),
+          ),
+        ),
+        Expanded(
+          child: Scrollbar(
+            controller: _itemsScroll,
+            thumbVisibility: true,
+            interactive: true,
+            child: ListView.builder(
+              key: const Key('shelf-items-scroll'),
+              controller: _itemsScroll,
+              itemCount: visible.length,
+              itemBuilder: (context, i) => _itemRow(visible[i]),
+            ),
           ),
         ),
       ],
+    );
+  }
+
+  Widget _itemThumb(_ShelfItem item) {
+    final bytes = item.imageBytesList.isNotEmpty
+        ? item.imageBytesList.first
+        : item.imageBytes;
+    final url = item.imageUrls.isNotEmpty ? item.imageUrls.first : item.imageUrl;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(4),
+      child: ColoredBox(
+        color: Colors.white,
+        child: bytes != null && bytes.isNotEmpty
+            ? Image.memory(bytes, fit: BoxFit.contain, gaplessPlayback: true)
+            : ProductImage(
+                imageUrl: url,
+                fit: BoxFit.contain,
+                iconSize: 18,
+                placeholderBackground: false,
+              ),
+      ),
+    );
+  }
+
+  Widget _compactIcon({
+    Key? key,
+    required IconData icon,
+    required VoidCallback? onPressed,
+    String? tooltip,
+  }) {
+    return IconButton(
+      key: key,
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+      onPressed: onPressed,
+      icon: Icon(icon, size: 16),
+    );
+  }
+
+  Widget _itemRow(_ShelfItem item) {
+    final old = item.shelfOld;
+    return InkWell(
+      onTap: () => unawaited(_editItem(item)),
+      child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      child: Row(
+        children: [
+          Checkbox(
+            value: item.selected,
+            visualDensity: VisualDensity.compact,
+            onChanged: (v) => setState(() => item.selected = v ?? false),
+          ),
+          SizedBox(width: 36, height: 36, child: _itemThumb(item)),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                ),
+                Text(
+                  old == null
+                      ? item.shelfOffer.toStringAsFixed(2)
+                      : '${item.shelfOffer.toStringAsFixed(2)}  •  ${old.toStringAsFixed(2)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11, color: Color(0xFF475569)),
+                ),
+              ],
+            ),
+          ),
+          _compactIcon(
+            onPressed:
+                item.copies <= 1 ? null : () => setState(() => item.copies--),
+            icon: Icons.remove,
+          ),
+          Text('${item.copies}', style: const TextStyle(fontSize: 12)),
+          _compactIcon(
+            onPressed: () => setState(() => item.copies++),
+            icon: Icons.add,
+          ),
+          _compactIcon(
+            key: Key('shelf-edit-${item.id}'),
+            tooltip: 'تعديل الملصق',
+            onPressed: () => unawaited(_editItem(item)),
+            icon: Icons.edit_outlined,
+          ),
+        ],
+      ),
+      ),
     );
   }
 }

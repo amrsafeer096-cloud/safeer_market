@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safeer_market/features/admin/data/promo_program_service.dart';
 import 'package:safeer_market/features/admin/presentation/screens/shelf_labels_screen.dart';
 import 'package:safeer_market/features/admin/presentation/widgets/magazine_program_sources.dart';
+import 'package:safeer_market/features/admin/presentation/widgets/shelf_label_tag.dart';
 
 MagazineProgramSource _program(String id, int no, String name) {
   return MagazineProgramSource(
@@ -107,5 +108,196 @@ void main() {
     expect(find.text('7'), findsWidgets);
     expect(find.text('250 جم'), findsWidgets);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('shelf sidebars scroll, A4 fit stays unclipped, logo renders',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 860);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final programs = {
+      for (var i = 0; i < 16; i++)
+        'p$i': _program('p$i', 20 + i, 'قسم $i'),
+    };
+
+    await tester.pumpWidget(MaterialApp(
+      home: ShelfLabelsScreen(
+        deps: ShelfLabelsDeps(
+          listPrograms: () async => [
+            for (final p in programs.values)
+              PromoProgramFilterOption(
+                id: p.id,
+                description: p.description,
+                status: 'approved',
+                fujitsuPromId: p.fujitsuPromId,
+                barcodes: {for (final l in p.lines) l.barcode},
+              ),
+          ],
+          loadProgram: (id) async => programs[id],
+          fetchImages: (_, __) async => const {},
+          listProjects: () async => const [],
+        ),
+      ),
+    ));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('shelf-pick-programs')));
+    await tester.pumpAndSettle();
+    for (final id in programs.keys) {
+      final chip = find.byKey(Key('shelf-program-$id'));
+      await tester.scrollUntilVisible(
+        chip,
+        180,
+        scrollable: find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
+      await tester.ensureVisible(chip);
+      await tester.pump();
+      await tester.tap(chip);
+    }
+    await tester.tap(find.byKey(const Key('shelf-program-confirm')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Image &&
+            w.image is AssetImage &&
+            (w.image as AssetImage).assetName == 'assets/images/logo.png',
+      ),
+      findsWidgets,
+    );
+
+    final fit = tester.getRect(find.byKey(const Key('shelf-a4-fit')));
+    expect(fit.width / fit.height, closeTo(210 / 297, 0.02));
+    expect(fit.top, greaterThanOrEqualTo(0));
+    expect(fit.bottom, lessThanOrEqualTo(860));
+    expect(fit.left, greaterThanOrEqualTo(0));
+    expect(fit.right, lessThanOrEqualTo(1440));
+
+    final pages = tester.state<ScrollableState>(
+      find.descendant(
+        of: find.byKey(const Key('shelf-pages-scroll')),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(pages.position.maxScrollExtent, greaterThan(0));
+    await tester.drag(
+      find.byKey(const Key('shelf-pages-scroll')),
+      const Offset(0, -80),
+    );
+    await tester.pump();
+    expect(pages.position.pixels, greaterThan(0));
+
+    final items = tester.state<ScrollableState>(
+      find.descendant(
+        of: find.byKey(const Key('shelf-items-scroll')),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(items.position.maxScrollExtent, greaterThan(0));
+    await tester.drag(
+      find.byKey(const Key('shelf-items-scroll')),
+      const Offset(0, -240),
+    );
+    await tester.pump();
+    expect(items.position.pixels, greaterThan(0));
+
+    await tester.tap(find.byKey(const Key('shelf-pages-toggle')));
+    await tester.pump();
+    expect(find.byKey(const Key('shelf-pages-scroll')), findsNothing);
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('shelf-scale-logo')),
+      240,
+      scrollable: find.descendant(
+        of: find.byKey(const Key('shelf-settings-scroll')),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    expect(find.byKey(const Key('shelf-scale-logo')), findsOneWidget);
+    expect(find.text('طباعة A4'), findsOneWidget);
+
+    for (final template in ShelfTagTemplate.values) {
+      await tester.scrollUntilVisible(
+        find.byKey(Key('shelf-template-${template.name}')),
+        180,
+        scrollable: find.descendant(
+          of: find.byKey(const Key('shelf-settings-scroll')),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
+      await tester.tap(find.byKey(Key('shelf-template-${template.name}')));
+      await tester.pump();
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is Image &&
+              w.image is AssetImage &&
+              (w.image as AssetImage).assetName == 'assets/images/logo.png',
+        ),
+        findsWidgets,
+      );
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('compact 5x4 tag keeps logo and scaled prices inside the tag',
+      (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 189,
+              height: 151,
+              child: ShelfLabelTag(
+                data: ShelfTagData(
+                  id: '1',
+                  title: 'جبنة بيضاء طازجة عرض خاص طويل',
+                  offer: 27.5,
+                  oldPrice: 40,
+                  barcode: '622100000001',
+                  imageUrl: null,
+                  imageBytes: null,
+                  weightLabel: '250 جم',
+                  validUntil: null,
+                  showImage: true,
+                ),
+                style: ShelfTagStyle(
+                  template: ShelfTagTemplate.navy,
+                  accent: Color(0xFF0F2744),
+                  showOldPrice: true,
+                  savings: ShelfSavingsMode.amount,
+                  showLogo: true,
+                  showBarcode: true,
+                  showDate: false,
+                  compact: true,
+                  imageScale: 1.8,
+                  titleScale: 1.8,
+                  offerScale: 2,
+                  oldPriceScale: 1.8,
+                  logoScale: 2,
+                  badgeScale: 1.6,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Image &&
+            w.image is AssetImage &&
+            (w.image as AssetImage).assetName == 'assets/images/logo.png',
+      ),
+      findsOneWidget,
+    );
   });
 }

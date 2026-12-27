@@ -1,16 +1,179 @@
 import argparse
+import hashlib
+import json
 import math
 import pyodbc
 import time
 from datetime import datetime
-from supabase import create_client, Client
+
+import httpx
+from postgrest.exceptions import APIError
+from supabase import Client, ClientOptions, create_client
 
 # ==========================================
 # 1. إعدادات سوبابيز
 # ==========================================
 SUPABASE_URL = "https://jugdxfhmjakmzjvfltjv.supabase.co"
 SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imp1Z2R4ZmhtamFrbXpqdmZsdGp2Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc5MDg1ODQ4MiwiZXhwIjoyMTA2NDM0NDgyfQ.mYevkOHQRX0dYIl73LMm8XI37yd5_i5paUU23uhpUVE"
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+_HTTP_TIMEOUT = httpx.Timeout(connect=15.0, read=60.0, write=60.0, pool=15.0)
+_RETRY_DELAYS = (2, 5, 10, 20, 30)
+_TRANSIENT_HTTP = {408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
+_FULL_SYNC_EVERY_SEC = 30 * 60
+_http_client: httpx.Client | None = None
+supabase: Client
+
+# Last successfully uploaded product / supplier fingerprints. Updated only
+# after the matching upsert batch succeeds.
+_product_fingerprints: dict[str, str] = {}
+_supplier_fingerprints: dict[int, str] = {}
+_last_full_sync_at: float | None = None
+
+
+def _new_http_client() -> httpx.Client:
+    """HTTP/1.1 client. Cloudflare HTTP/2 resets are what drop large upserts."""
+    return httpx.Client(
+        http2=False,
+        timeout=_HTTP_TIMEOUT,
+        follow_redirects=True,
+    )
+
+
+def reset_supabase_client() -> Client:
+    """Close any broken HTTP session and open a fresh Supabase client."""
+    global supabase, _http_client
+    old_http = _http_client
+    try:
+        if "supabase" in globals() and supabase is not None:
+            supabase.postgrest.session.close()
+    except Exception:
+        pass
+    if old_http is not None:
+        try:
+            old_http.close()
+        except Exception:
+            pass
+    _http_client = _new_http_client()
+    supabase = create_client(
+        SUPABASE_URL,
+        SUPABASE_KEY,
+        options=ClientOptions(httpx_client=_http_client),
+    )
+    return supabase
+
+
+def _error_blob(exc: BaseException) -> str:
+    parts = [str(exc)]
+    if isinstance(exc, APIError):
+        parts.extend(
+            str(value)
+            for value in (exc.code, exc.message, exc.hint, exc.details)
+            if value is not None
+        )
+    return "\n".join(parts)
+
+
+def _http_status(exc: BaseException) -> int | None:
+    if isinstance(exc, APIError) and exc.code is not None:
+        try:
+            return int(str(exc.code).strip())
+        except (TypeError, ValueError):
+            pass
+    blob = _error_blob(exc)
+    for code in sorted(_TRANSIENT_HTTP, reverse=True):
+        if f"HTTP {code}" in blob or f"| {code}" in blob or f" {code}:" in blob:
+            return code
+    return None
+
+
+def _looks_like_html(text: str) -> bool:
+    lowered = text.lower()
+    return "<html" in lowered or "<!doctype html" in lowered or "<title>" in lowered
+
+
+def is_transient_error(exc: BaseException) -> bool:
+    if isinstance(
+        exc,
+        (
+            httpx.RemoteProtocolError,
+            httpx.ConnectError,
+            httpx.ReadTimeout,
+            httpx.WriteTimeout,
+            httpx.PoolTimeout,
+            httpx.NetworkError,
+            ConnectionError,
+            TimeoutError,
+        ),
+    ):
+        return True
+    status = _http_status(exc)
+    if status in _TRANSIENT_HTTP:
+        return True
+    if isinstance(exc, APIError) and _looks_like_html(_error_blob(exc)):
+        return True
+    return False
+
+
+def transient_error_message(exc: BaseException, *, retry_in: int | None = None) -> str:
+    """One-line Arabic summary. Never includes a Cloudflare HTML body."""
+    status = _http_status(exc)
+    if status == 521:
+        detail = "HTTP 521 — السيرفر غير متاح مؤقتاً"
+    elif status in _TRANSIENT_HTTP:
+        detail = f"HTTP {status} — الخدمة غير متاحة مؤقتاً"
+    elif isinstance(exc, httpx.RemoteProtocolError) or "StreamReset" in str(exc):
+        detail = "انقطع اتصال HTTP مؤقتاً"
+    elif is_transient_error(exc):
+        detail = "انقطع الاتصال مؤقتاً"
+    else:
+        detail = "خطأ أثناء المزامنة"
+    suffix = (
+        f" — إعادة المحاولة بعد {retry_in} ثانية..."
+        if retry_in is not None
+        else ""
+    )
+    if is_transient_error(exc):
+        return f"⚠️ خطأ مؤقت من سوبابيز ({detail}){suffix}"
+    short = " ".join(str(exc).split())
+    if _looks_like_html(short) or len(short) > 180:
+        short = short[:180].rstrip() + "…"
+    return f"❌ حصل خطأ أثناء المزامنة: {short}"
+
+
+def execute_with_retry(fn, *, label: str, max_retries: int = 5):
+    """Run one Supabase call, recreating the client after a transient failure."""
+    attempts = max(1, int(max_retries))
+    last_exc: BaseException | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return fn()
+        except Exception as exc:
+            last_exc = exc
+            if not is_transient_error(exc) or attempt >= attempts:
+                raise
+            delay = _RETRY_DELAYS[min(attempt - 1, len(_RETRY_DELAYS) - 1)]
+            print(
+                f"⚠️ إعادة محاولة {label} (محاولة {attempt + 1}/{attempts}) "
+                f"بعد {delay} ثوانٍ..."
+            )
+            reset_supabase_client()
+            time.sleep(delay)
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(f"retry failed: {label}")
+
+
+def _row_fingerprint(row: dict) -> str:
+    payload = json.dumps(row, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _needs_full_sync(*, force_full: bool) -> bool:
+    if force_full or _last_full_sync_at is None or not _product_fingerprints:
+        return True
+    return (time.monotonic() - _last_full_sync_at) >= _FULL_SYNC_EVERY_SEC
+
+
+reset_supabase_client()
 
 # ==========================================
 # 2. إعدادات سيستم المحل (فوجيتسو)
@@ -357,7 +520,7 @@ def _load_suppliers(cursor) -> dict[int, str]:
     return out
 
 
-def _publish_suppliers(suppliers: dict[int, str]) -> None:
+def _publish_suppliers(suppliers: dict[int, str], *, full: bool = False) -> None:
     """Upsert into ``app_suppliers`` (id = supplierno). Never deletes.
 
     Without the unique index on ``app_suppliers.id`` (migration
@@ -367,25 +530,48 @@ def _publish_suppliers(suppliers: dict[int, str]) -> None:
     if not suppliers:
         return
     rows = [{"id": no, "name": name} for no, name in sorted(suppliers.items())]
+    if not full and _supplier_fingerprints:
+        rows = [
+            row
+            for row in rows
+            if _supplier_fingerprints.get(int(row["id"])) != _row_fingerprint(row)
+        ]
+        if not rows:
+            print("  suppliers unchanged")
+            return
     try:
         for i in range(0, len(rows), 500):
-            supabase.table("app_suppliers").upsert(
-                rows[i : i + 500], on_conflict="id"
-            ).execute()
+            batch = rows[i : i + 500]
+            execute_with_retry(
+                lambda batch=batch: supabase.table("app_suppliers").upsert(
+                    batch, on_conflict="id"
+                ).execute(),
+                label=f"موردين {i // 500 + 1}",
+            )
+            for row in batch:
+                _supplier_fingerprints[int(row["id"])] = _row_fingerprint(row)
         print(f"  suppliers published: {len(rows)}")
         return
     except Exception as exc:
-        print(f"  supplier upsert unavailable ({str(exc)[:120]}); inserting new ones")
+        if is_transient_error(exc):
+            raise
+        short = " ".join(str(exc).split())
+        if _looks_like_html(short) or len(short) > 120:
+            short = short[:120].rstrip() + "…"
+        print(f"  supplier upsert unavailable ({short}); inserting new ones")
 
     existing: dict[int, str] = {}
     start = 0
     while True:
-        res = (
-            supabase.table("app_suppliers")
-            .select("id, name")
-            .order("id")
-            .range(start, start + 999)
-            .execute()
+        res = execute_with_retry(
+            lambda start=start: (
+                supabase.table("app_suppliers")
+                .select("id, name")
+                .order("id")
+                .range(start, start + 999)
+                .execute()
+            ),
+            label="قراءة الموردين",
         )
         for r in res.data or []:
             existing[int(r["id"])] = str(r.get("name") or "")
@@ -394,18 +580,26 @@ def _publish_suppliers(suppliers: dict[int, str]) -> None:
         start += 1000
     new_rows = [r for r in rows if r["id"] not in existing]
     if new_rows:
-        supabase.table("app_suppliers").insert(new_rows).execute()
+        execute_with_retry(
+            lambda: supabase.table("app_suppliers").insert(new_rows).execute(),
+            label="إضافة موردين",
+        )
     renamed = [
         r for r in rows if r["id"] in existing and existing[r["id"]] != r["name"]
     ]
     for r in renamed:
-        supabase.table("app_suppliers").update({"name": r["name"]}).eq(
-            "id", r["id"]
-        ).execute()
+        execute_with_retry(
+            lambda r=r: supabase.table("app_suppliers").update({"name": r["name"]}).eq(
+                "id", r["id"]
+            ).execute(),
+            label=f"تحديث مورد {r['id']}",
+        )
+    for row in rows:
+        _supplier_fingerprints[int(row["id"])] = _row_fingerprint(row)
     print(f"  suppliers: {len(new_rows)} new, {len(renamed)} renamed")
 
 
-def sync_active_with_categories(*, purge_missing: bool = False):
+def sync_active_with_categories(*, purge_missing: bool = False, full_sync: bool = False):
     """Trusty SyncItemCache parity: v_hd_items + Func_ItemBalanceOf + active Fujitsu promos.
 
     Active time-bound promotions come from:
@@ -417,6 +611,9 @@ def sync_active_with_categories(*, purge_missing: bool = False):
     """
     print(f"\n[{datetime.now().strftime('%I:%M:%S %p')}] جاري سحب الأصناف من v_hd_items + الرصيد + الخصومات...")
 
+    conn = None
+    full = _needs_full_sync(force_full=full_sync)
+    reset_supabase_client()
     try:
         conn = pyodbc.connect(connection_string)
         cursor = conn.cursor()
@@ -630,9 +827,11 @@ def sync_active_with_categories(*, purge_missing: bool = False):
         print(f"  item suppliers: {len(suppliers_by_ean)} items")
 
         try:
-            _publish_suppliers(_load_suppliers(cursor))
+            _publish_suppliers(_load_suppliers(cursor), full=full)
         except Exception as exc:
-            print(f"  supplier list sync skipped: {exc}")
+            if is_transient_error(exc):
+                raise
+            print(f"  supplier list sync skipped: {transient_error_message(exc)}")
 
         data_to_upsert_dict = {}
         for row in item_rows:
@@ -737,6 +936,7 @@ def sync_active_with_categories(*, purge_missing: bool = False):
             data_to_upsert_dict[barcode_val] = item_data
         data_to_upsert = list(data_to_upsert_dict.values())
         conn.close()
+        conn = None
 
         pack_rows = sum(
             1
@@ -746,13 +946,30 @@ def sync_active_with_categories(*, purge_missing: bool = False):
         active_offer_count = sum(
             1 for row in data_to_upsert if row.get("discount_price") is not None
         )
-        print(
-            f"[{datetime.now().strftime('%I:%M:%S %p')}] "
-            f"جاري رفع أصناف Trusty ({len(data_to_upsert)}) صنف لسوبابيز "
-            f"(عروض ترويج نشطة: {active_offer_count} / "
-            f"باركودات خصم: {len(discount_by_barcode)}، "
-            f"علب/كراتين بعد قسمة القطع: {pack_rows})..."
-        )
+        rows_to_upsert = data_to_upsert if full else [
+            row
+            for row in data_to_upsert
+            if _product_fingerprints.get(row["barcode"]) != _row_fingerprint(row)
+        ]
+        if full:
+            print(
+                f"[{datetime.now().strftime('%I:%M:%S %p')}] "
+                f"جاري رفع أصناف Trusty ({len(data_to_upsert)}) صنف لسوبابيز "
+                f"(عروض ترويج نشطة: {active_offer_count} / "
+                f"باركودات خصم: {len(discount_by_barcode)}، "
+                f"علب/كراتين بعد قسمة القطع: {pack_rows})..."
+            )
+        elif not rows_to_upsert:
+            print(
+                f"[{datetime.now().strftime('%I:%M:%S %p')}] "
+                "✅ لا توجد تغييرات في الأصناف/الرصيد/الخصومات — كل البيانات محدّثة"
+            )
+        else:
+            print(
+                f"[{datetime.now().strftime('%I:%M:%S %p')}] "
+                f"مزامنة سريعة: {len(rows_to_upsert)} صنف متغير من أصل {len(data_to_upsert)} "
+                f"(عروض ترويج نشطة: {active_offer_count})..."
+            )
 
         batch_size = 1000
         drop_optional_cols = set()
@@ -765,18 +982,26 @@ def sync_active_with_categories(*, purge_missing: bool = False):
             "last_cost",
             "supplier_nos",
         )
-        for i in range(0, len(data_to_upsert), batch_size):
-            batch = [dict(row) for row in data_to_upsert[i : i + batch_size]]
+        upload_started = time.monotonic()
+        for i in range(0, len(rows_to_upsert), batch_size):
+            source_batch = rows_to_upsert[i : i + batch_size]
+            batch = [dict(row) for row in source_batch]
             for col in drop_optional_cols:
                 for row in batch:
                     row.pop(col, None)
+            batch_no = i // batch_size + 1
             while True:
                 try:
-                    supabase.table("products").upsert(
-                        batch, on_conflict="barcode"
-                    ).execute()
+                    execute_with_retry(
+                        lambda batch=batch: supabase.table("products").upsert(
+                            batch, on_conflict="barcode"
+                        ).execute(),
+                        label=f"دفعة {batch_no}",
+                    )
                     break
                 except Exception as exc:
+                    if is_transient_error(exc):
+                        raise
                     msg = str(exc)
                     dropped = False
                     for col in optional_cols:
@@ -787,10 +1012,25 @@ def sync_active_with_categories(*, purge_missing: bool = False):
                             dropped = True
                     if not dropped:
                         raise
+            for row in source_batch:
+                _product_fingerprints[row["barcode"]] = _row_fingerprint(row)
             if drop_optional_cols and i == 0:
                 print(f"  note: skipping missing columns {sorted(drop_optional_cols)}")
 
-        print(f"[{datetime.now().strftime('%I:%M:%S %p')}] ✅ تمت مزامنة الأصناف/الرصيد/الخصومات بنجاح!")
+        if full:
+            _last_full_sync_at = time.monotonic()
+            live = {row["barcode"] for row in data_to_upsert}
+            for barcode in list(_product_fingerprints):
+                if barcode not in live:
+                    _product_fingerprints.pop(barcode, None)
+            print(f"[{datetime.now().strftime('%I:%M:%S %p')}] ✅ تمت مزامنة الأصناف/الرصيد/الخصومات بنجاح!")
+        elif rows_to_upsert:
+            elapsed = time.monotonic() - upload_started
+            print(
+                f"[{datetime.now().strftime('%I:%M:%S %p')}] "
+                f"✅ مزامنة سريعة: تم تحديث {len(rows_to_upsert)} صنف متغير فقط "
+                f"(من أصل {len(data_to_upsert)}) في {elapsed:.1f} ثانية!"
+            )
 
         if not purge_missing:
             print(
@@ -807,11 +1047,14 @@ def sync_active_with_categories(*, purge_missing: bool = False):
             start = 0
             step = 1000
             while True:
-                res = (
-                    supabase.table("products")
-                    .select("barcode")
-                    .range(start, start + step - 1)
-                    .execute()
+                res = execute_with_retry(
+                    lambda start=start: (
+                        supabase.table("products")
+                        .select("barcode")
+                        .range(start, start + step - 1)
+                        .execute()
+                    ),
+                    label="قراءة باركودات سوبابيز",
                 )
                 if not res.data:
                     break
@@ -833,7 +1076,13 @@ def sync_active_with_categories(*, purge_missing: bool = False):
                 delete_batch_size = 200
                 for i in range(0, len(barcodes_to_delete), delete_batch_size):
                     batch = barcodes_to_delete[i : i + delete_batch_size]
-                    supabase.table("products").delete().in_("barcode", batch).execute()
+                    execute_with_retry(
+                        lambda batch=batch: supabase.table("products")
+                        .delete()
+                        .in_("barcode", batch)
+                        .execute(),
+                        label="حذف أصناف زائدة",
+                    )
                 print(
                     f"[{datetime.now().strftime('%I:%M:%S %p')}] "
                     "✅ تم تنظيف سوبابيز بالكامل ليتطابق 100% مع المحل!"
@@ -845,8 +1094,14 @@ def sync_active_with_categories(*, purge_missing: bool = False):
                 )
 
     except Exception as e:
-        print(f"❌ حصل خطأ أثناء المزامنة: {e}")
+        print(transient_error_message(e))
         raise
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 def _self_check_unit_stock() -> None:
     """Sanity checks for pack conversion (25/12 → 2, 1/18 → 0)."""
@@ -868,6 +1123,42 @@ def _self_check_unit_stock() -> None:
     )
 
 
+def run_sync_loop(
+    *,
+    once: bool = False,
+    purge_missing: bool = False,
+    full_sync: bool = False,
+    sync_fn=None,
+    sleep_fn=None,
+) -> None:
+    """Keep syncing until Ctrl+C. ``--once`` exits after a single cycle."""
+    sync = sync_fn or sync_active_with_categories
+    sleeper = sleep_fn or time.sleep
+    failures = 0
+    while True:
+        try:
+            sync(purge_missing=purge_missing, full_sync=full_sync)
+            failures = 0
+            if once:
+                print("✅ مزامنة واحدة اكتملت — خروج.")
+                return
+            print("⏳ في انتظار 3 دقائق للمزامنة القادمة...")
+            sleeper(180)
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            failures += 1
+            delay = min(30 * failures, 120)
+            print(transient_error_message(exc, retry_in=None if once else delay))
+            try:
+                reset_supabase_client()
+            except Exception:
+                pass
+            if once:
+                raise SystemExit(1)
+            sleeper(delay)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Safeer Market: Fujitsu → Supabase product/stock sync"
@@ -884,6 +1175,11 @@ if __name__ == "__main__":
             "DELETE Supabase products whose barcodes are absent from Fujitsu. "
             "Off by default for safety."
         ),
+    )
+    parser.add_argument(
+        "--full-sync",
+        action="store_true",
+        help="Upload every product row on each cycle instead of changed rows only",
     )
     args = parser.parse_args()
 
@@ -906,11 +1202,8 @@ if __name__ == "__main__":
         "🚀 تم تشغيل سكريبت سفير ماركت "
         "(المزامنة الشاملة + قسمة مخزون العلب/الكراتين على pieces + عروض الترويج)..."
     )
-    sync_active_with_categories(purge_missing=args.purge_missing)
-    if args.once:
-        print("✅ مزامنة واحدة اكتملت — خروج.")
-    else:
-        while True:
-            print("⏳ في انتظار 3 دقائق للمزامنة القادمة...")
-            time.sleep(180)
-            sync_active_with_categories(purge_missing=args.purge_missing)
+    run_sync_loop(
+        once=args.once,
+        purge_missing=args.purge_missing,
+        full_sync=args.full_sync,
+    )
