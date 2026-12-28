@@ -748,6 +748,18 @@ def api_order_items(
     return hub().orders.order_items(order_id)
 
 
+@app.post("/api/orders/{order_id}/items")
+def api_add_order_item(
+    order_id: str,
+    body: dict[str, Any] = Body(...),
+    staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    h = hub()
+    data = h.orders.add_order_item(order_id, body, staff)
+    h.trigger_sync()
+    return data
+
+
 @app.patch("/api/order-items/{item_id}/prepared")
 def api_item_prepared(
     item_id: str,

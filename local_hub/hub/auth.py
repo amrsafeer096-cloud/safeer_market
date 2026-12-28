@@ -63,7 +63,8 @@ STAFF_PERMISSION_CATALOG = frozenset(
     {
         "can_receive_orders", "can_edit_orders", "can_cancel_orders",
         "can_set_delivery_fee", "can_view_order_status", "can_search_orders",
-        "can_change_preparer", "can_hold_order", "can_manage_products",
+        "can_change_preparer", "can_hold_order", "can_send_substitutes",
+        "can_add_order_items", "can_manage_products",
         "can_manage_promotions", "can_approve_promotions",
         "can_manage_magazines", "can_manage_support",
         "can_send_notifications", "can_view_reports", "can_export_reports",

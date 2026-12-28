@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../domain/daily_order_number.dart';
 import '../domain/order_rating.dart';
 import '../domain/reports.dart';
 import 'order_search_service.dart';
@@ -119,6 +120,19 @@ Future<ReportTable> generateReport(
     return buildCustomerRatingsReport(ratings, lowOnly: lowRatingsOnly);
   }
   final orders = await source.orders(filters.limitedTo(kind.filters));
+  if (orders.any((order) => storedDailyOrderNumber(order) == null)) {
+    final dayOrders = await source.orders(
+      ReportFilters(from: filters.from, to: filters.to),
+    );
+    fillMissingDailyOrderNumbers(dayOrders);
+    final numbers = {
+      for (final order in dayOrders)
+        '${order['id']}': order['daily_order_number'],
+    };
+    for (final order in orders) {
+      order['daily_order_number'] ??= numbers['${order['id']}'];
+    }
+  }
   final items = kind == ReportKind.deliveryItems
       ? await source.orderItems([for (final o in orders) '${o['id']}'])
       : const <Map<String, dynamic>>[];

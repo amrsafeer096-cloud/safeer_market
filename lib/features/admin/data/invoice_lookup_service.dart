@@ -1,7 +1,9 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../orders/domain/delivery_instructions.dart';
+import '../domain/daily_order_number.dart';
 import '../domain/prep_receipt.dart';
+import '../presentation/widgets/order_audit_widgets.dart';
 import 'order_search_service.dart';
 
 /// Columns needed for the reports invoice search hit list.
@@ -9,19 +11,24 @@ const _invoiceSearchSelect =
     'id, customer_name, customer_phone, '
     'created_at, status, total_amount, delivery_fee, taker_name, '
     'preparer_name, driver_name, fujitsu_order_id, pos_receipt_number, '
-    'address_details, payment_method';
+    'address_details, payment_method, daily_order_number, fujitsu_customer_no, '
+    'pos_receipt_snapshot';
 
-/// Search orders by customer name / phone or order / invoice number.
+/// Search orders by customer name / phone, daily number, customer code,
+/// street, or order / invoice number. [from]/[to] scope the selected report day.
 Future<List<Map<String, dynamic>>> searchReportInvoices(
   SupabaseClient client,
   String raw, {
   int limit = 40,
+  DateTime? from,
+  DateTime? to,
 }) async {
   final q = raw.trim();
-  if (q.length < 2) return const [];
+  final daily = parseDailyOrderQuery(q);
+  if (q.length < 2 && daily == null) return const [];
 
-  final needle = q.replaceAll('#', '').trim();
-  if (needle.isEmpty) return const [];
+  final needle = normalizeOrderSearchText(q).replaceAll('#', '').trim();
+  if (needle.isEmpty && daily == null) return const [];
   final digits = needle.replaceAll(RegExp(r'\D'), '');
   final lower = needle.toLowerCase();
 
@@ -38,18 +45,56 @@ Future<List<Map<String, dynamic>>> searchReportInvoices(
     absorb(List<Map<String, dynamic>>.from(rows as List));
   }
 
-  await run(client
-      .from('orders')
-      .select(_invoiceSearchSelect)
-      .ilike('customer_name', '%$needle%')
-      .order('created_at', ascending: false)
-      .limit(limit));
+  dynamic scoped(dynamic query) {
+    var next = query;
+    if (from != null) {
+      next = next.gte('created_at', from.toUtc().toIso8601String());
+    }
+    if (to != null) {
+      final end = DateTime(to.year, to.month, to.day, 23, 59, 59);
+      next = next.lte('created_at', end.toUtc().toIso8601String());
+    }
+    return next;
+  }
+
+  if (daily != null) {
+    await run(scoped(client
+            .from('orders')
+            .select(_invoiceSearchSelect)
+            .eq('daily_order_number', daily))
+        .order('created_at', ascending: false)
+        .limit(limit));
+  }
+
+  if (needle.isNotEmpty) {
+    await run(scoped(client
+            .from('orders')
+            .select(_invoiceSearchSelect)
+            .ilike('customer_name', '%$needle%'))
+        .order('created_at', ascending: false)
+        .limit(limit));
+    await run(scoped(client
+            .from('orders')
+            .select(_invoiceSearchSelect)
+            .ilike('address_details', '%$needle%'))
+        .order('created_at', ascending: false)
+        .limit(limit));
+  }
+
+  if (digits.isNotEmpty) {
+    await run(scoped(client
+            .from('orders')
+            .select(_invoiceSearchSelect)
+            .eq('fujitsu_customer_no', int.tryParse(digits) ?? -1))
+        .order('created_at', ascending: false)
+        .limit(limit));
+  }
 
   if (digits.length >= 4) {
-    await run(client
-        .from('orders')
-        .select(_invoiceSearchSelect)
-        .ilike('customer_phone', '%$digits%')
+    await run(scoped(client
+            .from('orders')
+            .select(_invoiceSearchSelect)
+            .ilike('customer_phone', '%$digits%'))
         .order('created_at', ascending: false)
         .limit(limit));
 
@@ -63,30 +108,30 @@ Future<List<Map<String, dynamic>>> searchReportInvoices(
       for (final row in profiles) '${row['id']}',
     ];
     if (ids.isNotEmpty) {
-      await run(client
-          .from('orders')
-          .select(_invoiceSearchSelect)
-          .inFilter('user_id', ids)
+      await run(scoped(client
+              .from('orders')
+              .select(_invoiceSearchSelect)
+              .inFilter('user_id', ids))
           .order('created_at', ascending: false)
           .limit(limit));
     }
   }
 
-  await run(client
-      .from('orders')
-      .select(_invoiceSearchSelect)
-      .or(
-        'fujitsu_order_id.ilike.%$needle%,'
-        'pos_receipt_number.ilike.%$needle%',
-      )
-      .order('created_at', ascending: false)
-      .limit(limit));
+  if (needle.isNotEmpty) {
+    await run(scoped(client
+            .from('orders')
+            .select(_invoiceSearchSelect)
+            .or(
+              'fujitsu_order_id.ilike.%$needle%,'
+              'pos_receipt_number.ilike.%$needle%',
+            ))
+        .order('created_at', ascending: false)
+        .limit(limit));
+  }
 
   // Short order id / UUID fragment — scan a recent window client-side.
   if (needle.length >= 4 && byId.length < limit) {
-    final recent = await client
-        .from('orders')
-        .select(_invoiceSearchSelect)
+    final recent = await scoped(client.from('orders').select(_invoiceSearchSelect))
         .order('created_at', ascending: false)
         .limit(250);
     for (final row in recent) {
@@ -103,8 +148,20 @@ Future<List<Map<String, dynamic>>> searchReportInvoices(
     }
   }
 
-  final list = byId.values.toList()
-    ..sort((a, b) => '${b['created_at']}'.compareTo('${a['created_at']}'));
+  final list = byId.values.toList();
+  if (daily != null) {
+    list.retainWhere((order) =>
+        storedDailyOrderNumber(order) == daily ||
+        orderMatchesNumber(order, needle));
+  }
+  list.sort((a, b) {
+    if (daily != null) {
+      final aHit = storedDailyOrderNumber(a) == daily ? 0 : 1;
+      final bHit = storedDailyOrderNumber(b) == daily ? 0 : 1;
+      if (aHit != bHit) return aHit.compareTo(bHit);
+    }
+    return '${b['created_at']}'.compareTo('${a['created_at']}');
+  });
   return list.take(limit).toList();
 }
 

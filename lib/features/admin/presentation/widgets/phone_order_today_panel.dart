@@ -11,6 +11,7 @@ import '../../../../core/constants/app_currency.dart';
 import '../../../../core/network/supabase_providers.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/widgets/barcode_scan_icon.dart';
+import '../../domain/daily_order_number.dart';
 import '../../domain/entities/order_status.dart';
 import '../providers/staff_session_providers.dart';
 import 'order_source_badge.dart';
@@ -45,20 +46,25 @@ final takerTodayOrdersProvider =
         'id, status, created_at, updated_at, prep_completed_at, '
         'customer_name, customer_phone, taker_name, driver_name, preparer_name, '
         'delivery_fee, total_amount, address_details, payment_method, '
-        'fujitsu_order_id, delivery_area, order_source';
+        'fujitsu_order_id, delivery_area, order_source, daily_order_number';
     const withoutUpdated =
         'id, status, created_at, prep_completed_at, '
         'customer_name, customer_phone, taker_name, driver_name, preparer_name, '
         'delivery_fee, total_amount, address_details, payment_method, '
         'fujitsu_order_id, delivery_area, order_source';
     try {
-      return await query(withUpdated);
+      final rows = await query(withUpdated);
+      fillMissingDailyOrderNumbers(rows);
+      return rows;
     } catch (error) {
       final message = '$error'.toLowerCase();
-      if (message.contains('updated_at')) {
+      if (message.contains('updated_at') ||
+          message.contains('daily_order_number')) {
         debugPrint(
-            'طلبات اليوم: updated_at missing, falling back to created_at');
-        return await query(withoutUpdated);
+            'طلبات اليوم: falling back to columns without daily number');
+        final rows = await query(withoutUpdated);
+        fillMissingDailyOrderNumbers(rows);
+        return rows;
       }
       rethrow;
     }
@@ -241,6 +247,10 @@ class _TodayOrderCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text(
+                dailyOrderBadge(order),
+                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+              ),
               Text(
                 name.isEmpty ? 'عميل' : name,
                 maxLines: 1,

@@ -513,6 +513,24 @@ bool _orderMatchesQuickSearch(
   if (needle.isEmpty) return true;
 
   final needleDigits = _digits(query);
+  final daily = order['daily_order_number'];
+  final dailyText = daily == null ? '' : '$daily';
+  if (needleDigits.isNotEmpty && dailyText == needleDigits) return true;
+
+  final customerCode = [
+    order['fujitsu_customer_no'],
+    order['customer_code'],
+    if (order['pos_receipt_snapshot'] is Map)
+      (order['pos_receipt_snapshot'] as Map)['customer_no'],
+    if (order['pos_receipt_snapshot'] is Map)
+      (order['pos_receipt_snapshot'] as Map)['fujitsu_customer_no'],
+  ];
+  if (needleDigits.isNotEmpty) {
+    for (final code in customerCode) {
+      final text = _digits('$code');
+      if (text.isNotEmpty && text.contains(needleDigits)) return true;
+    }
+  }
   final digitsOnlyQuery = needleDigits.isNotEmpty &&
       RegExp(r'^[\d\s\-+()]+$').hasMatch(normalizeOrderSearchText(query));
   if (needleDigits.length >= 3) {

@@ -31,8 +31,10 @@ import '../../../catalog/presentation/screens/product_image_viewer.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../../home/presentation/widgets/product_thumb.dart';
 import '../../data/order_action_log_service.dart';
+import '../../data/order_prep_checklist_store.dart';
 import '../../domain/admin_permissions.dart';
 import '../../domain/business_day.dart';
+import '../../domain/daily_order_number.dart';
 import '../widgets/admin_status_chip.dart';
 import '../widgets/admin_product_image_upload.dart';
 import '../widgets/admin_product_metrics.dart';
@@ -73,6 +75,7 @@ import 'shelf_labels_screen.dart';
 import '../widgets/item_promo_program_dialog.dart';
 import '../widgets/promo_program_type_dialog.dart';
 import '../widgets/send_alternatives_sheet.dart';
+import '../widgets/add_order_item_sheet.dart';
 import '../../../catalog/domain/main_categories.dart';
 import '../../../orders/domain/order_editability.dart';
 import '../../../orders/presentation/widgets/edit_order_sheet.dart';
@@ -130,6 +133,40 @@ final adminSidebarVisibleProvider = StateProvider<bool>((ref) => true);
 final orderStatusFilterProvider = StateProvider<String?>((ref) => null);
 final selectedOrderIdProvider = StateProvider<String?>((ref) => null);
 final orderPrepChecklistProvider = StateProvider<Set<String>>((ref) => {});
+final orderLocalItemEditProvider = StateProvider<String?>((ref) => null);
+
+Future<void> restoreOrderPrepChecklist(WidgetRef ref, String orderId) async {
+  final saved = await OrderPrepChecklistStore.load(orderId);
+  if (ref.read(selectedOrderIdProvider) != orderId) return;
+  ref.read(orderPrepChecklistProvider.notifier).state = saved;
+}
+final orderSeenItemIdsProvider =
+    StateProvider.family<Set<String>?, String>((ref, orderId) => null);
+
+bool _canSendSubstitutes(StaffSession? staff) {
+  if (staff == null) return false;
+  if (staff.isAdmin) return true;
+  return staffAllows(staff, AdminPermission.sendAlternatives) ||
+      staffAllowsKey(staff, 'can_send_substitutes');
+}
+
+bool _canAddOrderItem(StaffSession? staff, Map<String, dynamic> order) {
+  if (staff == null) return false;
+  final status = '${order['status'] ?? ''}';
+  if (status == 'cancelled' ||
+      status == 'delivered' ||
+      order['prep_completed_at'] != null) {
+    return false;
+  }
+  if (!orderAllowsLiveEdit(
+    status: status,
+    prepCompletedAt: order['prep_completed_at'],
+  )) {
+    return false;
+  }
+  if (staff.isAdmin) return true;
+  return staffAllowsKey(staff, 'can_add_order_items');
+}
 
 /// «حالة الطلب» inline quick search (phone / street / customer).
 final orderQuickSearchOpenProvider = StateProvider<bool>((ref) => false);
@@ -183,6 +220,7 @@ class LiveOrdersNotifier
           'limit': '$_limit',
         });
         _hitLimit = list.length >= _limit;
+        fillMissingDailyOrderNumbers(list);
         return list;
       } catch (error) {
         debugPrint('hub orders fetch failed, using cloud: $error');
@@ -198,6 +236,7 @@ class LiveOrdersNotifier
         .limit(_limit);
     final list = List<Map<String, dynamic>>.from(rows);
     _hitLimit = list.length >= _limit;
+    fillMissingDailyOrderNumbers(list);
     return list;
   }
 
@@ -1234,8 +1273,8 @@ class _UnifiedDashboardScreenState
   /// A phone order just placed: mute its local alarm, then open it.
   void _selectPlacedOrder(String orderId) {
     _locallyPlacedOrderIds.add(orderId);
-    ref.read(orderPrepChecklistProvider.notifier).state = {};
     ref.read(selectedOrderIdProvider.notifier).state = orderId;
+    unawaited(restoreOrderPrepChecklist(ref, orderId));
     ref.read(adminMenuProvider.notifier).state = AdminMenu.orderStatus;
   }
 
@@ -2330,6 +2369,16 @@ class _OrdersList extends ConsumerWidget {
             : roleOrders
                 .where((o) => matchesFilter(o, statusFilter, now))
                 .toList();
+        if (searching) {
+          final daily = parseDailyOrderQuery(searchQuery);
+          if (daily != null) {
+            visibleOrders.sort((a, b) {
+              final aHit = storedDailyOrderNumber(a) == daily ? 0 : 1;
+              final bHit = storedDailyOrderNumber(b) == daily ? 0 : 1;
+              return aHit.compareTo(bHit);
+            });
+          }
+        }
 
         return Column(
           children: [
@@ -2560,7 +2609,7 @@ class _OrderQuickSearchBarState extends ConsumerState<_OrderQuickSearchBar> {
               onChanged: _onChanged,
               decoration: InputDecoration(
                 isDense: true,
-                hintText: 'بحث بالهاتف / الشارع / العميل...',
+                hintText: 'ابحث برقم الطلب، كود العميل، الاسم، الهاتف، أو الشارع...',
                 prefixIcon: const Icon(Icons.search_rounded, size: 20),
                 suffixIcon: IconButton(
                   key: const Key('orders-quick-search-clear'),
@@ -2619,7 +2668,10 @@ class _OrderCard extends ConsumerWidget {
     final itemsLocked = preparerItemsLocked(staff: staff, order: order);
     final customerName = orderCustomerOf(ref, order).name;
     final id = order['id'].toString();
-    final displayId = id.length >= 6 ? id.substring(0, 6) : id;
+    final daily = storedDailyOrderNumber(order);
+    final displayId = daily != null
+        ? '$daily'
+        : (id.length >= 6 ? id.substring(0, 6) : id);
     // Hide item-count-based countdown on locked «جديد» cards so preparers
     // cannot infer order size from the allowed prep window.
     final status = OrderStatus.normalize('${order['status'] ?? ''}');
@@ -2669,9 +2721,9 @@ class _OrderCard extends ConsumerWidget {
 
     return InkWell(
       onTap: () {
-        ref.read(orderPrepChecklistProvider.notifier).state = {};
-        ref.read(selectedOrderIdProvider.notifier).state =
-            order['id'].toString();
+        final nextId = order['id'].toString();
+        ref.read(selectedOrderIdProvider.notifier).state = nextId;
+        unawaited(restoreOrderPrepChecklist(ref, nextId));
       },
       child: Container(
         margin: const EdgeInsets.only(bottom: 12),
@@ -2703,9 +2755,22 @@ class _OrderCard extends ConsumerWidget {
                   children: [
                     Row(
                       children: [
-                        Text('#$displayId',
+                        Text(
+                            daily != null ? 'طلب #$displayId' : '#$displayId',
                             style: const TextStyle(
                                 fontWeight: FontWeight.w900, fontSize: 16)),
+                        if (daily != null)
+                          Padding(
+                            padding: const EdgeInsetsDirectional.only(start: 6),
+                            child: Text(
+                              'ID: ${id.length > 6 ? id.substring(0, 6) : id}',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: palette.muted,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
                         const Spacer(),
                         if (orderElapsed(order, now) case final elapsed?)
                           OrderElapsedMinutesBadge(
@@ -2728,7 +2793,11 @@ class _OrderCard extends ConsumerWidget {
                       ),
                       Expanded(
                         child: Text(
-                          customerName ?? '',
+                          [
+                            if ((customerName ?? '').isNotEmpty) customerName,
+                            if (orderCustomerCode(order) != null)
+                              'كود: ${orderCustomerCode(order)}',
+                          ].join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: palette.muted),
@@ -3091,6 +3160,28 @@ class _OrderDetailsView extends ConsumerWidget {
                         )
                       else
                         for (final item in items) OrderProductTile(item: item),
+                      if (_canAddOrderItem(staff, order))
+                        Padding(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: OutlinedButton.icon(
+                            key: const Key('add-order-item-button'),
+                            onPressed: () async {
+                              final added = await showAddOrderItemSheet(
+                                context,
+                                orderId: orderId,
+                              );
+                              if (!added) return;
+                              ref.read(orderLocalItemEditProvider.notifier).state =
+                                  orderId;
+                              ref.invalidate(adminOrderItemsProvider(orderId));
+                              unawaited(
+                                ref.read(liveOrdersProvider.notifier).refresh(),
+                              );
+                            },
+                            icon: const Icon(Icons.add_rounded),
+                            label: const Text('+ إضافة صنف'),
+                          ),
+                        ),
                     ],
                   );
                 },
@@ -4849,6 +4940,11 @@ class _CheckableProductsList extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final checkedItemIds = ref.watch(orderPrepChecklistProvider);
+    final items = [...this.items]..sort((a, b) {
+      final byTime = (a.createdAt ?? '').compareTo(b.createdAt ?? '');
+      if (byTime != 0) return byTime;
+      return a.id.compareTo(b.id);
+    });
     final palette = context.palette;
     final pendingAlts =
         ref.watch(pendingOrderAlternativesProvider(orderId)).valueOrNull ??
@@ -4857,28 +4953,79 @@ class _CheckableProductsList extends ConsumerWidget {
       for (final a in pendingAlts) a.originalOrderItemId,
     };
 
-    // Mirror live `is_prepared` from Supabase into the local checklist so
-    // Admin/Taker viewers see preparer checkmarks in real time.
+    // Merge live `is_prepared` with the local checklist. Never drop a tick
+    // just because the receiver refreshed the order.
     ref.listen<AsyncValue<List<AdminOrderItem>>>(
       adminOrderItemsProvider(orderId),
       (previous, next) {
         final list = next.valueOrNull;
         if (list == null) return;
-        final prepared = <String>{
+        final alive = {for (final item in list) item.id};
+        final current = ref.read(orderPrepChecklistProvider);
+        final merged = <String>{
+          for (final id in current)
+            if (alive.contains(id)) id,
           for (final item in list)
             if (item.isPrepared) item.id,
         };
-        final current = ref.read(orderPrepChecklistProvider);
-        if (setEquals(current, prepared)) return;
-        ref.read(orderPrepChecklistProvider.notifier).state = prepared;
+        if (setEquals(current, merged)) return;
+        ref.read(orderPrepChecklistProvider.notifier).state = merged;
+        unawaited(OrderPrepChecklistStore.save(orderId, merged));
       },
     );
+
+    ref.listen<AsyncValue<List<AdminOrderItem>>>(
+      adminOrderItemsProvider(orderId),
+      (previous, next) {
+        final before = previous?.valueOrNull;
+        final after = next.valueOrNull;
+        if (before == null || after == null) return;
+        final staff = ref.read(staffSessionProvider);
+        if (staff == null || !staff.isPreparer) return;
+        final beforeIds = {for (final item in before) item.id};
+        final afterIds = {for (final item in after) item.id};
+        final added = afterIds.difference(beforeIds);
+        final removed = beforeIds.difference(afterIds);
+        if (added.isEmpty && removed.isEmpty) return;
+        if (ref.read(orderLocalItemEditProvider) == orderId) {
+          ref.read(orderLocalItemEditProvider.notifier).state = null;
+          return;
+        }
+        final orders = ref.read(liveOrdersProvider).valueOrNull ?? const [];
+        Map<String, dynamic>? order;
+        for (final row in orders) {
+          if ('${row['id']}' == orderId) order = row;
+        }
+        final updatedBy = '${order?['items_updated_by'] ?? ''}'.trim();
+        final actor = updatedBy.isNotEmpty
+            ? updatedBy
+            : (order?['taker_name'] ?? 'المتلقي').toString();
+        final message = added.isNotEmpty
+            ? 'تم إضافة صنف جديد بواسطة $actor'
+            : 'تم إلغاء/حذف صنف بواسطة $actor';
+        unawaited(TopCountdownNotification.show(
+          context,
+          title: added.isNotEmpty ? 'صنف جديد' : 'صنف محذوف',
+          message: message,
+        ));
+      },
+    );
+
+    final seen = ref.watch(orderSeenItemIdsProvider(orderId));
+    if (seen == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        ref.read(orderSeenItemIdsProvider(orderId).notifier).state = {
+          for (final item in items) item.id,
+        };
+      });
+    }
 
     return Column(
       children: [
         for (final item in items)
           _PrepItemCard(
             item: item,
+            isNew: seen != null && !seen.contains(item.id),
             isChecked: checkedItemIds.contains(item.id) || item.isPrepared,
             hasPendingAlternatives: pendingItemIds.contains(item.id),
             onToggle: (checked) async {
@@ -4892,6 +5039,10 @@ class _CheckableProductsList extends ConsumerWidget {
                     .read(orderPrepChecklistProvider.notifier)
                     .update((state) => {...state}..remove(item.id));
               }
+              unawaited(OrderPrepChecklistStore.save(
+                orderId,
+                ref.read(orderPrepChecklistProvider),
+              ));
               try {
                 await ref
                     .read(adminOrdersRepositoryProvider)
@@ -4937,9 +5088,9 @@ class _CheckableProductsList extends ConsumerWidget {
                 ));
               }
             },
-            canSendAlternatives: ref.watch(staffSessionProvider)?.isAdmin ==
-                    true ||
-                ref.watch(adminCanProvider(AdminPermission.sendAlternatives)),
+            canSendAlternatives: _canSendSubstitutes(
+              ref.watch(staffSessionProvider),
+            ),
             palette: palette,
           ),
       ],
@@ -4956,9 +5107,11 @@ class _PrepItemCard extends StatelessWidget {
     required this.onSendAlternatives,
     required this.canSendAlternatives,
     required this.palette,
+    this.isNew = false,
   });
 
   final AdminOrderItem item;
+  final bool isNew;
   final bool isChecked;
   final bool hasPendingAlternatives;
   final ValueChanged<bool> onToggle;
@@ -5032,17 +5185,40 @@ class _PrepItemCard extends StatelessWidget {
     );
   }
 
-  Widget _productName({required double fontSize}) => Text(
-        item.productName,
-        key: Key('prep-item-name-${item.id}'),
-        softWrap: true,
-        style: TextStyle(
-          fontSize: fontSize,
-          fontWeight: FontWeight.w900,
-          height: 1.3,
-          decoration: isChecked ? TextDecoration.lineThrough : null,
-          color: isChecked ? palette.muted : palette.onSurface,
-        ),
+  Widget _productName({required double fontSize}) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (isNew)
+            Container(
+              key: Key('prep-item-new-${item.id}'),
+              margin: const EdgeInsets.only(bottom: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF3C7),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: const Text(
+                'صنف جديد',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w900,
+                  color: Color(0xFF92400E),
+                ),
+              ),
+            ),
+          Text(
+            item.productName,
+            key: Key('prep-item-name-${item.id}'),
+            softWrap: true,
+            style: TextStyle(
+              fontSize: fontSize,
+              fontWeight: FontWeight.w900,
+              height: 1.3,
+              decoration: isChecked ? TextDecoration.lineThrough : null,
+              color: isChecked ? palette.muted : palette.onSurface,
+            ),
+          ),
+        ],
       );
 
   Widget _stockBadge() {

@@ -635,7 +635,10 @@ class OrderInfoCard extends ConsumerWidget {
     final palette = context.palette;
 
     final id = '${order['id']}';
-    final shortId = id.length > 6 ? id.substring(0, 6) : id;
+    final daily = order['daily_order_number'];
+    final shortId = daily != null && '$daily'.trim().isNotEmpty
+        ? '$daily'
+        : (id.length > 6 ? id.substring(0, 6) : id);
     final status = '${order['status'] ?? ''}';
     final rawPhone = _text(customerPhone);
     final name = _text(customerName) ?? l10n.adminNoName;
@@ -776,7 +779,9 @@ class OrderInfoCard extends ConsumerWidget {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
-              '#$shortId',
+              daily != null && '$daily'.trim().isNotEmpty
+                  ? 'طلب #$shortId'
+                  : '#$shortId',
               style: TextStyle(
                 fontSize: compact ? 14 : (isMobile ? 18 : 20),
                 fontWeight: FontWeight.w900,

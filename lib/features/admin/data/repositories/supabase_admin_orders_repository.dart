@@ -59,7 +59,7 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
   Future<List<AdminOrderItem>> fetchOrderItems(String orderId) async {
     const withPrepared =
         'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
-        'is_prepared, '
+        'is_prepared, created_at, '
         'products(name, image_url, barcode, pos_item_ean, unit, pieces, price, '
         'discount_price, is_weight_based, stock_quantity)';
     const withoutPrepared =
@@ -77,14 +77,18 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
           rows = await _client
               .from('order_items')
               .select(withPrepared)
-              .eq('order_id', orderId);
+              .eq('order_id', orderId)
+              .order('created_at')
+              .order('id');
         } on PostgrestException catch (error) {
           final msg = error.message.toLowerCase();
           if (!msg.contains('is_prepared')) rethrow;
           rows = await _client
               .from('order_items')
               .select(withoutPrepared)
-              .eq('order_id', orderId);
+              .eq('order_id', orderId)
+              .order('created_at')
+              .order('id');
         }
         // Hub-created order not uploaded yet: its lines live on the hub only.
         if (rows.isEmpty && hub.usable) {
@@ -158,6 +162,7 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
         isWeightBased: weightBased && positiveWeight != null,
         stockQuantity: stock,
         isPrepared: row['is_prepared'] == true,
+        createdAt: row['created_at']?.toString(),
       ));
     }
 
@@ -230,10 +235,16 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
                       ? stockByBarcode[item.barcode!]
                       : null),
               isPrepared: item.isPrepared,
+              createdAt: item.createdAt,
             ),
       ];
     }
 
+    items.sort((a, b) {
+      final byTime = (a.createdAt ?? '').compareTo(b.createdAt ?? '');
+      if (byTime != 0) return byTime;
+      return a.id.compareTo(b.id);
+    });
     return items;
   }
 

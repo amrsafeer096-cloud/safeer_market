@@ -240,6 +240,15 @@ class HubDB:
         )
         # «المورد» filter: ",11,23," so `LIKE '%,11,%'` matches one supplier.
         self._add_missing_columns(c, "products", {"supplier_nos": "TEXT"})
+        self._add_missing_columns(
+            c,
+            "orders",
+            {
+                "daily_order_number": "INTEGER",
+                "items_updated_by": "TEXT",
+            },
+        )
+        self._add_missing_columns(c, "order_items", {"added_by": "TEXT"})
         try:
             c.executescript(FTS_SCHEMA)
             self.has_fts = True

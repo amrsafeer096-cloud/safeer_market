@@ -67,6 +67,7 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
       builder: (_) => _StaffCredentialsDialog(
         title: existing == null ? 'إضافة $_single' : 'تعديل $_single',
         existing: existing,
+        showPreparerGrants: _isPreparer,
       ),
     );
     if (result == null || !mounted) return;
@@ -109,6 +110,24 @@ class _AdminStaffSectionState extends ConsumerState<AdminStaffSection> {
         );
       }
       String? linkWarning;
+      if (staffId.isNotEmpty && _isPreparer) {
+        final current = existing == null
+            ? StaffPermissionCatalog.defaultsForRole('preparer')
+            : await service.staffMemberPermissions(staffId);
+        final next = {...current};
+        if (result.canSendSubstitutes) {
+          next.add('can_send_substitutes');
+        } else {
+          next.remove('can_send_substitutes');
+          next.remove('send_alternatives');
+        }
+        if (result.canAddOrderItems) {
+          next.add('can_add_order_items');
+        } else {
+          next.remove('can_add_order_items');
+        }
+        await service.setStaffPermissions(staffId, next);
+      }
       if (staffId.isNotEmpty) {
         final email = result.email?.trim() ?? '';
         final hadEmail = (existing?.email ?? '').trim().isNotEmpty;
@@ -440,6 +459,8 @@ class _StaffFormResult {
     required this.username,
     this.password,
     this.email,
+    this.canSendSubstitutes = false,
+    this.canAddOrderItems = false,
   });
 
   final String name;
@@ -451,20 +472,28 @@ class _StaffFormResult {
 
   /// Linked Auth email; empty clears the staff↔profile link.
   final String? email;
+  final bool canSendSubstitutes;
+  final bool canAddOrderItems;
 }
 
-class _StaffCredentialsDialog extends StatefulWidget {
-  const _StaffCredentialsDialog({required this.title, this.existing});
+class _StaffCredentialsDialog extends ConsumerStatefulWidget {
+  const _StaffCredentialsDialog({
+    required this.title,
+    this.existing,
+    this.showPreparerGrants = false,
+  });
 
   final String title;
   final StaffMember? existing;
+  final bool showPreparerGrants;
 
   @override
-  State<_StaffCredentialsDialog> createState() =>
+  ConsumerState<_StaffCredentialsDialog> createState() =>
       _StaffCredentialsDialogState();
 }
 
-class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
+class _StaffCredentialsDialogState
+    extends ConsumerState<_StaffCredentialsDialog> {
   final _form = GlobalKey<FormState>();
   late final _name = TextEditingController(text: widget.existing?.name ?? '');
   late final _phone = TextEditingController(text: widget.existing?.phone ?? '');
@@ -474,8 +503,32 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
       TextEditingController(text: widget.existing?.email ?? '');
   final _password = TextEditingController();
   var _obscure = true;
+  var _canSendSubstitutes = false;
+  var _canAddOrderItems = false;
 
   bool get _editing => widget.existing != null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.showPreparerGrants && widget.existing != null) {
+      Future<void>.microtask(_loadGrants);
+    }
+  }
+
+  Future<void> _loadGrants() async {
+    try {
+      final keys = await ref
+          .read(systemAdminServiceProvider)
+          .staffMemberPermissions(widget.existing!.id);
+      if (!mounted) return;
+      setState(() {
+        _canSendSubstitutes = keys.contains('can_send_substitutes') ||
+            keys.contains('send_alternatives');
+        _canAddOrderItems = keys.contains('can_add_order_items');
+      });
+    } catch (_) {}
+  }
 
   @override
   void dispose() {
@@ -498,6 +551,8 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
         username: _username.text.trim(),
         password: password.isEmpty ? null : password,
         email: _email.text.trim(),
+        canSendSubstitutes: _canSendSubstitutes,
+        canAddOrderItems: _canAddOrderItems,
       ),
     );
   }
@@ -603,6 +658,24 @@ class _StaffCredentialsDialogState extends State<_StaffCredentialsDialog> {
                   return null;
                 },
               ),
+              if (widget.showPreparerGrants) ...[
+                SwitchListTile(
+                  key: const Key('staff-can-send-substitutes'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('إرسال بدائل'),
+                  value: _canSendSubstitutes,
+                  onChanged: (value) =>
+                      setState(() => _canSendSubstitutes = value),
+                ),
+                SwitchListTile(
+                  key: const Key('staff-can-add-order-items'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('إضافة صنف للطلب'),
+                  value: _canAddOrderItems,
+                  onChanged: (value) =>
+                      setState(() => _canAddOrderItems = value),
+                ),
+              ],
             ],
           ),
         ),

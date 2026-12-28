@@ -69,6 +69,8 @@ class OrderEditLine {
   }
 
   Map<String, dynamic> toRpcJson() => {
+        if (existingItemId != null && existingItemId!.trim().isNotEmpty)
+          'id': existingItemId,
         'product_id': productId,
         'quantity': soldByWeight ? 1 : (quantity < 1 ? 1 : quantity),
         'price_at_time': unitPrice,

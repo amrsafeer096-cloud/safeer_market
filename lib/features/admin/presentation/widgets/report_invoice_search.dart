@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../data/invoice_lookup_service.dart';
+import '../../domain/daily_order_number.dart';
 import '../../domain/entities/order_status.dart';
 import 'invoice_preview_sheet.dart';
 
@@ -19,12 +20,16 @@ class ReportInvoiceSearch extends StatefulWidget {
     super.key,
     this.compact = false,
     this.widthFactor = 0.4,
+    this.from,
+    this.to,
   });
 
   final bool compact;
 
   /// Preferred width fraction of the parent when [compact] (0.35–0.45).
   final double widthFactor;
+  final DateTime? from;
+  final DateTime? to;
 
   @override
   State<ReportInvoiceSearch> createState() => _ReportInvoiceSearchState();
@@ -49,7 +54,7 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
   void _onChanged(String text) {
     _debounce?.cancel();
     final trimmed = text.trim();
-    if (trimmed.length < 2) {
+    if (trimmed.length < 2 && parseDailyOrderQuery(trimmed) == null) {
       setState(() {
         _hits = const [];
         _error = null;
@@ -66,6 +71,8 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
       final hits = await searchReportInvoices(
         Supabase.instance.client,
         query,
+        from: widget.from,
+        to: widget.to,
       );
       if (!mounted || _controller.text.trim() != query) return;
       setState(() {
@@ -96,15 +103,6 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
     };
   }
 
-  String _shortId(Map<String, dynamic> order) {
-    final fujitsu = order['fujitsu_order_id']?.toString().trim();
-    if (fujitsu != null && fujitsu.isNotEmpty) return fujitsu;
-    final receipt = order['pos_receipt_number']?.toString().trim();
-    if (receipt != null && receipt.isNotEmpty) return receipt;
-    final id = '${order['id']}';
-    return id.length >= 8 ? id.substring(0, 8) : id;
-  }
-
   Widget _field({required bool dense}) {
     final query = _controller.text.trim();
     return TextField(
@@ -115,11 +113,14 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
       textInputAction: TextInputAction.search,
       onSubmitted: (value) {
         _debounce?.cancel();
-        if (value.trim().length >= 2) _run(value.trim());
+        final submitted = value.trim();
+        if (submitted.length >= 2 || parseDailyOrderQuery(submitted) != null) {
+          _run(submitted);
+        }
       },
       style: TextStyle(fontSize: dense ? 13 : 14, fontWeight: FontWeight.w600),
       decoration: InputDecoration(
-        hintText: 'بحث عن فاتورة (اسم / تليفون / رقم الطلب)',
+        hintText: 'بحث برقم الطلب اليومي، كود العميل، الاسم، الهاتف، أو الشارع',
         isDense: true,
         contentPadding: EdgeInsets.symmetric(
           horizontal: 10,
@@ -166,7 +167,9 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
         ),
       );
     }
-    if (!_loading && query.length >= 2 && _hits.isEmpty) {
+    if (!_loading &&
+        (query.length >= 2 || parseDailyOrderQuery(query) != null) &&
+        _hits.isEmpty) {
       return Padding(
         padding: const EdgeInsets.only(top: 6),
         child: Text(
@@ -220,7 +223,7 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
               subtitle: Text(
                 [
                   if (phone.isNotEmpty) phone,
-                  '#${_shortId(order)}',
+                  dailyOrderBadge(order),
                   _statusLabel(order['status']),
                   if (whenLabel.isNotEmpty) whenLabel,
                 ].join(' • '),

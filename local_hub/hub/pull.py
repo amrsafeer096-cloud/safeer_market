@@ -397,8 +397,8 @@ class Mirror:
                     "INSERT INTO orders(id, created_at, status, customer_name, "
                     "customer_phone, total_amount, pos_receipt_number, "
                     "fujitsu_order_id, origin, cloud_synced, item_count, "
-                    "local_updated_at, search_text, data_json) "
-                    "VALUES(?,?,?,?,?,?,?,?,'cloud',1,?,?,?,?) "
+                    "local_updated_at, search_text, data_json, daily_order_number) "
+                    "VALUES(?,?,?,?,?,?,?,?,'cloud',1,?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET created_at=excluded.created_at, "
                     "status=excluded.status, customer_name=excluded.customer_name, "
                     "customer_phone=excluded.customer_phone, "
@@ -407,7 +407,8 @@ class Mirror:
                     "fujitsu_order_id=excluded.fujitsu_order_id, "
                     "cloud_synced=1, item_count=excluded.item_count, "
                     "local_updated_at=excluded.local_updated_at, "
-                    "search_text=excluded.search_text, data_json=excluded.data_json",
+                    "search_text=excluded.search_text, data_json=excluded.data_json, "
+                    "daily_order_number=excluded.daily_order_number",
                     (
                         oid,
                         r.get("created_at"),
@@ -427,6 +428,7 @@ class Mirror:
                             r.get("fujitsu_order_id"),
                         ),
                         raw,
+                        r.get("daily_order_number"),
                     ),
                 )
                 need_items.append(oid)

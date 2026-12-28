@@ -298,7 +298,12 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.start,
           children: [
-            const ReportInvoiceSearch(compact: true, widthFactor: 0.42),
+            ReportInvoiceSearch(
+              compact: true,
+              widthFactor: 0.42,
+              from: _filters.from,
+              to: _filters.to,
+            ),
             if (visible.contains(ReportFilter.date))
               ReportDateRangeBar(
                 from: _filters.from,

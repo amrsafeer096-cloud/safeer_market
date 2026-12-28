@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import Any, Optional
 
 from .arabic import build_search_text, like_any_group, search_token_groups
@@ -83,6 +84,8 @@ INSERT_COLUMNS = (
     "pos_receipt_number",
     "fujitsu_synced_at",
     "fujitsu_status_code",
+    "daily_order_number",
+    "items_updated_by",
 )
 
 PAYMENT_METHODS = ("cash", "visa_on_delivery", "instapay")
@@ -132,7 +135,7 @@ class OrdersService:
         """Rows shaped like `select('*, order_items(count)')`."""
         cutoff = since or business_day_start().isoformat()
         sql = (
-            "SELECT data_json, item_count FROM orders WHERE created_at >= ? "
+            "SELECT data_json, item_count, daily_order_number FROM orders WHERE created_at >= ? "
             "AND origin != 'superseded'"
         )
         params: list[Any] = [cutoff]
@@ -147,7 +150,10 @@ class OrdersService:
         for r in self.db.query(sql, params):
             row = json.loads(r["data_json"])
             row["order_items"] = [{"count": int(r["item_count"] or 0)}]
+            if not row.get("daily_order_number") and r.get("daily_order_number"):
+                row["daily_order_number"] = r.get("daily_order_number")
             out.append(row)
+        self._fill_daily_numbers(out)
         return out
 
     def get_order(self, order_id: str) -> dict[str, Any]:
@@ -338,6 +344,7 @@ class OrdersService:
 
         order_id = str(uuid.uuid4())
         now = utc_now_iso()
+        daily_number = self._next_daily_number(now)
         lines: list[dict[str, Any]] = []
         items_total = 0.0
         for raw in items_in:
@@ -407,14 +414,16 @@ class OrdersService:
             "points_discount": 0,
             "points_redeemed": 0,
             "delivery_instructions": payload.get("delivery_instructions") or [],
+            "daily_order_number": daily_number,
             "_client_request_id": request_id,
         }
         with self.db.tx() as c:
             c.execute(
                 "INSERT INTO orders(id, created_at, status, customer_name, "
                 "customer_phone, total_amount, origin, cloud_synced, pos_state, "
-                "item_count, local_updated_at, search_text, data_json) "
-                "VALUES(?,?,?,?,?,?,'hub',0,'pending',?,?,?,?)",
+                "item_count, local_updated_at, search_text, data_json, "
+                "daily_order_number) "
+                "VALUES(?,?,?,?,?,?,'hub',0,'pending',?,?,?,?,?)",
                 (
                     order_id,
                     now,
@@ -426,6 +435,7 @@ class OrdersService:
                     now,
                     build_search_text(name, phone, order["address_details"]),
                     json.dumps(order, ensure_ascii=False, default=str),
+                    daily_number,
                 ),
             )
             for ln in lines:
@@ -551,6 +561,197 @@ class OrdersService:
                 record_id=order_id,
                 payload={"patch": patch},
             )
+
+    def _cairo_day(self, iso: str) -> str:
+        try:
+            stamp = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        except ValueError:
+            stamp = datetime.now(timezone.utc)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return stamp.astimezone(ZoneInfo("Africa/Cairo")).date().isoformat()
+
+    def _next_daily_number(self, created_at: str) -> int:
+        day = self._cairo_day(created_at)
+        highest = 0
+        for row in self.db.query(
+            "SELECT created_at, daily_order_number, data_json FROM orders"
+        ):
+            if self._cairo_day(str(row.get("created_at") or "")) != day:
+                continue
+            n = row.get("daily_order_number")
+            if n is None:
+                try:
+                    n = json.loads(row.get("data_json") or "{}").get(
+                        "daily_order_number"
+                    )
+                except ValueError:
+                    n = None
+            try:
+                highest = max(highest, int(n or 0))
+            except (TypeError, ValueError):
+                pass
+        return highest + 1
+
+    def _fill_daily_numbers(self, orders: list[dict[str, Any]]) -> None:
+        missing_days = {
+            self._cairo_day(str(o.get("created_at") or ""))
+            for o in orders
+            if not o.get("daily_order_number")
+        }
+        if not missing_days:
+            return
+        by_day: dict[str, list[dict[str, Any]]] = {d: [] for d in missing_days}
+        for row in self.db.query(
+            "SELECT id, created_at, daily_order_number, data_json FROM orders"
+        ):
+            day = self._cairo_day(str(row.get("created_at") or ""))
+            if day not in by_day:
+                continue
+            data = json.loads(row.get("data_json") or "{}")
+            by_day[day].append(
+                {
+                    "id": row["id"],
+                    "created_at": row.get("created_at"),
+                    "daily_order_number": row.get("daily_order_number")
+                    or data.get("daily_order_number"),
+                }
+            )
+        assigned: dict[str, int] = {}
+        for day, rows in by_day.items():
+            rows.sort(key=lambda r: (str(r.get("created_at") or ""), str(r["id"])))
+            used = {
+                int(r["daily_order_number"])
+                for r in rows
+                if r.get("daily_order_number")
+            }
+            nxt = 1
+            for r in rows:
+                if r.get("daily_order_number"):
+                    assigned[str(r["id"])] = int(r["daily_order_number"])
+                    continue
+                while nxt in used:
+                    nxt += 1
+                assigned[str(r["id"])] = nxt
+                used.add(nxt)
+                nxt += 1
+        for order in orders:
+            if not order.get("daily_order_number"):
+                n = assigned.get(str(order.get("id")))
+                if n:
+                    order["daily_order_number"] = n
+
+    def add_order_item(
+        self,
+        order_id: str,
+        payload: dict[str, Any],
+        staff: dict[str, Any],
+    ) -> dict[str, Any]:
+        staff_id = str(staff.get("sid") or staff.get("id") or "")
+        rows = self.db.query("SELECT * FROM staff WHERE id = ? LIMIT 1", (staff_id,))
+        from .auth import permission_keys
+
+        keys = permission_keys(rows[0]) if rows else []
+        role = str((rows[0].get("role") if rows else staff.get("role")) or "")
+        allowed = role == "admin" or "__all__" in keys or "can_add_order_items" in keys
+        if not allowed:
+            raise OrderError(403, "forbidden", "لا تملك صلاحية إضافة صنف للطلب")
+        product_id = _blank(payload.get("product_id"))
+        products = self.db.query(
+            "SELECT id, price, discount_price, data_json FROM products WHERE id = ?",
+            (product_id,),
+        )
+        if not product_id or not products:
+            raise OrderError(404, "product_not_found", "الصنف غير موجود")
+        product = products[0]
+        price = _f(product.get("price"))
+        disc = _f(product.get("discount_price"))
+        unit = disc if 0 < disc < price else price
+        grams = payload.get("weight_in_grams")
+        grams_i = int(_f(grams, 0)) if grams not in (None, "") else 0
+        qty = 1 if grams_i > 0 else int(_f(payload.get("quantity"), 1))
+        if qty < 1 or qty > 999:
+            raise OrderError(400, "invalid_quantity", "كمية غير صحيحة")
+        line_price = round(unit * grams_i / 1000.0, 2) if grams_i > 0 else unit
+        item_id = str(uuid.uuid4())
+        now = utc_now_iso()
+        line = {
+            "id": item_id,
+            "order_id": order_id,
+            "product_id": product_id,
+            "quantity": qty,
+            "price_at_time": line_price,
+            "weight_in_grams": grams_i or None,
+            "notes": None,
+            "is_prepared": False,
+            "created_at": now,
+            "added_by": str(staff.get("name") or ""),
+        }
+        with self.db.tx() as c:
+            order = c.execute(
+                "SELECT data_json, item_count FROM orders WHERE id = ?", (order_id,)
+            ).fetchone()
+            if order is None:
+                raise OrderError(404, "not_found", "الطلب غير موجود على الهب")
+            data = json.loads(order[0])
+            if data.get("status") in ("cancelled", "delivered") or data.get(
+                "prep_completed_at"
+            ):
+                raise OrderError(409, "locked", "لا يمكن إضافة صنف لهذا الطلب الآن")
+            c.execute(
+                "INSERT INTO order_items(id, order_id, product_id, quantity, "
+                "price_at_time, weight_in_grams, notes, is_prepared, created_at, data_json) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    item_id,
+                    order_id,
+                    product_id,
+                    qty,
+                    line_price,
+                    grams_i or None,
+                    None,
+                    0,
+                    now,
+                    json.dumps(line, ensure_ascii=False),
+                ),
+            )
+            rows = c.execute(
+                "SELECT quantity, price_at_time, weight_in_grams FROM order_items "
+                "WHERE order_id = ?",
+                (order_id,),
+            ).fetchall()
+            items_total = 0.0
+            for row in rows:
+                items_total += float(row[1] or 0) * int(row[0] or 1)
+            fee = _f(data.get("delivery_fee"))
+            discount = _f(data.get("points_discount"))
+            data["total_amount"] = max(0, round(items_total + fee - discount, 2))
+            data["items_updated_at"] = now
+            data["items_updated_by"] = str(staff.get("name") or "")
+            data["item_count"] = len(rows)
+            c.execute(
+                "UPDATE orders SET total_amount = ?, item_count = ?, "
+                "local_updated_at = ?, data_json = ? WHERE id = ?",
+                (
+                    data["total_amount"],
+                    len(rows),
+                    now,
+                    json.dumps(data, ensure_ascii=False, default=str),
+                    order_id,
+                ),
+            )
+            self.db.enqueue(
+                c,
+                entity="order_items",
+                action="add_item",
+                record_id=order_id,
+                payload={"item": line, "order_patch": {
+                    "total_amount": data["total_amount"],
+                    "items_updated_at": now,
+                    "items_updated_by": data["items_updated_by"],
+                }},
+            )
+        return {"id": item_id, "order_id": order_id, "total_amount": data["total_amount"]}
 
     def set_item_prepared(self, item_id: str, prepared: bool) -> dict[str, Any]:
         with self.db.tx() as c:

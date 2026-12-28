@@ -176,6 +176,17 @@ abstract final class StaffPermissionCatalog {
       legacy: AdminPermission.holdOrder,
     ),
     StaffPermissionItem(
+      key: 'can_send_substitutes',
+      label: 'إرسال بدائل',
+      column: orders,
+      legacy: AdminPermission.sendAlternatives,
+    ),
+    StaffPermissionItem(
+      key: 'can_add_order_items',
+      label: 'إضافة صنف للطلب',
+      column: orders,
+    ),
+    StaffPermissionItem(
       key: 'can_manage_products',
       label: 'إدارة المنتجات',
       column: catalog,

@@ -482,24 +482,27 @@ class OrderVoiceDiff {
         actor: cur.preparer,
       ));
     }
+    final itemActor = cur.itemsUpdatedBy.isNotEmpty
+        ? cur.itemsUpdatedBy
+        : cur.taker;
     if (cur.itemCount > prev.itemCount) {
       out.add(cur.event(
         OrderVoiceKind.itemAdded,
         'add:${cur.id}:${cur.itemCount}:${cur.itemsUpdated}',
-        actor: cur.taker,
+        actor: itemActor,
       ));
     } else if (cur.itemCount < prev.itemCount) {
       out.add(cur.event(
         OrderVoiceKind.itemCancelled,
         'remove:${cur.id}:${cur.itemCount}:${cur.itemsUpdated}',
-        actor: cur.taker.isNotEmpty ? cur.taker : cur.preparer,
+        actor: itemActor.isNotEmpty ? itemActor : cur.preparer,
       ));
     } else if (cur.itemsUpdated.isNotEmpty &&
         cur.itemsUpdated != prev.itemsUpdated) {
       out.add(cur.event(
         OrderVoiceKind.itemSubstituted,
         'edit:${cur.id}:${cur.itemsUpdated}',
-        actor: cur.taker,
+        actor: itemActor,
       ));
     }
     return out;
@@ -520,6 +523,7 @@ class _OrderSnap {
     required this.prepDone,
     required this.itemCount,
     required this.itemsUpdated,
+    required this.itemsUpdatedBy,
     required this.source,
     required this.orderNum,
   });
@@ -536,6 +540,7 @@ class _OrderSnap {
   final bool prepDone;
   final int itemCount;
   final String itemsUpdated;
+  final String itemsUpdatedBy;
   final String source;
   final String orderNum;
 
@@ -554,6 +559,7 @@ class _OrderSnap {
       prepDone: order['prep_completed_at'] != null,
       itemCount: _count(order),
       itemsUpdated: text('items_updated_at'),
+      itemsUpdatedBy: text('items_updated_by'),
       source: text('order_source'),
       orderNum: OrderVoiceAnnouncementFormatter.shortOrderNumber(order),
     );

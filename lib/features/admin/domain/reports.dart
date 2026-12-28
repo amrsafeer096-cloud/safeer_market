@@ -1,3 +1,4 @@
+import 'daily_order_number.dart';
 import 'entities/order_status.dart';
 import 'order_hold_switch.dart';
 import 'order_prep_timer.dart';
@@ -294,11 +295,6 @@ Duration? _average(List<Duration?> nullable) {
   return Duration(seconds: (total / values.length).round());
 }
 
-String _shortId(Object? id) {
-  final text = '$id';
-  return '#${text.length > 6 ? text.substring(0, 6) : text}';
-}
-
 bool _cancelled(Map<String, dynamic> order) =>
     OrderStatus.normalize('${order['status'] ?? ''}') ==
     OrderStatus.cancelled.value;
@@ -417,7 +413,7 @@ ReportTable _deliveryOrders(List<Map<String, dynamic>> orders, Money fmt) {
     rows: [
       for (final o in orders)
         [
-          _shortId(o['fujitsu_order_id'] ?? o['id']),
+          dailyOrderLabel(o),
           _dateTime(_time(o['created_at'])),
           _orderSourceLabel(o['order_source']),
           _text(o['customer_name']) ?? '—',
@@ -684,7 +680,7 @@ ReportTable _preparerScores(List<Map<String, dynamic>> orders) {
     details[e.key] = [
       for (final o in lines)
         [
-          _shortId(o['fujitsu_order_id'] ?? o['id']),
+          dailyOrderLabel(o),
           '${orderItemCount(o) > 0 ? orderItemCount(o) : '—'}',
           _dateTime(_time(o['prep_started_at']) ?? _time(o['created_at'])),
           _dateTime(_time(o['prep_completed_at'])),
@@ -847,7 +843,7 @@ ReportTable _followUp(List<Map<String, dynamic>> orders, DateTime now) {
     rows: [
       for (final o in orders)
         [
-          _shortId(o['fujitsu_order_id'] ?? o['id']),
+          dailyOrderLabel(o),
           _dateTime(_time(o['created_at'])),
           _text(o['customer_name']) ?? '—',
           reportStatusName(o['status']),

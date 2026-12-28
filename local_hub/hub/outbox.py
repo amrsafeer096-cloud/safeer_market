@@ -211,6 +211,20 @@ class OutboxWorker:
         if entity == "order_action_logs" and action == "insert":
             self._push_log(payload["row"])
             return True
+        if entity == "order_items" and action == "add_item":
+            item = dict(payload.get("item") or {})
+            patch = dict(payload.get("order_patch") or {})
+            self.cloud.call(
+                lambda c: c.table("order_items").upsert(item).execute()
+            )
+            if patch and m.get("record_id"):
+                self.cloud.call(
+                    lambda c: c.table("orders")
+                    .update(patch)
+                    .eq("id", m["record_id"])
+                    .execute()
+                )
+            return True
         if entity == "order_items" and action == "set_prepared":
             item_id, prepared = payload["item_id"], bool(payload["prepared"])
             self.cloud.call(

@@ -78,6 +78,7 @@ class AdminOrderItem {
     this.isWeightBased = false,
     this.stockQuantity,
     this.isPrepared = false,
+    this.createdAt,
   });
 
   /// `order_items.id`.
@@ -116,6 +117,9 @@ class AdminOrderItem {
 
   /// Preparer checked this line off (`order_items.is_prepared`).
   final bool isPrepared;
+
+  /// `order_items.created_at`, used to keep a stable checklist order.
+  final String? createdAt;
 
   String? get trimmedNotes {
     final t = notes?.trim();
