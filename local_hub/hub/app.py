@@ -41,7 +41,12 @@ from .db import HubDB, utc_now_iso
 from .orders_service import OrderError, OrdersService
 from .outbox import OutboxWorker
 from .pull import Mirror
-from .tts import synthesize, tts_available
+from .tts import (
+    elevenlabs_configured,
+    synthesize,
+    synthesize_elevenlabs,
+    tts_available,
+)
 
 
 def lan_ipv4_addresses() -> list[str]:
@@ -128,6 +133,8 @@ class Hub:
             "lan_urls": [f"http://{ip}:{self.s.port}" for ip in lan_ipv4_addresses()],
             "uptime_seconds": int(time.time() - self.started_at),
             "tts_available": tts_available(),
+            "tts_edge_available": tts_available(),
+            "tts_elevenlabs_configured": elevenlabs_configured(),
         }
 
 
@@ -199,6 +206,25 @@ async def api_tts(
     if not audio:
         return JSONResponse(
             {"error": "tts_unavailable", "message": "الصوت المحلي غير متاح"},
+            status_code=503,
+        )
+    return Response(content=audio, media_type="audio/mpeg")
+
+
+@app.post("/api/tts/elevenlabs")
+async def api_tts_elevenlabs(
+    body: dict[str, Any] = Body(default={}),
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> Response:
+    """Shared ElevenLabs proxy. The API key never leaves the hub."""
+    audio = await synthesize_elevenlabs(
+        str(body.get("text") or ""),
+        str(body.get("voice_id") or "j8wyJ8v7bFg37O0sIkVe"),
+        str(body.get("model_id") or "eleven_flash_v2_5"),
+    )
+    if not audio:
+        return JSONResponse(
+            {"error": "tts_unavailable", "message": "صوت ElevenLabs غير متاح"},
             status_code=503,
         )
     return Response(content=audio, media_type="audio/mpeg")

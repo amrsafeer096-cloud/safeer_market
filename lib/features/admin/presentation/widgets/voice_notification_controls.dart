@@ -106,171 +106,324 @@ class _VoiceSettingsDialog extends StatefulWidget {
 
 class _VoiceSettingsDialogState extends State<_VoiceSettingsDialog> {
   final _service = VoiceNotificationService.instance;
+  late final TextEditingController _voiceId;
+  late final TextEditingController _apiKey;
+  var _hideKey = true;
+  var _wasSpeaking = false;
+
+  static const _fieldBorder = OutlineInputBorder(
+    borderRadius: BorderRadius.all(Radius.circular(10)),
+    borderSide: BorderSide(color: Color(0xFF94A3B8)),
+  );
 
   @override
   void initState() {
     super.initState();
+    _voiceId = TextEditingController(text: _service.elevenLabsVoiceId);
+    _apiKey = TextEditingController(text: _service.elevenLabsApiKey);
     _service.addListener(_refresh);
-    unawaited(_service.load());
+    unawaited(_service.load().then((_) {
+      if (!mounted) return;
+      _voiceId.text = _service.elevenLabsVoiceId;
+      _apiKey.text = _service.elevenLabsApiKey;
+    }));
+    if (HubApi.instance.enabled) {
+      unawaited(HubApi.instance.health().then((_) {
+        if (mounted) setState(() {});
+      }));
+    }
   }
 
   @override
   void dispose() {
     _service.removeListener(_refresh);
+    _voiceId.dispose();
+    _apiKey.dispose();
     super.dispose();
   }
 
   void _refresh() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (_wasSpeaking && !_service.speaking && _service.lastError != null) {
+      final message = _service.lastError!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(message),
+          backgroundColor: Colors.red.shade700,
+        ));
+      });
+    }
+    _wasSpeaking = _service.speaking;
+    setState(() {});
   }
+
+  InputDecoration _decoration(String label) => InputDecoration(
+        labelText: label,
+        filled: true,
+        fillColor: Colors.white,
+        border: _fieldBorder,
+        enabledBorder: _fieldBorder,
+        focusedBorder: _fieldBorder.copyWith(
+          borderSide: const BorderSide(color: Color(0xFF1D4ED8), width: 1.6),
+        ),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      );
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    final hub = HubApi.instance;
-    final healthTts = hub.lastHealth?.ttsAvailable == true;
-    final voices = _service.arabicVoices;
+    final voices = _service.maleArabicVoices;
+    final selectedMale = _service.activeMaleVoice?.id;
     return Directionality(
       textDirection: TextDirection.rtl,
-      child: AlertDialog(
+      child: Dialog(
         key: const Key('voice-notification-settings'),
-        title: const Text('الإذاعة الصوتية للإشعارات'),
-        content: SizedBox(
-          width: 420,
-          child: SingleChildScrollView(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440, maxHeight: 640),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    _modeChip(VoiceAlertMode.voice, '🔊 إشعار ناطق'),
-                    _modeChip(VoiceAlertMode.beep, '🔔 صوت اسكانر فقط'),
-                    _modeChip(VoiceAlertMode.mute, '🔇 صامت'),
-                  ],
+                const Text(
+                  'الإذاعة الصوتية للإشعارات',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  key: ValueKey('voice-picker-${_dropdownValue(voices)}'),
-                  initialValue: _dropdownValue(voices),
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'الصوت'),
-                  items: [
-                    if (hub.usable && (healthTts || _service.useHubVoice))
-                      const DropdownMenuItem(
-                        value: VoiceNotificationService.hubVoiceId,
-                        child: Text('صوت السيرفر المحلي (مصري - رجل)'),
-                      ),
-                    for (final voice in voices)
-                      DropdownMenuItem(
-                        value: voice.id,
-                        child: Text(
-                          ArabicVoicePicker.label(voice),
-                          overflow: TextOverflow.ellipsis,
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            _modeChip(VoiceAlertMode.voice, 'إشعار ناطق'),
+                            _modeChip(VoiceAlertMode.beep, 'صوت اسكانر فقط'),
+                            _modeChip(VoiceAlertMode.mute, 'صامت'),
+                          ],
                         ),
-                      ),
-                    if (voices.isEmpty)
-                      const DropdownMenuItem(
-                        value: '',
-                        child: Text('الصوت الافتراضي للمتصفح'),
-                      ),
-                  ],
-                  onChanged: (id) {
-                    if (id == VoiceNotificationService.hubVoiceId) {
-                      unawaited(_service.setUseHubVoice(true));
-                      return;
-                    }
-                    unawaited(_service.setUseHubVoice(false));
-                    unawaited(_service.setVoice(id == '' ? null : id));
-                  },
-                ),
-                if (hub.usable)
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'استخدام صوت مصري فائق الوضوح (السيرفر المحلي)',
-                      style: TextStyle(fontSize: 13),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            _engineChip(
+                              VoiceEngine.elevenLabs,
+                              'ElevenLabs (صوت احترافي)',
+                            ),
+                            _engineChip(
+                              VoiceEngine.hub,
+                              'صوت مصري مجاني (السيرفر)',
+                            ),
+                            _engineChip(
+                              VoiceEngine.browser,
+                              'صوت المتصفح (راجل فقط)',
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        if (_service.engine == VoiceEngine.elevenLabs) ...[
+                          TextField(
+                            controller: _voiceId,
+                            decoration: _decoration('Voice ID'),
+                            onChanged: (v) =>
+                                unawaited(_service.setElevenLabsVoiceId(v)),
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: _apiKey,
+                            obscureText: _hideKey,
+                            decoration: _decoration('ElevenLabs API Key').copyWith(
+                              suffixIcon: IconButton(
+                                tooltip: _hideKey ? 'إظهار' : 'إخفاء',
+                                onPressed: () =>
+                                    setState(() => _hideKey = !_hideKey),
+                                icon: Icon(_hideKey
+                                    ? Icons.visibility_rounded
+                                    : Icons.visibility_off_rounded),
+                              ),
+                            ),
+                            onChanged: (v) =>
+                                unawaited(_service.setElevenLabsApiKey(v)),
+                          ),
+                          if (_service.hubElevenLabsConfigured)
+                            const Padding(
+                              padding: EdgeInsets.only(top: 8),
+                              child: Align(
+                                alignment: AlignmentDirectional.centerStart,
+                                child: Chip(
+                                  label: Text('مفعّل من السيرفر'),
+                                  backgroundColor: Color(0xFFDCFCE7),
+                                ),
+                              ),
+                            ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            children: [
+                              ChoiceChip(
+                                label: const Text('سريع (Flash v2.5)'),
+                                selected: _service.elevenLabsModel ==
+                                    VoiceNotificationService.flashModel,
+                                onSelected: (_) => unawaited(
+                                  _service.setElevenLabsModel(
+                                    VoiceNotificationService.flashModel,
+                                  ),
+                                ),
+                              ),
+                              ChoiceChip(
+                                label: const Text('جودة عالية (Multilingual v2)'),
+                                selected: _service.elevenLabsModel ==
+                                    VoiceNotificationService.richModel,
+                                onSelected: (_) => unawaited(
+                                  _service.setElevenLabsModel(
+                                    VoiceNotificationService.richModel,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                        if (_service.engine == VoiceEngine.hub)
+                          Text(
+                            _service.hubEdgeAvailable
+                                ? 'السيرفر المحلي جاهز لصوت شاكر المصري.'
+                                : 'ثبّت edge-tts على السيرفر المحلي: pip install edge-tts',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        if (_service.engine != VoiceEngine.browser &&
+                            _service.maleArabicVoices.isEmpty &&
+                            !_service.elevenLabsReady &&
+                            !_service.hubEdgeAvailable)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFFBEB),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: const Color(0xFFF59E0B)),
+                              ),
+                              child: const Text(
+                                VoiceNotificationService.missingMaleVoiceNotice,
+                                style: TextStyle(fontSize: 12.5, height: 1.45),
+                              ),
+                            ),
+                          ),
+                        if (_service.engine == VoiceEngine.browser) ...[
+                          if (voices.isEmpty)
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFFBEB),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: const Color(0xFFF59E0B)),
+                              ),
+                              child: const Text(
+                                VoiceNotificationService.missingMaleVoiceNotice,
+                                style: TextStyle(fontSize: 12.5, height: 1.45),
+                              ),
+                            )
+                          else
+                            DropdownButtonFormField<String>(
+                              key: const Key('voice-picker'),
+                              initialValue: selectedMale != null &&
+                                      voices.any((v) => v.id == selectedMale)
+                                  ? selectedMale
+                                  : voices.first.id,
+                              isExpanded: true,
+                              decoration: _decoration('صوت المتصفح'),
+                              items: [
+                                for (final voice in voices)
+                                  DropdownMenuItem(
+                                    value: voice.id,
+                                    child: Text(
+                                      ArabicVoicePicker.label(voice),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                              ],
+                              onChanged: (id) =>
+                                  unawaited(_service.setVoice(id)),
+                            ),
+                        ],
+                        const SizedBox(height: 8),
+                        Text('سرعة الكلام  ${_service.rate.toStringAsFixed(2)}×'),
+                        Slider(
+                          min: 0.75,
+                          max: 1.4,
+                          value: _service.rate,
+                          onChanged: (v) => unawaited(_service.setRate(v)),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('ذكر رقم الأوردر في الصوت'),
+                          value: _service.includeOrderNumberInVoice,
+                          onChanged: (v) =>
+                              unawaited(_service.setIncludeOrderNumber(v)),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('نغمة تنبيه قصيرة قبل الكلام'),
+                          value: _service.chimeBeforeSpeech,
+                          onChanged: (v) => unawaited(_service.setChime(v)),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('إعلان بدء التحضير'),
+                          value: _service.announcePrepStart,
+                          onChanged: (v) =>
+                              unawaited(_service.setAnnouncePrepStart(v)),
+                        ),
+                        Row(
+                          children: [
+                            FilledButton.icon(
+                              key: const Key('voice-test-button'),
+                              onPressed: () => unawaited(_service.testVoice()),
+                              icon: const Icon(Icons.play_arrow_rounded),
+                              label: const Text('تجربة الصوت'),
+                            ),
+                            const SizedBox(width: 8),
+                            if (_service.speaking) ...[
+                              Flexible(
+                                child: Text(
+                                  'جاري الإذاعة...',
+                                  style: TextStyle(
+                                    color: palette.accent,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: _service.stop,
+                                child: const Text('إيقاف'),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
                     ),
-                    value: _service.useHubVoice,
-                    onChanged: (v) => unawaited(_service.setUseHubVoice(v)),
                   ),
-                const SizedBox(height: 8),
-                Text('سرعة الكلام  ${_service.rate.toStringAsFixed(2)}×'),
-                Slider(
-                  min: 0.75,
-                  max: 1.4,
-                  value: _service.rate,
-                  onChanged: (v) => unawaited(_service.setRate(v)),
                 ),
-                Text(
-                  'طبقة الصوت (خشونة الصوت)  ${_service.pitch.toStringAsFixed(2)}',
-                ),
-                Slider(
-                  min: 0.7,
-                  max: 1.15,
-                  value: _service.pitch,
-                  onChanged: (v) => unawaited(_service.setPitch(v)),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('نغمة تنبيه قصيرة قبل الكلام'),
-                  value: _service.chimeBeforeSpeech,
-                  onChanged: (v) => unawaited(_service.setChime(v)),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('إعلان بدء التحضير'),
-                  subtitle: const Text('اختياري حتى لا تتكرر التنبيهات'),
-                  value: _service.announcePrepStart,
-                  onChanged: (v) => unawaited(_service.setAnnouncePrepStart(v)),
-                ),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    FilledButton.icon(
-                      key: const Key('voice-test-button'),
-                      onPressed: () => unawaited(_service.testVoice()),
-                      icon: const Icon(Icons.play_arrow_rounded),
-                      label: const Text('تجربة الصوت'),
-                    ),
-                    const SizedBox(width: 8),
-                    if (_service.speaking) ...[
-                      Text(
-                        '🎙️ جاري الإذاعة...',
-                        style: TextStyle(
-                          color: palette.accent,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: _service.stop,
-                        child: const Text('إيقاف'),
-                      ),
-                    ],
-                  ],
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('إغلاق'),
+                  ),
                 ),
               ],
             ),
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('إغلاق'),
-          ),
-        ],
       ),
     );
-  }
-
-  String? _dropdownValue(List voices) {
-    if (_service.useHubVoice) return VoiceNotificationService.hubVoiceId;
-    final id = _service.selectedVoiceId;
-    if (id != null && voices.any((v) => v.id == id)) return id;
-    if (voices.isEmpty) return '';
-    return voices.first.id as String;
   }
 
   Widget _modeChip(VoiceAlertMode mode, String label) {
@@ -278,6 +431,14 @@ class _VoiceSettingsDialogState extends State<_VoiceSettingsDialog> {
       label: Text(label),
       selected: _service.mode == mode,
       onSelected: (_) => unawaited(_service.setMode(mode)),
+    );
+  }
+
+  Widget _engineChip(VoiceEngine engine, String label) {
+    return ChoiceChip(
+      label: Text(label),
+      selected: _service.engine == engine,
+      onSelected: (_) => unawaited(_service.setEngine(engine)),
     );
   }
 }
@@ -423,10 +584,9 @@ class _OrderVoiceListenerState extends ConsumerState<OrderVoiceListener> {
 
   void _onOrders(List<Map<String, dynamic>> orders) {
     final events = _diff.diff(orders);
-    final openCount = orders.length;
     for (final event in events) {
       if (OrderVoiceSelfActions.recent(event.orderId)) continue;
-      _speak(event, multipleOrders: openCount > 1);
+      _speak(event);
     }
   }
 
@@ -476,7 +636,7 @@ class _OrderVoiceListenerState extends ConsumerState<OrderVoiceListener> {
     ));
   }
 
-  void _speak(OrderVoiceEvent event, {bool multipleOrders = true}) {
+  void _speak(OrderVoiceEvent event) {
     final staff = ref.read(staffSessionProvider);
     if (staff == null) return;
     final reception = staff.isAdmin || staff.isTaker;
@@ -487,7 +647,8 @@ class _OrderVoiceListenerState extends ConsumerState<OrderVoiceListener> {
       reception: reception,
       preparer: staff.isPreparer,
       announcePrepStart: VoiceNotificationService.instance.announcePrepStart,
-      multipleOrders: multipleOrders,
+      includeOrderNumber:
+          VoiceNotificationService.instance.includeOrderNumberInVoice,
     );
     if (phrase == null) return;
     VoiceNotificationService.instance.announce(phrase.text, eventKey: phrase.key);

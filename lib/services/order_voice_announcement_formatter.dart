@@ -36,84 +36,117 @@ class OrderVoiceAnnouncementFormatter {
     return name.isEmpty ? '' : '، بواسطة $name';
   }
 
+  static String _withOrder(String phrase, String orderNum, bool include) {
+    if (!include || orderNum.trim().isEmpty) return phrase;
+    return '$phrase، أوردر $orderNum';
+  }
+
   static bool isWarehouseReason(String? reason) {
     final text = (reason ?? '').trim();
     return text.contains(warehouseReason);
   }
 
-  static String newOrder(Map<String, dynamic> order) {
-    final num = shortOrderNumber(order);
-    final source = '${order['order_source'] ?? ''}'.trim().toLowerCase();
-    if (source == 'app' || source == 'online' || source == 'web') {
-      return 'طلب جديد من التطبيق، أوردر رقم $num';
-    }
-    return 'طلب جديد، أوردر رقم $num';
-  }
+  static String newOrder({
+    String orderNum = '',
+    bool includeOrderNumber = false,
+  }) =>
+      _withOrder('طلب جديد', orderNum, includeOrderNumber);
 
   static String itemSubstituted({
-    required String orderNum,
+    String orderNum = '',
     String? actor,
-    required bool withOrder,
-  }) {
-    if (withOrder) {
-      return 'تبديل صنف في أوردر $orderNum${_by(actor)}';
-    }
-    return 'تبديل صنف${_by(actor)}';
-  }
+    bool includeOrderNumber = false,
+  }) =>
+      _withOrder('تبديل صنف${_by(actor)}', orderNum, includeOrderNumber);
 
   static String waitingWarehouse({
-    required String orderNum,
+    String orderNum = '',
     String? actor,
-    required bool switched,
+    bool switched = false,
+    bool includeOrderNumber = false,
   }) {
-    if (switched) {
-      return 'تبديل أوردر بانتظار صنف من المخزن${_by(actor)}';
-    }
-    return 'أوردر $orderNum بانتظار صنف من المخزن${_by(actor)}';
+    final base = switched
+        ? 'تبديل بانتظار المخزن${_by(actor)}'
+        : 'بانتظار صنف من المخزن${_by(actor)}';
+    return _withOrder(base, orderNum, includeOrderNumber);
   }
 
   static String itemCancelled({
-    required String orderNum,
+    String orderNum = '',
     String? actor,
-    required bool withOrder,
-  }) {
-    if (withOrder) return 'إلغاء صنف في أوردر $orderNum${_by(actor)}';
-    return 'إلغاء صنف${_by(actor)}';
-  }
+    bool includeOrderNumber = false,
+  }) =>
+      _withOrder('إلغاء صنف${_by(actor)}', orderNum, includeOrderNumber);
 
-  static String itemAdded({required String orderNum, String? actor}) =>
-      'إضافة صنف في أوردر $orderNum${_by(actor)}';
+  static String itemAdded({
+    String orderNum = '',
+    String? actor,
+    bool includeOrderNumber = false,
+  }) =>
+      _withOrder('إضافة صنف${_by(actor)}', orderNum, includeOrderNumber);
 
   static String orderReassigned({
-    required String orderNum,
+    String orderNum = '',
     required String newPreparer,
-    String? actor,
+    bool includeOrderNumber = false,
   }) {
     final to = spokenName(newPreparer);
     final target = to.isEmpty ? newPreparer.trim() : to;
-    final by = _by(actor);
-    return 'تحويل أوردر $orderNum إلى $target$by';
+    return _withOrder('تحويل أوردر إلى $target', orderNum, includeOrderNumber);
   }
 
-  static String orderPrepared({required String orderNum, String? actor}) =>
-      'تم تجهيز أوردر $orderNum${_by(actor)}';
+  static String orderPrepared({
+    String orderNum = '',
+    String? actor,
+    bool includeOrderNumber = false,
+  }) =>
+      _withOrder('تم تجهيز الأوردر${_by(actor)}', orderNum, includeOrderNumber);
 
-  static String orderCancelled({required String orderNum, String? actor}) =>
-      'تم إلغاء أوردر $orderNum${_by(actor)}';
+  static String orderCancelled({
+    String orderNum = '',
+    String? actor,
+    bool includeOrderNumber = false,
+  }) =>
+      _withOrder('إلغاء أوردر${_by(actor)}', orderNum, includeOrderNumber);
 
-  static String prepStarted({required String orderNum, String? actor}) =>
-      'بدأ تحضير أوردر $orderNum${_by(actor)}';
+  static String prepStarted({
+    String orderNum = '',
+    String? actor,
+    bool includeOrderNumber = false,
+  }) =>
+      _withOrder('بدأ التحضير${_by(actor)}', orderNum, includeOrderNumber);
 
-  static String assignedToMe({required String orderNum}) =>
-      'أوردر جديد لك، رقم $orderNum';
+  static String assignedToMe({
+    String orderNum = '',
+    bool includeOrderNumber = false,
+  }) =>
+      _withOrder('أوردر جديد لك', orderNum, includeOrderNumber);
 
-  static String transferredToMe({required String orderNum, String? actor}) =>
-      'تم تحويل أوردر $orderNum إليك${_by(actor)}';
+  static String transferredToMe({
+    String orderNum = '',
+    String? actor,
+    bool includeOrderNumber = false,
+  }) =>
+      _withOrder('تحويل أوردر إليك${_by(actor)}', orderNum, includeOrderNumber);
 
-  static String statusUpdated({required String orderNum, String? actor}) =>
-      'تم تحديث حالة أوردر $orderNum${_by(actor)}';
+  static String warehouseProvided({
+    String orderNum = '',
+    bool includeOrderNumber = false,
+  }) =>
+      _withOrder('تم توفير الصنف من المخزن', orderNum, includeOrderNumber);
 
-  static const testSample = 'تبديل صنف في أوردر 104، بواسطة أحمد';
+  static String statusUpdated({
+    String orderNum = '',
+    String? actor,
+    bool includeOrderNumber = false,
+  }) =>
+      _withOrder(
+        'تم تحديث حالة الأوردر${_by(actor)}',
+        orderNum,
+        includeOrderNumber,
+      );
+
+  static const testSample = 'تبديل صنف، بواسطة أحمد';
 }
 
 /// One detected staff event, before role filtering.
@@ -149,6 +182,7 @@ enum OrderVoiceKind {
   itemSubstituted,
   itemCancelled,
   waitingWarehouse,
+  warehouseProvided,
   reassigned,
   prepared,
   cancelled,
@@ -173,7 +207,7 @@ class OrderVoiceRouter {
     required bool reception,
     required bool preparer,
     required bool announcePrepStart,
-    required bool multipleOrders,
+    bool includeOrderNumber = false,
   }) {
     final me = staffName.trim();
     final actor = (event.actorName ?? '').trim();
@@ -193,42 +227,45 @@ class OrderVoiceRouter {
         mine: mine,
         wasMine: wasMine,
         unassigned: unassigned,
+        includeOrderNumber: includeOrderNumber,
       );
     }
     if (!reception) return null;
     return _receptionPhrase(
       event: event,
       announcePrepStart: announcePrepStart,
-      multipleOrders: multipleOrders,
+      includeOrderNumber: includeOrderNumber,
     );
   }
 
   static OrderVoicePhrase? _receptionPhrase({
     required OrderVoiceEvent event,
     required bool announcePrepStart,
-    required bool multipleOrders,
+    required bool includeOrderNumber,
   }) {
     final num = event.orderNum;
     final actor = event.actorName;
     final text = switch (event.kind) {
-      OrderVoiceKind.newOrder => OrderVoiceAnnouncementFormatter.newOrder({
-          'id': event.orderId,
-          'fujitsu_order_id': num,
-          'order_source': event.orderSource,
-        }),
-      OrderVoiceKind.itemAdded =>
-        OrderVoiceAnnouncementFormatter.itemAdded(orderNum: num, actor: actor),
+      OrderVoiceKind.newOrder => OrderVoiceAnnouncementFormatter.newOrder(
+          orderNum: num,
+          includeOrderNumber: includeOrderNumber,
+        ),
+      OrderVoiceKind.itemAdded => OrderVoiceAnnouncementFormatter.itemAdded(
+          orderNum: num,
+          actor: actor,
+          includeOrderNumber: includeOrderNumber,
+        ),
       OrderVoiceKind.itemSubstituted =>
         OrderVoiceAnnouncementFormatter.itemSubstituted(
           orderNum: num,
           actor: actor,
-          withOrder: multipleOrders,
+          includeOrderNumber: includeOrderNumber,
         ),
       OrderVoiceKind.itemCancelled =>
         OrderVoiceAnnouncementFormatter.itemCancelled(
           orderNum: num,
           actor: actor,
-          withOrder: multipleOrders,
+          includeOrderNumber: includeOrderNumber,
         ),
       OrderVoiceKind.waitingWarehouse =>
         OrderVoiceAnnouncementFormatter.waitingWarehouse(
@@ -236,19 +273,35 @@ class OrderVoiceRouter {
           actor: actor,
           switched: (event.reason ?? '').contains('تبديل') ||
               event.reason == 'switch',
+          includeOrderNumber: includeOrderNumber,
         ),
-      OrderVoiceKind.reassigned => OrderVoiceAnnouncementFormatter.orderReassigned(
+      OrderVoiceKind.warehouseProvided =>
+        OrderVoiceAnnouncementFormatter.warehouseProvided(
+          orderNum: num,
+          includeOrderNumber: includeOrderNumber,
+        ),
+      OrderVoiceKind.reassigned =>
+        OrderVoiceAnnouncementFormatter.orderReassigned(
           orderNum: num,
           newPreparer: event.preparerName ?? '',
-          actor: actor,
+          includeOrderNumber: includeOrderNumber,
         ),
-      OrderVoiceKind.prepared =>
-        OrderVoiceAnnouncementFormatter.orderPrepared(orderNum: num, actor: actor),
-      OrderVoiceKind.cancelled =>
-        OrderVoiceAnnouncementFormatter.orderCancelled(orderNum: num, actor: actor),
+      OrderVoiceKind.prepared => OrderVoiceAnnouncementFormatter.orderPrepared(
+          orderNum: num,
+          actor: actor,
+          includeOrderNumber: includeOrderNumber,
+        ),
+      OrderVoiceKind.cancelled => OrderVoiceAnnouncementFormatter.orderCancelled(
+          orderNum: num,
+          actor: actor,
+          includeOrderNumber: includeOrderNumber,
+        ),
       OrderVoiceKind.prepStarted => announcePrepStart
           ? OrderVoiceAnnouncementFormatter.prepStarted(
-              orderNum: num, actor: actor)
+              orderNum: num,
+              actor: actor,
+              includeOrderNumber: includeOrderNumber,
+            )
           : null,
       OrderVoiceKind.statusUpdated => null,
     };
@@ -261,41 +314,69 @@ class OrderVoiceRouter {
     required bool mine,
     required bool wasMine,
     required bool unassigned,
+    required bool includeOrderNumber,
   }) {
     final num = event.orderNum;
     final actor = event.actorName;
-    // Another preparer's private updates stay silent.
-    final visible = mine || wasMine || (unassigned && event.kind == OrderVoiceKind.newOrder);
+    final visible =
+        mine || wasMine || (unassigned && event.kind == OrderVoiceKind.newOrder);
     if (!visible && event.kind != OrderVoiceKind.reassigned) return null;
 
     final text = switch (event.kind) {
       OrderVoiceKind.newOrder when unassigned || mine =>
-        OrderVoiceAnnouncementFormatter.assignedToMe(orderNum: num),
+        OrderVoiceAnnouncementFormatter.assignedToMe(
+          orderNum: num,
+          includeOrderNumber: includeOrderNumber,
+        ),
       OrderVoiceKind.reassigned when mine && !wasMine =>
         OrderVoiceAnnouncementFormatter.transferredToMe(
-            orderNum: num, actor: actor),
+          orderNum: num,
+          actor: actor,
+          includeOrderNumber: includeOrderNumber,
+        ),
       OrderVoiceKind.itemAdded when mine =>
-        OrderVoiceAnnouncementFormatter.itemAdded(orderNum: num, actor: actor),
+        OrderVoiceAnnouncementFormatter.itemAdded(
+          orderNum: num,
+          actor: actor,
+          includeOrderNumber: includeOrderNumber,
+        ),
       OrderVoiceKind.itemSubstituted when mine =>
         OrderVoiceAnnouncementFormatter.itemSubstituted(
           orderNum: num,
           actor: actor,
-          withOrder: true,
+          includeOrderNumber: includeOrderNumber,
         ),
       OrderVoiceKind.itemCancelled when mine =>
         OrderVoiceAnnouncementFormatter.itemCancelled(
           orderNum: num,
           actor: actor,
-          withOrder: true,
+          includeOrderNumber: includeOrderNumber,
         ),
       OrderVoiceKind.waitingWarehouse when mine =>
-        'أوردر $num بانتظار صنف من المخزن',
+        OrderVoiceAnnouncementFormatter.waitingWarehouse(
+          orderNum: num,
+          actor: actor,
+          switched: (event.reason ?? '').contains('تبديل') ||
+              event.reason == 'switch',
+          includeOrderNumber: includeOrderNumber,
+        ),
+      OrderVoiceKind.warehouseProvided when mine =>
+        OrderVoiceAnnouncementFormatter.warehouseProvided(
+          orderNum: num,
+          includeOrderNumber: includeOrderNumber,
+        ),
       OrderVoiceKind.cancelled when mine || wasMine =>
         OrderVoiceAnnouncementFormatter.orderCancelled(
-            orderNum: num, actor: actor),
+          orderNum: num,
+          actor: actor,
+          includeOrderNumber: includeOrderNumber,
+        ),
       OrderVoiceKind.statusUpdated when mine =>
         OrderVoiceAnnouncementFormatter.statusUpdated(
-            orderNum: num, actor: actor),
+          orderNum: num,
+          actor: actor,
+          includeOrderNumber: includeOrderNumber,
+        ),
       _ => null,
     };
     if (text == null || text.trim().isEmpty) return null;
@@ -393,6 +474,12 @@ class OrderVoiceDiff {
         'warehouse:${cur.id}:${cur.switchReason}|${cur.holdReason}',
         actor: cur.switchedBy.isNotEmpty ? cur.switchedBy : cur.preparer,
         reason: cur.switched && !prev.switched ? 'switch' : cur.holdReason,
+      ));
+    } else if (wasWarehouse && !warehouse && cur.status != 'cancelled') {
+      out.add(cur.event(
+        OrderVoiceKind.warehouseProvided,
+        'warehouse-done:${cur.id}',
+        actor: cur.preparer,
       ));
     }
     if (cur.itemCount > prev.itemCount) {

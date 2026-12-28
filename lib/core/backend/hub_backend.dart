@@ -80,6 +80,8 @@ class HubHealth {
     this.version,
     this.dryRun = false,
     this.ttsAvailable = false,
+    this.ttsEdgeAvailable = false,
+    this.ttsElevenLabsConfigured = false,
   });
 
   const HubHealth.unreachable() : this(reachable: false);
@@ -98,7 +100,11 @@ class HubHealth {
         ],
         version: json['version']?.toString(),
         dryRun: json['dry_run'] == true,
-        ttsAvailable: json['tts_available'] == true,
+        ttsAvailable: json['tts_available'] == true ||
+            json['tts_edge_available'] == true,
+        ttsEdgeAvailable: json['tts_edge_available'] == true ||
+            json['tts_available'] == true,
+        ttsElevenLabsConfigured: json['tts_elevenlabs_configured'] == true,
       );
 
   final bool reachable;
@@ -112,6 +118,8 @@ class HubHealth {
 
   /// Local hub can synthesize Egyptian neural speech (`edge-tts`).
   final bool ttsAvailable;
+  final bool ttsEdgeAvailable;
+  final bool ttsElevenLabsConfigured;
 }
 
 /// Same-origin client for the Local Hub REST API.
@@ -265,6 +273,33 @@ class HubApi {
       'http_${res.statusCode}',
       'خطأ من الهب المحلي (${res.statusCode})',
     );
+  }
+
+  /// POST JSON and return audio bytes. Null when the hub has no clip.
+  Future<Uint8List?> postForBytes(
+    String path,
+    Object body, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    late http.Response res;
+    try {
+      res = await http
+          .post(_uri(path), headers: _headers, body: jsonEncode(body))
+          .timeout(timeout);
+    } catch (error) {
+      throw HubApiException(0, 'unreachable', 'تعذّر الوصول للهب المحلي: $error');
+    }
+    if (res.statusCode == 404 || res.statusCode == 503) return null;
+    if (res.statusCode >= 400) {
+      throw HubApiException(
+        res.statusCode,
+        'http_${res.statusCode}',
+        'خطأ من الهب المحلي (${res.statusCode})',
+      );
+    }
+    final type = res.headers['content-type'] ?? '';
+    if (!type.contains('audio') && res.bodyBytes.length < 32) return null;
+    return res.bodyBytes;
   }
 
   /// Raw download; null on 404.

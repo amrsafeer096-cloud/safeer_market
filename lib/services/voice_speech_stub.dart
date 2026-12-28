@@ -35,7 +35,7 @@ class VoiceSpeechEngine {
     String? voiceId,
   }) async {}
 
-  Future<void> playMpeg(Uint8List bytes) async {}
+  Future<void> playMpeg(Uint8List bytes, {double playbackRate = 1}) async {}
 
   void stop() {}
 }

@@ -114,14 +114,33 @@ class VoiceSpeechEngine {
   }) async {
     final synth = _speechSynthesis;
     if (synth == null || text.trim().isEmpty) return;
+    // Never speak with the browser default: on Windows Chrome that is Hoda.
+    final chosen = _voiceById(synth, voiceId);
+    if (chosen == null) return;
+    final hay = '${chosen.name} ${chosen.voiceURI}'.toLowerCase();
+    const blocked = [
+      'hoda',
+      'هدى',
+      'salma',
+      'سلمى',
+      'zariyah',
+      'زارية',
+      'fatima',
+      'فاطمة',
+      'mariam',
+      'مريم',
+      'female',
+      'امرأة',
+      'أنثى',
+    ];
+    if (blocked.any(hay.contains)) return;
     final done = Completer<void>();
     final utterance = _SpeechSynthesisUtterance(text)
       ..lang = lang
       ..rate = rate
       ..pitch = pitch
-      ..volume = 1;
-    final chosen = _voiceById(synth, voiceId);
-    if (chosen != null) utterance.voice = chosen;
+      ..volume = 1
+      ..voice = chosen;
     utterance.onend = ((web.Event _) {
       if (!done.isCompleted) done.complete();
     }).toJS;
@@ -149,7 +168,7 @@ class VoiceSpeechEngine {
     return null;
   }
 
-  Future<void> playMpeg(Uint8List bytes) async {
+  Future<void> playMpeg(Uint8List bytes, {double playbackRate = 1}) async {
     stopAudio();
     final blob = web.Blob(
       [bytes.toJS].toJS,
@@ -159,7 +178,8 @@ class VoiceSpeechEngine {
     _objectUrl = url;
     final audio = web.HTMLAudioElement()
       ..src = url
-      ..preload = 'auto';
+      ..preload = 'auto'
+      ..playbackRate = playbackRate.clamp(0.75, 1.4);
     _audio = audio;
     final done = Completer<void>();
     audio.onEnded.listen((_) {

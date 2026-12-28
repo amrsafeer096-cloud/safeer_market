@@ -1,28 +1,26 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safeer_market/features/admin/presentation/widgets/voice_notification_controls.dart';
 import 'package:safeer_market/services/order_voice_announcement_formatter.dart';
 import 'package:safeer_market/services/voice_notification_service.dart';
 import 'package:safeer_market/services/voice_speech.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  test('short order numbers and spoken names stay brief', () {
-    expect(
-      OrderVoiceAnnouncementFormatter.shortOrderNumber({
-        'id': 'abcdef12-9999',
-        'fujitsu_order_id': '880104',
-      }),
-      '0104',
-    );
+  test('default spoken lines stay short and omit the order number', () {
     expect(
       OrderVoiceAnnouncementFormatter.spokenName('عمرو عبدالله محمد علي'),
       'عمرو عبدالله',
     );
     expect(
-      OrderVoiceAnnouncementFormatter.itemSubstituted(
-        orderNum: '104',
-        actor: 'أحمد محمود السيد',
-        withOrder: true,
-      ),
-      'تبديل صنف في أوردر 104، بواسطة أحمد محمود',
+      OrderVoiceAnnouncementFormatter.itemSubstituted(actor: 'أحمد محمود السيد'),
+      'تبديل صنف، بواسطة أحمد محمود',
+    );
+    expect(OrderVoiceAnnouncementFormatter.testSample, 'تبديل صنف، بواسطة أحمد');
+    expect(OrderVoiceAnnouncementFormatter.newOrder(), 'طلب جديد');
+    expect(
+      OrderVoiceAnnouncementFormatter.itemAdded(actor: 'سارة'),
+      'إضافة صنف، بواسطة سارة',
     );
   });
 
@@ -43,7 +41,6 @@ void main() {
         reception: false,
         preparer: true,
         announcePrepStart: false,
-        multipleOrders: true,
       ),
       isNull,
     );
@@ -55,9 +52,8 @@ void main() {
         reception: false,
         preparer: true,
         announcePrepStart: false,
-        multipleOrders: true,
       )?.text,
-      'إضافة صنف في أوردر 104، بواسطة سارة',
+      'إضافة صنف، بواسطة سارة',
     );
     expect(
       OrderVoiceRouter.phraseFor(
@@ -67,17 +63,22 @@ void main() {
         reception: true,
         preparer: false,
         announcePrepStart: false,
-        multipleOrders: true,
       ),
       isNull,
     );
   });
 
-  test('male Arabic voices outrank female voices', () {
-    const hoda = DetectedVoice(id: 'hoda', name: 'Microsoft Hoda', lang: 'ar-EG');
+  test('female browser voices are never selected', () {
+    const hoda = DetectedVoice(
+      id: 'hoda',
+      name: 'Microsoft Hoda - Arabic (Egypt)',
+      lang: 'ar-EG',
+    );
     const shakir =
         DetectedVoice(id: 'shakir', name: 'Microsoft Shakir', lang: 'ar-EG');
+    expect(ArabicVoicePicker.best([hoda]), isNull);
     expect(ArabicVoicePicker.best([hoda, shakir])?.id, 'shakir');
+    expect(ArabicVoicePicker.looksFemale(hoda), isTrue);
     expect(ArabicVoicePicker.label(shakir), contains('رجل'));
   });
 
@@ -111,8 +112,42 @@ void main() {
     expect(events, hasLength(1));
     expect(events.single.kind, OrderVoiceKind.newOrder);
     expect(
-      OrderVoiceAnnouncementFormatter.newOrder(second.last),
-      'طلب جديد، أوردر رقم 77',
+      OrderVoiceRouter.phraseFor(
+        event: events.single,
+        staffName: 'نورا',
+        staffId: 't1',
+        reception: true,
+        preparer: false,
+        announcePrepStart: false,
+      )?.text,
+      'طلب جديد',
     );
+  });
+
+  testWidgets('voice dialog stays male-only and omits the order number by default',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(420, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => showVoiceNotificationSettings(context),
+            child: const Text('open-voice'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open-voice'));
+    await tester.pumpAndSettle();
+    expect(find.text('Microsoft Hoda - Arabic (Egypt)'), findsNothing);
+    expect(find.textContaining('فقط Hoda النسائي'), findsOneWidget);
+    expect(find.text('j8wyJ8v7bFg37O0sIkVe'), findsOneWidget);
+    expect(find.text('تجربة الصوت'), findsOneWidget);
+    final orderSwitch = tester.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, 'ذكر رقم الأوردر في الصوت'),
+    );
+    expect(orderSwitch.value, isFalse);
   });
 }
