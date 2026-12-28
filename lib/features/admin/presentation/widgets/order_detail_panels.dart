@@ -1234,16 +1234,19 @@ class OrderInfoCard extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
-                    mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(icon, size: 14, color: iconColor ?? palette.accent),
                       const SizedBox(width: 4),
-                      Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: palette.muted,
+                      Flexible(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: palette.muted,
+                          ),
                         ),
                       ),
                     ],
@@ -1296,6 +1299,29 @@ class OrderInfoCard extends ConsumerWidget {
                       instructions: deliveryInstructions,
                       compact: true,
                     ),
+                    if (orderHasMapPin(order))
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: TextButton.icon(
+                          key: const Key('order-navigate'),
+                          onPressed: () => navigateToOrder(context, ref, order),
+                          icon: const Icon(Icons.navigation_rounded, size: 16),
+                          label: Text(
+                            l10n.driverNavigateViaMap,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppColors.secondary,
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            minimumSize: const Size(0, 32),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),

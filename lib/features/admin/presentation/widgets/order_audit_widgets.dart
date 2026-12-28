@@ -330,14 +330,16 @@ class OrderActionHistoryPanel extends ConsumerWidget {
       order['is_on_hold'],
       order['hold_started_at'],
     ].join('|');
-    return Container(
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Material(
       key: const Key('order-action-history'),
-      margin: const EdgeInsets.only(top: 12),
-      decoration: BoxDecoration(
-        color: palette.card,
+      color: palette.card,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: palette.border),
+        side: BorderSide(color: palette.border),
       ),
+      clipBehavior: Clip.antiAlias,
       child: Theme(
         data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
         child: ExpansionTile(
@@ -379,6 +381,7 @@ class OrderActionHistoryPanel extends ConsumerWidget {
             }),
           ],
         ),
+      ),
       ),
     );
   }

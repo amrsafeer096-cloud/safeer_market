@@ -10,6 +10,7 @@ import 'package:safeer_market/features/admin/domain/order_prep_timer.dart';
 import 'package:safeer_market/features/admin/domain/prep_time.dart';
 import 'package:safeer_market/features/admin/domain/staff_session.dart';
 import 'package:safeer_market/features/admin/presentation/providers/admin_providers.dart';
+import 'package:safeer_market/features/admin/presentation/providers/order_alternatives_providers.dart';
 import 'package:safeer_market/features/admin/presentation/providers/order_search_providers.dart';
 import 'package:safeer_market/features/admin/presentation/screens/unified_dashboard_screen.dart';
 import 'package:safeer_market/features/admin/presentation/widgets/order_status_widgets.dart';
@@ -60,6 +61,13 @@ Future<void> _pump(
             {'id': '1', 'name': 'سيد', 'role': 'driver'},
             {'id': '2', 'name': 'علاء', 'role': 'preparer'},
           ]),
+      adminOrderItemsProvider.overrideWith((ref, orderId) async* {
+        final repo = ref.watch(adminOrdersRepositoryProvider);
+        yield await repo.fetchOrderItems(orderId);
+      }),
+      pendingOrderAlternativesProvider.overrideWith(
+        (ref, orderId) async => const [],
+      ),
       adminOrdersRepositoryProvider.overrideWithValue(
         FakeAdminOrdersRepository(
           customers: {
@@ -412,6 +420,7 @@ void main() {
             name: 'عبدالملك',
             role: 'preparer',
             username: 'abdelmalek',
+            permissionsLoaded: true,
           )),
         ],
       );

@@ -68,6 +68,7 @@ import '../widgets/customer_order_share_sheet.dart';
 import '../widgets/fujitsu_system_receipt_view.dart';
 import '../widgets/invoice_compare_dialog.dart';
 import '../widgets/prep_receipt_sheet.dart';
+import '../widgets/cashier_customer_qr_card.dart';
 import '../../data/promo_program_service.dart';
 import '../widgets/magazine_program_sources.dart';
 import '../widgets/promotional_magazine_generator.dart';
@@ -905,9 +906,12 @@ class _UnifiedDashboardScreenState
     _holdReminderTimer?.cancel();
     unawaited(AppSoundService.instance.stopLoop());
     // Always reopen on the orders list — never restore a stale detail view.
-    if (_selectedOrderNotifier.mounted) {
-      _selectedOrderNotifier.state = null;
-    }
+    // Clear after this element finishes unmounting so listeners are not
+    // marked dirty while they are already defunct.
+    final selectedOrder = _selectedOrderNotifier;
+    scheduleMicrotask(() {
+      if (selectedOrder.mounted) selectedOrder.state = null;
+    });
     super.dispose();
   }
 
@@ -1446,7 +1450,8 @@ class _UnifiedDashboardScreenState
 
       // At the start edge (the right, in Arabic): ☰ first, then back.
       // AppBar ← uses the same step-back path as the system back button.
-      final showDashboardBack = selectedId != null || context.canPop();
+      final showDashboardBack =
+          selectedId != null || (GoRouter.maybeOf(context)?.canPop() ?? false);
       final leading = <Widget>[
         if (showSystemSidebar)
           Builder(
@@ -3242,9 +3247,13 @@ class _OrderDetailsView extends ConsumerWidget {
             if (waitingHeader != null) waitingHeader,
             if (auditBadges != null) auditBadges,
             infoCard,
-            CustomerOrderRatingCard(orderId: orderId),
-            const SizedBox(height: 12),
+            CashierCustomerQrCard(
+              orderId: orderId,
+              customerName: customer.name,
+              customerCode: orderCustomerCode(order),
+            ),
             productsPanel,
+            CustomerOrderRatingCard(orderId: orderId),
             if (historyPanel != null) historyPanel,
           ],
         );
@@ -3265,9 +3274,14 @@ class _OrderDetailsView extends ConsumerWidget {
             if (waitingHeader != null) waitingHeader,
             if (auditBadges != null) auditBadges,
             infoCard,
-            CustomerOrderRatingCard(orderId: orderId),
-            const SizedBox(height: 16),
+            CashierCustomerQrCard(
+              orderId: orderId,
+              customerName: customer.name,
+              customerCode: orderCustomerCode(order),
+            ),
             productsPanel,
+            const SizedBox(height: 12),
+            CustomerOrderRatingCard(orderId: orderId),
             const SizedBox(height: 16),
             actionsPanel,
             if (historyPanel != null) historyPanel,
@@ -5224,76 +5238,81 @@ class _PrepItemCard extends StatelessWidget {
   Widget _stockBadge() {
     final stock = item.stockLabel;
     if (stock == null) return const SizedBox.shrink();
+    final empty = (item.stockQuantity ?? 1) <= 0;
     return Container(
       key: Key('prep-item-stock-${item.id}'),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: item.isStockShort
-            ? Colors.red.shade50
-            : palette.accent.withValues(alpha: 0.08),
+        color: empty ? const Color(0xFFFFF7ED) : const Color(0xFFF1F5F9),
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
-          color: item.isStockShort
-              ? Colors.red.shade400
-              : palette.accent.withValues(alpha: 0.35),
+          color: empty ? const Color(0xFFEA580C) : const Color(0xFFCBD5E1),
         ),
       ),
       child: Text(
         'المخزون: $stock',
         style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w900,
-          color: item.isStockShort ? Colors.red.shade800 : palette.accent,
+          fontSize: 11.5,
+          fontWeight: FontWeight.w800,
+          color: empty ? const Color(0xFFC2410C) : const Color(0xFF475569),
         ),
       ),
     );
   }
 
-  /// Full-width single-line barcode — never wraps/splits digits.
-  Widget _barcodeRow(BuildContext context, String barcode) {
-    return Material(
-      color: palette.background.withValues(alpha: 0.55),
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        key: Key('prep-item-barcode-${item.id}'),
-        onTap: () => _copyBarcode(context, barcode),
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          child: Row(
-            children: [
-              BarcodeIcon(size: 16, color: palette.muted),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Directionality(
-                  textDirection: TextDirection.ltr,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      barcode,
-                      maxLines: 1,
-                      softWrap: false,
-                      overflow: TextOverflow.visible,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.4,
-                        color: palette.onSurface,
-                        height: 1.1,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Icon(Icons.copy_rounded, size: 15, color: palette.accent),
-            ],
+  Widget _qtyStockRow() {
+    return Row(
+      key: Key('prep-item-qty-stock-${item.id}'),
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: AlignmentDirectional.centerStart,
+            child: _qtyBadge(),
           ),
         ),
-      ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: AlignmentDirectional.centerEnd,
+              child: _stockBadge(),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _priceBarcodeRow(BuildContext context, String? barcode) {
+    return Row(
+      key: Key('prep-item-price-barcode-${item.id}'),
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: AlignmentDirectional.centerStart,
+            child: _priceRow(fontSize: 14),
+          ),
+        ),
+        if (barcode != null && barcode.isNotEmpty) ...[
+          const SizedBox(width: 8),
+          Flexible(
+            child: Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: AlignmentDirectional.centerEnd,
+                child: _barcodeChip(context, barcode),
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -5397,19 +5416,9 @@ class _PrepItemCard extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 8),
-        Wrap(
-          key: Key('prep-item-meta-${item.id}'),
-          spacing: 6,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            _qtyBadge(),
-            if (barcode != null && barcode.isNotEmpty)
-              _barcodeChip(context, barcode),
-            if (item.stockLabel != null) _stockBadge(),
-            _priceRow(fontSize: 14),
-          ],
-        ),
+        _qtyStockRow(),
+        const SizedBox(height: 8),
+        _priceBarcodeRow(context, barcode),
         if (item.trimmedNotes case final note?) ...[
           const SizedBox(height: 8),
           _notesStrip(note),
@@ -5507,22 +5516,12 @@ class _PrepItemCard extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            _qtyBadge(),
           ],
         ),
-        if (barcode != null && barcode.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          _barcodeRow(context, barcode),
-        ],
         const SizedBox(height: 8),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            _stockBadge(),
-            _priceRow(fontSize: 13),
-          ],
-        ),
+        _qtyStockRow(),
+        const SizedBox(height: 8),
+        _priceBarcodeRow(context, barcode),
         if (item.trimmedNotes case final note?) ...[
           const SizedBox(height: 8),
           _notesStrip(note),

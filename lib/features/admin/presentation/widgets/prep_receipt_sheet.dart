@@ -14,6 +14,35 @@ import '../../data/invoice_lookup_service.dart';
 import '../../data/prep_receipt_pdf.dart';
 import '../../domain/prep_receipt.dart';
 
+/// Same receipt (and cashier QR payload) that «طباعة إيصال التحضير» prints.
+Future<PrepReceipt> fetchPrepReceipt(String orderId) async {
+  final client = Supabase.instance.client;
+  final hub = HubApi.instance;
+  Object? raw;
+  var fromHub = false;
+  if (hub.usable && hub.cloudKnownOffline) {
+    raw = await hub.get('/api/orders/$orderId/receipt');
+    fromHub = true;
+  } else {
+    try {
+      raw = await client.rpc(
+        'get_order_prep_receipt',
+        params: {'p_order_id': orderId},
+      );
+    } catch (error) {
+      if (!hub.usable || !looksLikeNetworkError(error)) rethrow;
+      raw = await hub.get('/api/orders/$orderId/receipt');
+      fromHub = true;
+    }
+  }
+  if (raw is! Map) {
+    throw Exception('استجابة غير متوقعة من السيرفر');
+  }
+  final receipt = PrepReceipt.fromJson(Map<String, dynamic>.from(raw));
+  if (fromHub) return receipt;
+  return enrichPrepReceiptProductMeta(client, receipt);
+}
+
 /// Opens the prep receipt (preview + print / share) for [orderId].
 Future<void> showPrepReceiptSheet(
   BuildContext context, {
@@ -62,33 +91,7 @@ class _PrepReceiptSheetState extends ConsumerState<_PrepReceiptSheet> {
   }
 
   /// Live receipt straight from `order_items` (never the cached copy).
-  Future<PrepReceipt> _fetchReceipt() async {
-    final client = Supabase.instance.client;
-    final hub = HubApi.instance;
-    Object? raw;
-    var fromHub = false;
-    if (hub.usable && hub.cloudKnownOffline) {
-      raw = await hub.get('/api/orders/${widget.orderId}/receipt');
-      fromHub = true;
-    } else {
-      try {
-        raw = await client.rpc(
-          'get_order_prep_receipt',
-          params: {'p_order_id': widget.orderId},
-        );
-      } catch (error) {
-        if (!hub.usable || !looksLikeNetworkError(error)) rethrow;
-        raw = await hub.get('/api/orders/${widget.orderId}/receipt');
-        fromHub = true;
-      }
-    }
-    if (raw is! Map) {
-      throw Exception('استجابة غير متوقعة من السيرفر');
-    }
-    final receipt = PrepReceipt.fromJson(Map<String, dynamic>.from(raw));
-    if (fromHub) return receipt;
-    return enrichPrepReceiptProductMeta(client, receipt);
-  }
+  Future<PrepReceipt> _fetchReceipt() => fetchPrepReceipt(widget.orderId);
 
   /// True while an edit is open or the bridge has not yet rebuilt the POS
   /// order lines after the last edit — a QR scanned now would load stale items.

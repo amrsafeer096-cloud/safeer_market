@@ -26,7 +26,6 @@ import 'package:safeer_market/features/admin/domain/entities/admin_order.dart';
 import 'package:safeer_market/features/admin/domain/staff_session.dart';
 import 'package:safeer_market/features/admin/presentation/providers/admin_providers.dart';
 import 'package:safeer_market/features/admin/presentation/screens/unified_dashboard_screen.dart';
-import 'test_helpers.dart';
 import 'package:safeer_market/features/driver/domain/entities/driver_order.dart';
 import 'package:safeer_market/features/driver/presentation/screens/driver_dashboard_screen.dart';
 import 'package:safeer_market/features/driver/presentation/screens/order_map_screen.dart';
@@ -184,6 +183,7 @@ void main() {
           name: 'طيار الاختبار',
           role: 'driver',
           username: 'driver',
+          permissionsLoaded: true,
         )),
         userRoleProvider.overrideWith((ref) async => UserRole.driver),
         liveOrdersProvider.overrideWith(() => FixedLiveOrdersNotifier([
