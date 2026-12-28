@@ -501,7 +501,7 @@
   "copyImageLink": "Copy image link",
   "similarProducts": "Similar products",
   "searchInSafeer": "Search Safeer",
-  "searchProductHint": "Search for a product, e.g. milk, cheese...",
+  "searchProductHint": "Search any product: okra, falafel, cheese, barcode...",
   "clearSearch": "Clear",
   "barcodeScanUnsupported": "Barcode scanning isn't supported on this device",
   "searchFailedCheckConnection": "Search failed, check your connection",

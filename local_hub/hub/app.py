@@ -17,10 +17,13 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import VERSION
 from .arabic import (
+    arabic_phonetic_key,
     build_search_text,
     like_any_group,
     normalize_ar,
+    normalize_arabic_search,
     phone_digits,
+    search_synonyms,
     search_token_groups,
     search_tokens,
 )
@@ -503,20 +506,8 @@ def api_search_products(
     `supplier`: «المورد» — Fujitsu supplier number."""
     h = hub()
     tokens = search_tokens(q)
-    fts = h.db.has_fts and bool(tokens)
-    sql = (
-        "SELECT p.data_json FROM products_fts f JOIN products p ON p.rowid = f.rowid "
-        if fts
-        else "SELECT p.data_json FROM products p "
-    )
     where = ["COALESCE(p.is_active, 1) = 1"]
     params: list[Any] = []
-    if tokens:
-        clause, like_params = like_any_group(
-            "f.search_text" if fts else "p.search_text", search_token_groups(q)
-        )
-        where.append(clause)
-        params.extend(like_params)
     if stock == "in":
         where.append("COALESCE(p.stock_quantity, 0) > 0")
     elif stock == "out":
@@ -538,15 +529,59 @@ def api_search_products(
     if supplier is not None:
         where.append("p.supplier_nos LIKE ?")
         params.append(f"%,{int(supplier)},%")
-    first = tokens[0] if tokens else ""
-    sql += "WHERE " + " AND ".join(where)
-    code = normalize_ar(q)
-    sql += (
-        " ORDER BY (p.barcode = ? OR p.item_code = ?) DESC,"
-        " (p.normalized_name LIKE ?) DESC, p.name LIMIT ?"
-    )
-    params.extend([code, code, f"{first}%", limit])
-    return [json.loads(r["data_json"]) for r in h.db.query(sql, params)]
+    sql = "SELECT p.data_json, p.name, p.barcode, p.item_code FROM products p WHERE " + " AND ".join(where)
+    rows = h.db.query(sql, params)
+    if not tokens and not (q or "").strip():
+        rows = sorted(rows, key=lambda r: r["name"] or "")[:limit]
+        return [json.loads(r["data_json"]) for r in rows]
+
+    needles = [normalize_arabic_search(q), *search_synonyms(q)]
+    alt = layout_alternate(q)
+    if alt:
+        needles.append(normalize_arabic_search(alt))
+        needles.extend(search_synonyms(alt))
+    needles = [n for n in dict.fromkeys(needles) if n]
+    phonetic = arabic_phonetic_key(q)
+    ranked: list[tuple[int, str, dict[str, Any]]] = []
+    for row in rows:
+        name = normalize_arabic_search(row["name"])
+        barcode = str(row["barcode"] or "")
+        score = 0
+        if barcode and barcode == (q or "").strip():
+            score = 120
+        elif any(needle and needle in name for needle in needles):
+            score = 100
+        elif phonetic and phonetic in arabic_phonetic_key(row["name"]):
+            score = 60
+        elif name and normalize_arabic_search(q):
+            query_norm = normalize_arabic_search(q)
+            if len(query_norm) >= 3 and _edit_close(name, query_norm):
+                score = 45
+        if score:
+            ranked.append((score, row["name"] or "", json.loads(row["data_json"])))
+    ranked.sort(key=lambda item: (-item[0], item[1]))
+    return [item[2] for item in ranked[:limit]]
+
+
+def _edit_close(haystack: str, query: str) -> bool:
+    for word in haystack.split(" "):
+        if abs(len(word) - len(query)) > 2:
+            continue
+        if _levenshtein(word, query) <= (2 if len(query) >= 6 else 1):
+            return True
+    return False
+
+
+def _levenshtein(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        for j, cb in enumerate(b, 1):
+            curr.append(min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + (ca != cb)))
+        prev = curr
+    return prev[-1]
 
 
 PRODUCT_SNAPSHOT_KEYS = (

@@ -1558,7 +1558,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get searchInSafeer => 'Search Safeer';
 
   @override
-  String get searchProductHint => 'Search for a product, e.g. milk, cheese...';
+  String get searchProductHint =>
+      'Search any product: okra, falafel, cheese, barcode...';
 
   @override
   String get clearSearch => 'Clear';

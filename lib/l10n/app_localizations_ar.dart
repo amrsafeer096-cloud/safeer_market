@@ -1538,7 +1538,8 @@ class AppLocalizationsAr extends AppLocalizations {
   String get searchInSafeer => 'ابحث في سفير';
 
   @override
-  String get searchProductHint => 'ابحث عن منتج، مثل: لبن، جبنة...';
+  String get searchProductHint =>
+      'ابحث عن أي منتج: بامية، طعمية، جبنة، باركود...';
 
   @override
   String get clearSearch => 'مسح';

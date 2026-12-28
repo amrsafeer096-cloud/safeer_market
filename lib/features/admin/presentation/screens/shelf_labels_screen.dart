@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -6,9 +7,11 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:image/image.dart' as img;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../core/web/web_file_download.dart';
 import '../../../../core/web/web_image_paste.dart';
@@ -164,13 +167,17 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
   var _loading = false;
   String? _error;
   var _preset = ShelfSizePreset.eight;
-  var _template = ShelfTagTemplate.classic;
+  var _template = ShelfTagTemplate.signature;
   var _accent = const Color(0xFFE31E24);
   var _showPhoto = true;
   var _showOld = true;
   var _savings = ShelfSavingsMode.amount;
   var _showLogo = true;
-  var _showBarcode = true;
+  var _showBarcode = false;
+  var _textGlow = true;
+  var _burst = ShelfBurstMode.offers;
+  var _contentTopInset = 0.24;
+  Uint8List? _backgroundBytes;
   var _showDate = false;
   var _cutLines = true;
   var _sheetHeader = true;
@@ -204,6 +211,7 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
     super.initState();
     _stopPaste = WebImagePaste.listen(_onPaste);
     unawaited(_loadProjects());
+    unawaited(_restoreTicketPrefs());
     final magazine = widget.magazineState;
     if (magazine != null) {
       _magazineState = magazine;
@@ -228,7 +236,8 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
 
   Future<void> _loadProjects() async {
     try {
-      final list = widget.deps.listProjects ?? MagazineProjectRepository.active.list;
+      final list =
+          widget.deps.listProjects ?? MagazineProjectRepository.active.list;
       final projects = await list();
       if (mounted) setState(() => _projects = projects);
     } catch (_) {}
@@ -330,9 +339,7 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
       final loaded = <MagazineProgramSource>[];
       for (final id in ids) {
         final loader = widget.deps.loadProgram;
-        final source = loader != null
-            ? await loader(id)
-            : await _loadLive(id);
+        final source = loader != null ? await loader(id) : await _loadLive(id);
         if (source != null) loaded.add(source);
       }
       final eans = <String, String>{};
@@ -377,7 +384,9 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
 
   Future<MagazineProgramSource?> _loadLive(String id) async {
     final snapshot = await PromoProgramService().loadSnapshot(id);
-    return snapshot == null ? null : MagazineProgramSource.fromSnapshot(snapshot);
+    return snapshot == null
+        ? null
+        : MagazineProgramSource.fromSnapshot(snapshot);
   }
 
   List<_ShelfItem> _itemsFrom(
@@ -503,8 +512,7 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
             ..imageBytesList = label.imageBytes
             ..imageBytes =
                 label.imageBytes.isEmpty ? null : label.imageBytes.first
-            ..imageUrl =
-                label.imageUrls.isEmpty ? null : label.imageUrls.first,
+            ..imageUrl = label.imageUrls.isEmpty ? null : label.imageUrls.first,
       ]);
   }
 
@@ -690,6 +698,10 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
         logoScale: _logoScale,
         badgeScale: _badgeScale,
         logoBytes: _logoBytes,
+        backgroundBytes: _backgroundBytes,
+        contentTopInset: _contentTopInset,
+        burst: _burst,
+        textGlow: _textGlow,
       );
 
   ShelfTagData _tagData(_ShelfItem item) {
@@ -781,9 +793,14 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
   Future<void> _precacheSheet(List<_ShelfItem?> slots) async {
     if (!mounted) return;
     await precacheImage(const AssetImage(AppLogo.assetPath), context);
+    await precacheImage(const AssetImage(safeerLogoAsset), context);
     final customLogo = _logoBytes;
     if (customLogo != null && customLogo.isNotEmpty) {
       await precacheImage(MemoryImage(customLogo), context);
+    }
+    final background = _backgroundBytes;
+    if (background != null && background.isNotEmpty) {
+      await precacheImage(MemoryImage(background), context);
     }
     final urls = <String>{};
     for (final item in slots.whereType<_ShelfItem>()) {
@@ -907,7 +924,8 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
                       children: [
                         RadioListTile<String>(
                           dense: true,
-                          title: Text('الورقة الحالية فقط (ورقة ${current + 1})'),
+                          title:
+                              Text('الورقة الحالية فقط (ورقة ${current + 1})'),
                           value: 'current',
                         ),
                         RadioListTile<String>(
@@ -1063,7 +1081,8 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
   @override
   Widget build(BuildContext context) {
     final sheets = _sheets;
-    final safeSheet = sheets.isEmpty ? 0 : _sheetIndex.clamp(0, sheets.length - 1);
+    final safeSheet =
+        sheets.isEmpty ? 0 : _sheetIndex.clamp(0, sheets.length - 1);
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
@@ -1124,7 +1143,8 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
                             const SizedBox(height: 8),
                             TextButton(
                               key: const Key('shelf-export-cancel'),
-                              onPressed: () => setState(() => _exportCancelled = true),
+                              onPressed: () =>
+                                  setState(() => _exportCancelled = true),
                               child: const Text('إلغاء'),
                             ),
                           ],
@@ -1138,6 +1158,78 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
         ),
       ),
     );
+  }
+
+  static const _bgPref = 'shelf_custom_ticket_bg';
+  static const _insetPref = 'shelf_custom_ticket_inset';
+
+  String _burstChipLabel(ShelfBurstMode burst) => switch (burst) {
+        ShelfBurstMode.offers => 'OFFERS',
+        ShelfBurstMode.special => 'عرض خاص',
+        ShelfBurstMode.offersAr => 'عروض',
+        ShelfBurstMode.savePercent => 'وفّر %',
+        ShelfBurstMode.saveAmount => 'وفّر ج.م',
+        ShelfBurstMode.hidden => 'إخفاء',
+      };
+
+  Future<void> _restoreTicketPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_bgPref);
+      final inset = prefs.getDouble(_insetPref);
+      if (!mounted) return;
+      setState(() {
+        if (raw != null && raw.isNotEmpty) {
+          _backgroundBytes = base64Decode(raw);
+        }
+        if (inset != null) _contentTopInset = inset.clamp(0.08, 0.45);
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _persistTicketBackground() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final bytes = _backgroundBytes;
+      if (bytes == null || bytes.isEmpty) {
+        await prefs.remove(_bgPref);
+      } else {
+        await prefs.setString(_bgPref, base64Encode(bytes));
+      }
+      await prefs.setDouble(_insetPref, _contentTopInset);
+    } catch (_) {}
+  }
+
+  Future<void> _persistTicketInset() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_insetPref, _contentTopInset);
+    } catch (_) {}
+  }
+
+  Uint8List _shrinkTicketBackground(Uint8List bytes) {
+    final decoded = img.decodeImage(bytes);
+    if (decoded == null) return bytes;
+    final resized =
+        decoded.width > 1400 ? img.copyResize(decoded, width: 1400) : decoded;
+    return Uint8List.fromList(img.encodePng(resized));
+  }
+
+  Future<void> _pickTicketBackground() async {
+    final file = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+    );
+    if (file == null) return;
+    final bytes = await file.readAsBytes();
+    if (bytes.isEmpty || !mounted) return;
+    setState(() => _backgroundBytes = _shrinkTicketBackground(bytes));
+    unawaited(_persistTicketBackground());
+  }
+
+  void _clearTicketBackground() {
+    setState(() => _backgroundBytes = null);
+    unawaited(_persistTicketBackground());
   }
 
   Future<void> _pickLogo() async {
@@ -1210,390 +1302,462 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-        FilledButton.icon(
-          key: const Key('shelf-pick-programs'),
-          onPressed: _loading ? null : _pickPrograms,
-          icon: const Icon(Icons.playlist_add_check_rounded),
-          label: Text(_programs.isEmpty
-              ? '+ اختيار برامج العروض'
-              : 'البرامج: ${_programs.length}'),
-        ),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(_error!, style: const TextStyle(color: Color(0xFFDC2626))),
-          ),
-        const SizedBox(height: 10),
-        DropdownButtonFormField<String>(
-          key: ValueKey('shelf-magazine-${_linkedProjectId ?? ''}'),
-          initialValue: _linkedProjectId ?? '',
-          decoration: const InputDecoration(
-            labelText: 'استيراد من مجلة محفوظة',
-            border: OutlineInputBorder(),
-            isDense: true,
-          ),
-          items: [
-            const DropdownMenuItem(value: '', child: Text('بدون مجلة')),
-            for (final p in _projects)
-              DropdownMenuItem(value: p.id, child: Text(p.title)),
-          ],
-          onChanged: (id) {
-            if (id == null || id.isEmpty) {
-              setState(() => _linkedProjectId = null);
-              return;
-            }
-            unawaited(_importMagazine(id));
-          },
-        ),
-        if (_magazineState != null)
-          SwitchListTile(
-            key: const Key('shelf-keep-merged'),
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: const Text('إبقاء الأصناف المدمجة كما هي في المجلة'),
-            subtitle: Text(_keepMerged
-                ? 'ملصق واحد لكل كارت في المجلة'
-                : 'فك الأصناف المدمجة لملصق منفصل لكل صنف'),
-            value: _keepMerged,
-            onChanged: (v) => setState(() {
-              _keepMerged = v;
-              _applyMagazineLabels();
-              _sheetIndex = 0;
-            }),
-          ),
-        const SizedBox(height: 12),
-        const Text('مقاس الملصق', style: TextStyle(fontWeight: FontWeight.w900)),
-        RadioGroup<ShelfSizePreset>(
-          groupValue: _preset,
-          onChanged: (v) => setState(() {
-            _preset = v ?? _preset;
-            _sheetIndex = 0;
-          }),
-          child: Column(
-            children: [
-              for (final preset in ShelfSizePreset.values)
-                RadioListTile<ShelfSizePreset>(
-                  key: Key('shelf-size-${preset.name}'),
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(preset.label, style: const TextStyle(fontSize: 13)),
-                  value: preset,
-                ),
-            ],
-          ),
-        ),
-        if (_preset == ShelfSizePreset.custom)
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const Key('shelf-custom-w'),
-                  controller: _customW,
-                  decoration: const InputDecoration(
-                    labelText: 'العرض سم',
-                    isDense: true,
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (_) => setState(() => _sheetIndex = 0),
-                ),
+            FilledButton.icon(
+              key: const Key('shelf-pick-programs'),
+              onPressed: _loading ? null : _pickPrograms,
+              icon: const Icon(Icons.playlist_add_check_rounded),
+              label: Text(_programs.isEmpty
+                  ? '+ اختيار برامج العروض'
+                  : 'البرامج: ${_programs.length}'),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(_error!,
+                    style: const TextStyle(color: Color(0xFFDC2626))),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  key: const Key('shelf-custom-h'),
-                  controller: _customH,
-                  decoration: const InputDecoration(
-                    labelText: 'الارتفاع سم',
-                    isDense: true,
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (_) => setState(() => _sheetIndex = 0),
-                ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              key: ValueKey('shelf-magazine-${_linkedProjectId ?? ''}'),
+              initialValue: _linkedProjectId ?? '',
+              decoration: const InputDecoration(
+                labelText: 'استيراد من مجلة محفوظة',
+                border: OutlineInputBorder(),
+                isDense: true,
               ),
-            ],
-          ),
-        const SizedBox(height: 8),
-        const Text('القالب', style: TextStyle(fontWeight: FontWeight.w900)),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final t in ShelfTagTemplate.values)
-              ChoiceChip(
-                key: Key('shelf-template-${t.name}'),
-                label: Text(t.label),
-                selected: _template == t,
-                onSelected: (_) => setState(() => _template = t),
+              items: [
+                const DropdownMenuItem(value: '', child: Text('بدون مجلة')),
+                for (final p in _projects)
+                  DropdownMenuItem(value: p.id, child: Text(p.title)),
+              ],
+              onChanged: (id) {
+                if (id == null || id.isEmpty) {
+                  setState(() => _linkedProjectId = null);
+                  return;
+                }
+                unawaited(_importMagazine(id));
+              },
+            ),
+            if (_magazineState != null)
+              SwitchListTile(
+                key: const Key('shelf-keep-merged'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('إبقاء الأصناف المدمجة كما هي في المجلة'),
+                subtitle: Text(_keepMerged
+                    ? 'ملصق واحد لكل كارت في المجلة'
+                    : 'فك الأصناف المدمجة لملصق منفصل لكل صنف'),
+                value: _keepMerged,
+                onChanged: (v) => setState(() {
+                  _keepMerged = v;
+                  _applyMagazineLabels();
+                  _sheetIndex = 0;
+                }),
               ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 6,
-          children: [
-            for (final c in const [
-              Color(0xFFE31E24),
-              Color(0xFF0F2744),
-              Color(0xFF0F6A43),
-              Color(0xFFD4A017),
-              Color(0xFF111827),
-            ])
-              InkWell(
-                onTap: () => setState(() => _accent = c),
-                child: Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    color: c,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: _accent == c ? Colors.black : Colors.white,
-                      width: 2,
+            const SizedBox(height: 12),
+            const Text('مقاس الملصق',
+                style: TextStyle(fontWeight: FontWeight.w900)),
+            RadioGroup<ShelfSizePreset>(
+              groupValue: _preset,
+              onChanged: (v) => setState(() {
+                _preset = v ?? _preset;
+                _sheetIndex = 0;
+              }),
+              child: Column(
+                children: [
+                  for (final preset in ShelfSizePreset.values)
+                    RadioListTile<ShelfSizePreset>(
+                      key: Key('shelf-size-${preset.name}'),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(preset.label,
+                          style: const TextStyle(fontSize: 13)),
+                      value: preset,
+                    ),
+                ],
+              ),
+            ),
+            if (_preset == ShelfSizePreset.custom)
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('shelf-custom-w'),
+                      controller: _customW,
+                      decoration: const InputDecoration(
+                        labelText: 'العرض سم',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (_) => setState(() => _sheetIndex = 0),
                     ),
                   ),
-                ),
-              ),
-            TextButton(
-              onPressed: () async {
-                final picked = await showAdminHsvColorPicker(
-                  context,
-                  initial: _accent,
-                );
-                if (picked != null && mounted) setState(() => _accent = picked);
-              },
-              child: const Text('لون مخصص'),
-            ),
-          ],
-        ),
-        SwitchListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('إظهار صورة المنتج'),
-          value: _showPhoto,
-          onChanged: (v) => setState(() => _showPhoto = v),
-        ),
-        SwitchListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('إظهار السعر قبل العرض'),
-          value: _showOld,
-          onChanged: (v) => setState(() => _showOld = v),
-        ),
-        const Text('شارة التوفير'),
-        Wrap(
-          spacing: 6,
-          children: [
-            ChoiceChip(
-              label: const Text('قيمة ج.م'),
-              selected: _savings == ShelfSavingsMode.amount,
-              onSelected: (_) => setState(() => _savings = ShelfSavingsMode.amount),
-            ),
-            ChoiceChip(
-              label: const Text('نسبة %'),
-              selected: _savings == ShelfSavingsMode.percent,
-              onSelected: (_) => setState(() => _savings = ShelfSavingsMode.percent),
-            ),
-            ChoiceChip(
-              label: const Text('إخفاء'),
-              selected: _savings == ShelfSavingsMode.hidden,
-              onSelected: (_) => setState(() => _savings = ShelfSavingsMode.hidden),
-            ),
-          ],
-        ),
-        SwitchListTile(
-          key: const Key('shelf-show-logo'),
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('إظهار شعار سفير'),
-          value: _showLogo,
-          onChanged: (v) => setState(() => _showLogo = v),
-        ),
-        Align(
-          alignment: Alignment.centerRight,
-          child: Wrap(
-            spacing: 4,
-            children: [
-              TextButton.icon(
-                key: const Key('shelf-change-logo'),
-                onPressed: _pickLogo,
-                icon: const Icon(Icons.image_outlined, size: 16),
-                label: const Text('تغيير الشعار'),
-              ),
-              if (_logoBytes != null)
-                TextButton(
-                  onPressed: () => setState(() => _logoBytes = null),
-                  child: const Text('استعادة الشعار'),
-                ),
-            ],
-          ),
-        ),
-        SwitchListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('إظهار الباركود الصغير للرف'),
-          value: _showBarcode,
-          onChanged: (v) => setState(() => _showBarcode = v),
-        ),
-        SwitchListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('إظهار تاريخ انتهاء العرض'),
-          value: _showDate,
-          onChanged: (v) => setState(() => _showDate = v),
-        ),
-        TextField(
-          controller: _dateText,
-          decoration: const InputDecoration(
-            labelText: 'نص التاريخ',
-            hintText: 'العرض ساري حتى 5/1/2027',
-            isDense: true,
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (_) => setState(() {}),
-        ),
-        SwitchListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('خطوط القص'),
-          value: _cutLines,
-          onChanged: (v) => setState(() => _cutLines = v),
-        ),
-        SwitchListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('عنوان القسم أعلى ورقة A4'),
-          value: _sheetHeader,
-          onChanged: (v) => setState(() => _sheetHeader = v),
-        ),
-        SwitchListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: const Text('بدء كل صفحة/قسم في ورقة A4 جديدة'),
-          value: _deptSheets,
-          onChanged: (v) => setState(() {
-            _deptSheets = v;
-            _sheetIndex = 0;
-          }),
-        ),
-        const SizedBox(height: 6),
-        const Text('ترتيب الكروت'),
-        Wrap(
-          spacing: 6,
-          children: [
-            ChoiceChip(
-              label: const Text('حسب صفحات البرنامج'),
-              selected: _sort == _ShelfSort.pages,
-              onSelected: (_) => setState(() => _sort = _ShelfSort.pages),
-            ),
-            ChoiceChip(
-              label: const Text('أبجدي'),
-              selected: _sort == _ShelfSort.alpha,
-              onSelected: (_) => setState(() => _sort = _ShelfSort.alpha),
-            ),
-            ChoiceChip(
-              label: const Text('حسب السعر'),
-              selected: _sort == _ShelfSort.price,
-              onSelected: (_) => setState(() => _sort = _ShelfSort.price),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        InkWell(
-          key: const Key('shelf-sizes-toggle'),
-          onTap: () => setState(() => _sizesOpen = !_sizesOpen),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'أحجام العناصر داخل الملصق',
-                    style: TextStyle(fontWeight: FontWeight.w900),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      key: const Key('shelf-custom-h'),
+                      controller: _customH,
+                      decoration: const InputDecoration(
+                        labelText: 'الارتفاع سم',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (_) => setState(() => _sheetIndex = 0),
+                    ),
                   ),
-                ),
-                Icon(_sizesOpen ? Icons.expand_less : Icons.expand_more),
+                ],
+              ),
+            const SizedBox(height: 8),
+            const Text('القالب', style: TextStyle(fontWeight: FontWeight.w900)),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final t in ShelfTagTemplate.values)
+                  ChoiceChip(
+                    key: Key('shelf-template-${t.name}'),
+                    label: Text(t.label),
+                    selected: _template == t,
+                    onSelected: (_) => setState(() {
+                      if (t == ShelfTagTemplate.signature) {
+                        _showBarcode = false;
+                      } else if (_template == ShelfTagTemplate.signature) {
+                        _showBarcode = true;
+                      }
+                      _template = t;
+                    }),
+                  ),
               ],
             ),
-          ),
-        ),
-        if (_sizesOpen) ...[
-          _scaleSlider(
-            label: 'حجم صورة المنتج',
-            keyName: 'shelf-scale-image',
-            value: _imageScale,
-            min: 0.5,
-            max: 1.8,
-            onChanged: (v) => _imageScale = v,
-          ),
-          _scaleSlider(
-            label: 'حجم خط الوصف',
-            keyName: 'shelf-scale-title',
-            value: _titleScale,
-            min: 0.6,
-            max: 1.8,
-            onChanged: (v) => _titleScale = v,
-          ),
-          SwitchListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: const Text('عريض (Bold)'),
-            value: _titleBold,
-            onChanged: (v) => setState(() => _titleBold = v),
-          ),
-          const Text('عدد السطور'),
-          Wrap(
-            spacing: 6,
-            children: [
-              for (final n in const [1, 2, 3])
-                ChoiceChip(
-                  key: Key('shelf-title-lines-$n'),
-                  label: Text('$n'),
-                  selected: _titleLines == n,
-                  onSelected: (_) => setState(() => _titleLines = n),
+            if (_template == ShelfTagTemplate.signature) ...[
+              const SizedBox(height: 8),
+              const Text('نص نجمة العرض',
+                  style: TextStyle(fontWeight: FontWeight.w800)),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final burst in ShelfBurstMode.values)
+                    ChoiceChip(
+                      key: Key('shelf-burst-${burst.name}'),
+                      label: Text(_burstChipLabel(burst)),
+                      selected: _burst == burst,
+                      onSelected: (_) => setState(() => _burst = burst),
+                    ),
+                ],
+              ),
+              SwitchListTile(
+                key: const Key('shelf-text-glow'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('توهج أحمر للنص والسعر'),
+                value: _textGlow,
+                onChanged: (v) => setState(() => _textGlow = v),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: Wrap(
+                  spacing: 4,
+                  children: [
+                    TextButton.icon(
+                      key: const Key('shelf-upload-bg'),
+                      onPressed: _pickTicketBackground,
+                      icon: const Icon(Icons.wallpaper_outlined, size: 16),
+                      label: const Text('+ رفع خلفية قالب مخصصة (PNG/JPG)'),
+                    ),
+                    if (_backgroundBytes != null)
+                      TextButton(
+                        key: const Key('shelf-clear-bg'),
+                        onPressed: _clearTicketBackground,
+                        child: const Text('× إزالة الخلفية المخصصة'),
+                      ),
+                  ],
+                ),
+              ),
+              if (_backgroundBytes != null)
+                _scaleSlider(
+                  label: 'إزاحة المحتوى من الأعلى %',
+                  keyName: 'shelf-bg-inset',
+                  value: _contentTopInset,
+                  min: 0.08,
+                  max: 0.45,
+                  onChanged: (v) {
+                    _contentTopInset = v;
+                    unawaited(_persistTicketInset());
+                  },
                 ),
             ],
-          ),
-          _scaleSlider(
-            label: 'حجم سعر العرض',
-            keyName: 'shelf-scale-offer',
-            value: _offerScale,
-            min: 0.6,
-            max: 2.0,
-            onChanged: (v) => _offerScale = v,
-          ),
-          _scaleSlider(
-            label: 'حجم السعر قبل العرض',
-            keyName: 'shelf-scale-old',
-            value: _oldPriceScale,
-            min: 0.6,
-            max: 1.8,
-            onChanged: (v) => _oldPriceScale = v,
-          ),
-          _scaleSlider(
-            label: 'حجم شعار سفير',
-            keyName: 'shelf-scale-logo',
-            value: _logoScale,
-            min: 0.6,
-            max: 2.0,
-            onChanged: (v) => _logoScale = v,
-          ),
-          _scaleSlider(
-            label: 'حجم شارة التوفير والوزن',
-            keyName: 'shelf-scale-badge',
-            value: _badgeScale,
-            min: 0.6,
-            max: 1.6,
-            onChanged: (v) => _badgeScale = v,
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              key: const Key('shelf-reset-sizes'),
-              onPressed: _resetSizes,
-              child: const Text('إعادة ضبط الأحجام'),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              children: [
+                for (final c in const [
+                  Color(0xFFE31E24),
+                  Color(0xFF0F2744),
+                  Color(0xFF0F6A43),
+                  Color(0xFFD4A017),
+                  Color(0xFF111827),
+                ])
+                  InkWell(
+                    onTap: () => setState(() => _accent = c),
+                    child: Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        color: c,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: _accent == c ? Colors.black : Colors.white,
+                          width: 2,
+                        ),
+                      ),
+                    ),
+                  ),
+                TextButton(
+                  onPressed: () async {
+                    final picked = await showAdminHsvColorPicker(
+                      context,
+                      initial: _accent,
+                    );
+                    if (picked != null && mounted)
+                      setState(() => _accent = picked);
+                  },
+                  child: const Text('لون مخصص'),
+                ),
+              ],
             ),
-          ),
-        ],
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('إظهار صورة المنتج'),
+              value: _showPhoto,
+              onChanged: (v) => setState(() => _showPhoto = v),
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('إظهار السعر قبل العرض'),
+              value: _showOld,
+              onChanged: (v) => setState(() => _showOld = v),
+            ),
+            const Text('شارة التوفير'),
+            Wrap(
+              spacing: 6,
+              children: [
+                ChoiceChip(
+                  label: const Text('قيمة ج.م'),
+                  selected: _savings == ShelfSavingsMode.amount,
+                  onSelected: (_) =>
+                      setState(() => _savings = ShelfSavingsMode.amount),
+                ),
+                ChoiceChip(
+                  label: const Text('نسبة %'),
+                  selected: _savings == ShelfSavingsMode.percent,
+                  onSelected: (_) =>
+                      setState(() => _savings = ShelfSavingsMode.percent),
+                ),
+                ChoiceChip(
+                  label: const Text('إخفاء'),
+                  selected: _savings == ShelfSavingsMode.hidden,
+                  onSelected: (_) =>
+                      setState(() => _savings = ShelfSavingsMode.hidden),
+                ),
+              ],
+            ),
+            SwitchListTile(
+              key: const Key('shelf-show-logo'),
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('إظهار شعار سفير'),
+              value: _showLogo,
+              onChanged: (v) => setState(() => _showLogo = v),
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Wrap(
+                spacing: 4,
+                children: [
+                  TextButton.icon(
+                    key: const Key('shelf-change-logo'),
+                    onPressed: _pickLogo,
+                    icon: const Icon(Icons.image_outlined, size: 16),
+                    label: const Text('تغيير الشعار'),
+                  ),
+                  if (_logoBytes != null)
+                    TextButton(
+                      onPressed: () => setState(() => _logoBytes = null),
+                      child: const Text('استعادة الشعار'),
+                    ),
+                ],
+              ),
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('إظهار الباركود الصغير للرف'),
+              value: _showBarcode,
+              onChanged: (v) => setState(() => _showBarcode = v),
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('إظهار تاريخ انتهاء العرض'),
+              value: _showDate,
+              onChanged: (v) => setState(() => _showDate = v),
+            ),
+            TextField(
+              controller: _dateText,
+              decoration: const InputDecoration(
+                labelText: 'نص التاريخ',
+                hintText: 'العرض ساري حتى 5/1/2027',
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('خطوط القص'),
+              value: _cutLines,
+              onChanged: (v) => setState(() => _cutLines = v),
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('عنوان القسم أعلى ورقة A4'),
+              value: _sheetHeader,
+              onChanged: (v) => setState(() => _sheetHeader = v),
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('بدء كل صفحة/قسم في ورقة A4 جديدة'),
+              value: _deptSheets,
+              onChanged: (v) => setState(() {
+                _deptSheets = v;
+                _sheetIndex = 0;
+              }),
+            ),
+            const SizedBox(height: 6),
+            const Text('ترتيب الكروت'),
+            Wrap(
+              spacing: 6,
+              children: [
+                ChoiceChip(
+                  label: const Text('حسب صفحات البرنامج'),
+                  selected: _sort == _ShelfSort.pages,
+                  onSelected: (_) => setState(() => _sort = _ShelfSort.pages),
+                ),
+                ChoiceChip(
+                  label: const Text('أبجدي'),
+                  selected: _sort == _ShelfSort.alpha,
+                  onSelected: (_) => setState(() => _sort = _ShelfSort.alpha),
+                ),
+                ChoiceChip(
+                  label: const Text('حسب السعر'),
+                  selected: _sort == _ShelfSort.price,
+                  onSelected: (_) => setState(() => _sort = _ShelfSort.price),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            InkWell(
+              key: const Key('shelf-sizes-toggle'),
+              onTap: () => setState(() => _sizesOpen = !_sizesOpen),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'أحجام العناصر داخل الملصق',
+                        style: TextStyle(fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                    Icon(_sizesOpen ? Icons.expand_less : Icons.expand_more),
+                  ],
+                ),
+              ),
+            ),
+            if (_sizesOpen) ...[
+              _scaleSlider(
+                label: 'حجم صورة المنتج',
+                keyName: 'shelf-scale-image',
+                value: _imageScale,
+                min: 0.5,
+                max: 1.8,
+                onChanged: (v) => _imageScale = v,
+              ),
+              _scaleSlider(
+                label: 'حجم خط الوصف',
+                keyName: 'shelf-scale-title',
+                value: _titleScale,
+                min: 0.6,
+                max: 1.8,
+                onChanged: (v) => _titleScale = v,
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('عريض (Bold)'),
+                value: _titleBold,
+                onChanged: (v) => setState(() => _titleBold = v),
+              ),
+              const Text('عدد السطور'),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final n in const [1, 2, 3])
+                    ChoiceChip(
+                      key: Key('shelf-title-lines-$n'),
+                      label: Text('$n'),
+                      selected: _titleLines == n,
+                      onSelected: (_) => setState(() => _titleLines = n),
+                    ),
+                ],
+              ),
+              _scaleSlider(
+                label: 'حجم سعر العرض',
+                keyName: 'shelf-scale-offer',
+                value: _offerScale,
+                min: 0.6,
+                max: 2.0,
+                onChanged: (v) => _offerScale = v,
+              ),
+              _scaleSlider(
+                label: 'حجم السعر قبل العرض',
+                keyName: 'shelf-scale-old',
+                value: _oldPriceScale,
+                min: 0.6,
+                max: 1.8,
+                onChanged: (v) => _oldPriceScale = v,
+              ),
+              _scaleSlider(
+                label: 'حجم شعار سفير',
+                keyName: 'shelf-scale-logo',
+                value: _logoScale,
+                min: 0.6,
+                max: 2.0,
+                onChanged: (v) => _logoScale = v,
+              ),
+              _scaleSlider(
+                label: 'حجم شارة التوفير والوزن',
+                keyName: 'shelf-scale-badge',
+                value: _badgeScale,
+                min: 0.6,
+                max: 1.6,
+                onChanged: (v) => _badgeScale = v,
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  key: const Key('shelf-reset-sizes'),
+                  onPressed: _resetSizes,
+                  child: const Text('إعادة ضبط الأحجام'),
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -1687,7 +1851,8 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
     return Listener(
       onPointerSignal: (event) {
         if (event is! PointerScrollEvent) return;
-        GestureBinding.instance.pointerSignalResolver.register(event, (resolved) {
+        GestureBinding.instance.pointerSignalResolver.register(event,
+            (resolved) {
           final scroll = resolved as PointerScrollEvent;
           if (_previewV.hasClients) {
             final next = (_previewV.offset + scroll.scrollDelta.dy).clamp(
@@ -1814,7 +1979,8 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
                 Expanded(
                   child: Text(
                     'تصفية حسب الصفحة (${pages.length})',
-                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800, fontSize: 13),
                   ),
                 ),
                 Icon(_pagesOpen ? Icons.expand_less : Icons.expand_more),
@@ -1894,7 +2060,8 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
     final bytes = item.imageBytesList.isNotEmpty
         ? item.imageBytesList.first
         : item.imageBytes;
-    final url = item.imageUrls.isNotEmpty ? item.imageUrls.first : item.imageUrl;
+    final url =
+        item.imageUrls.isNotEmpty ? item.imageUrls.first : item.imageUrl;
     return ClipRRect(
       borderRadius: BorderRadius.circular(4),
       child: ColoredBox(
@@ -1933,55 +2100,57 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
     return InkWell(
       onTap: () => unawaited(_editItem(item)),
       child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-      child: Row(
-        children: [
-          Checkbox(
-            value: item.selected,
-            visualDensity: VisualDensity.compact,
-            onChanged: (v) => setState(() => item.selected = v ?? false),
-          ),
-          SizedBox(width: 36, height: 36, child: _itemThumb(item)),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  item.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
-                ),
-                Text(
-                  old == null
-                      ? item.shelfOffer.toStringAsFixed(2)
-                      : '${item.shelfOffer.toStringAsFixed(2)}  •  ${old.toStringAsFixed(2)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11, color: Color(0xFF475569)),
-                ),
-              ],
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: Row(
+          children: [
+            Checkbox(
+              value: item.selected,
+              visualDensity: VisualDensity.compact,
+              onChanged: (v) => setState(() => item.selected = v ?? false),
             ),
-          ),
-          _compactIcon(
-            onPressed:
-                item.copies <= 1 ? null : () => setState(() => item.copies--),
-            icon: Icons.remove,
-          ),
-          Text('${item.copies}', style: const TextStyle(fontSize: 12)),
-          _compactIcon(
-            onPressed: () => setState(() => item.copies++),
-            icon: Icons.add,
-          ),
-          _compactIcon(
-            key: Key('shelf-edit-${item.id}'),
-            tooltip: 'تعديل الملصق',
-            onPressed: () => unawaited(_editItem(item)),
-            icon: Icons.edit_outlined,
-          ),
-        ],
-      ),
+            SizedBox(width: 36, height: 36, child: _itemThumb(item)),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w700, fontSize: 12),
+                  ),
+                  Text(
+                    old == null
+                        ? item.shelfOffer.toStringAsFixed(2)
+                        : '${item.shelfOffer.toStringAsFixed(2)}  •  ${old.toStringAsFixed(2)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style:
+                        const TextStyle(fontSize: 11, color: Color(0xFF475569)),
+                  ),
+                ],
+              ),
+            ),
+            _compactIcon(
+              onPressed:
+                  item.copies <= 1 ? null : () => setState(() => item.copies--),
+              icon: Icons.remove,
+            ),
+            Text('${item.copies}', style: const TextStyle(fontSize: 12)),
+            _compactIcon(
+              onPressed: () => setState(() => item.copies++),
+              icon: Icons.add,
+            ),
+            _compactIcon(
+              key: Key('shelf-edit-${item.id}'),
+              tooltip: 'تعديل الملصق',
+              onPressed: () => unawaited(_editItem(item)),
+              icon: Icons.edit_outlined,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2009,14 +2178,22 @@ class _CutPainter extends CustomPainter {
       );
       _dashRect(canvas, rect, paint);
       const mark = 5.0;
-      canvas.drawLine(rect.topLeft, rect.topLeft + const Offset(mark, 0), paint);
-      canvas.drawLine(rect.topLeft, rect.topLeft + const Offset(0, mark), paint);
-      canvas.drawLine(rect.topRight, rect.topRight + const Offset(-mark, 0), paint);
-      canvas.drawLine(rect.topRight, rect.topRight + const Offset(0, mark), paint);
-      canvas.drawLine(rect.bottomLeft, rect.bottomLeft + const Offset(mark, 0), paint);
-      canvas.drawLine(rect.bottomLeft, rect.bottomLeft + const Offset(0, -mark), paint);
-      canvas.drawLine(rect.bottomRight, rect.bottomRight + const Offset(-mark, 0), paint);
-      canvas.drawLine(rect.bottomRight, rect.bottomRight + const Offset(0, -mark), paint);
+      canvas.drawLine(
+          rect.topLeft, rect.topLeft + const Offset(mark, 0), paint);
+      canvas.drawLine(
+          rect.topLeft, rect.topLeft + const Offset(0, mark), paint);
+      canvas.drawLine(
+          rect.topRight, rect.topRight + const Offset(-mark, 0), paint);
+      canvas.drawLine(
+          rect.topRight, rect.topRight + const Offset(0, mark), paint);
+      canvas.drawLine(
+          rect.bottomLeft, rect.bottomLeft + const Offset(mark, 0), paint);
+      canvas.drawLine(
+          rect.bottomLeft, rect.bottomLeft + const Offset(0, -mark), paint);
+      canvas.drawLine(
+          rect.bottomRight, rect.bottomRight + const Offset(-mark, 0), paint);
+      canvas.drawLine(
+          rect.bottomRight, rect.bottomRight + const Offset(0, -mark), paint);
     }
   }
 
@@ -2058,9 +2235,9 @@ class _ShelfProgramPicker extends StatefulWidget {
 
 class _ShelfProgramPickerState extends State<_ShelfProgramPicker> {
   final _query = TextEditingController();
-  late final Future<List<PromoProgramFilterOption>> _future = widget.listPrograms
-          ?.call() ??
-      PromoProgramService().listProgramsForMagazineFilter(limit: 200);
+  late final Future<List<PromoProgramFilterOption>> _future =
+      widget.listPrograms?.call() ??
+          PromoProgramService().listProgramsForMagazineFilter(limit: 200);
   late final List<String> _picked = [...widget.selectedIds];
 
   @override
@@ -2103,7 +2280,8 @@ class _ShelfProgramPickerState extends State<_ShelfProgramPicker> {
                       return Text('تعذر تحميل البرامج: ${snap.error}');
                     }
                     final list = [
-                      for (final p in snap.data ?? const <PromoProgramFilterOption>[])
+                      for (final p
+                          in snap.data ?? const <PromoProgramFilterOption>[])
                         if (q.isEmpty ||
                             arabicSearchContains(p.description, q) ||
                             '${p.fujitsuPromId ?? ''}'.contains(q))

@@ -1,7 +1,9 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/network/postgrest_helpers.dart';
+import '../../../../core/utils/arabic_search_helper.dart';
 import '../../../../core/utils/keyboard_layout_converter.dart';
+import '../../domain/product_search.dart';
 import '../../../home/data/models/product_model.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../domain/entities/category_page.dart';
@@ -14,8 +16,6 @@ class SupabaseCatalogRepository implements CatalogRepository {
     this._client, {
     this.includeProductsWithoutImage = false,
   });
-
-  static const _searchLimit = 30;
 
   final SupabaseClient _client;
 
@@ -77,36 +77,70 @@ class SupabaseCatalogRepository implements CatalogRepository {
 
   @override
   Future<List<Product>> searchProducts(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return [];
+
+    try {
+      final merged = <String, Product>{};
+      for (final variant in keyboardLayoutVariants(trimmed)) {
+        final rows = await _client.rpc(
+          'search_products_smart',
+          params: {
+            'p_query': variant,
+            'p_limit': 40,
+            'p_offset': 0,
+            'p_only_active': true,
+          },
+        );
+        if (rows is! List) continue;
+        for (final row in rows) {
+          if (row is! Map) continue;
+          final product =
+              ProductModel.fromJson(Map<String, dynamic>.from(row));
+          merged.putIfAbsent(product.id, () => product);
+        }
+      }
+      final visible = [
+        for (final product in merged.values)
+          if (includeProductsWithoutImage || product.hasValidImageUrl) product,
+      ];
+      return _removeDuplicates(visible);
+    } on PostgrestException {
+      // RPC missing or failing: keep customer search working with ilike.
+    }
+
+    return _fallbackSearch(trimmed);
+  }
+
+  /// Used until `search_products_smart` is deployed. Expands synonyms and
+  /// the other keyboard layout, then ranks locally.
+  Future<List<Product>> _fallbackSearch(String query) async {
     final escaped = query
-        .trim()
         .replaceAll(r'\', r'\\')
         .replaceAll('%', r'\%')
         .replaceAll('_', r'\_');
+    final needles = <String>{
+      escaped,
+      ...ArabicSearchHelper.expandedQueries(query),
+    }.where((needle) => needle.trim().isNotEmpty).take(8);
 
-    if (escaped.isEmpty) return [];
-
-    final words =
-        escaped.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
-    final firstPart = words.isNotEmpty ? words.first : escaped;
-
-    // Customer search is in-stock only (stock > 0 + active).
-    final alt = keyboardLayoutAlternate(firstPart);
-    final [barcodeRows, nameRows, altRows] = await Future.wait([
-      _products().inStock().ilike('barcode', escaped).limit(100),
-      _products()
-          .inStock()
-          .ilike('name', '%$firstPart%')
-          .order('name')
-          .limit(100),
-      if (alt != null)
-        _products().inStock().ilike('name', '%$alt%').order('name').limit(100)
-      else
-        Future.value(const <Map<String, dynamic>>[]),
-    ]);
-
-    final raw = [...barcodeRows, ...nameRows, ...altRows];
-    final rawProducts = raw.map(ProductModel.fromJson).toList();
-    return _removeDuplicates(rawProducts);
+    final requests = <Future<List<Map<String, dynamic>>>>[
+      _products().inStock().ilike('barcode', escaped).limit(40),
+    ];
+    for (final needle in needles) {
+      final safe = needle
+          .replaceAll(r'\', r'\\')
+          .replaceAll('%', r'\%')
+          .replaceAll('_', r'\_');
+      requests.add(
+        _products().inStock().ilike('name', '%$safe%').order('name').limit(40),
+      );
+    }
+    final pages = await Future.wait(requests);
+    final raw = [for (final page in pages) ...page];
+    final products = _removeDuplicates(raw.map(ProductModel.fromJson).toList());
+    final ranked = ProductSearch.filter(products, query);
+    return ranked.isEmpty ? products : ranked;
   }
 
   /// Barcode lookup that may return OOS rows — used only to show

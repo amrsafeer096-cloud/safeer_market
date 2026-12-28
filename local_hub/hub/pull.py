@@ -15,7 +15,7 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
-from .arabic import build_search_text, normalize_ar, phone_digits
+from .arabic import build_search_text, normalize_arabic_search, phone_digits
 from .cloud import Cloud
 from .config import Settings
 from .db import HubDB, utc_now_iso
@@ -249,7 +249,7 @@ class Mirror:
                     "barcode": r.get("barcode"),
                     "item_code": r.get("pos_item_ean"),
                     "name": r.get("name"),
-                    "normalized_name": normalize_ar(r.get("name")),
+                    "normalized_name": normalize_arabic_search(r.get("name")),
                     "price": _num(r.get("price")),
                     "discount_price": _num(r.get("discount_price")),
                     "offer_price": _num(r.get("offer_price")),
@@ -265,8 +265,12 @@ class Mirror:
                     "is_weight_based": _bool_int(r.get("is_weight_based")),
                     "image_url": r.get("image_url"),
                     "updated_at": utc_now_iso(),
-                    "search_text": build_search_text(
-                        r.get("name"), r.get("barcode"), r.get("pos_item_ean")
+                    "search_text": normalize_arabic_search(
+                        " ".join(
+                            str(part)
+                            for part in (r.get("name"), r.get("barcode"), r.get("pos_item_ean"))
+                            if part
+                        )
                     ),
                     "supplier_nos": _supplier_nos_text(r.get("supplier_nos")),
                     "data_json": raw,

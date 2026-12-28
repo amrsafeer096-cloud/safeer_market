@@ -2989,7 +2989,7 @@ abstract class AppLocalizations {
   /// No description provided for @searchProductHint.
   ///
   /// In ar, this message translates to:
-  /// **'ابحث عن منتج، مثل: لبن، جبنة...'**
+  /// **'ابحث عن أي منتج: بامية، طعمية، جبنة، باركود...'**
   String get searchProductHint;
 
   /// No description provided for @clearSearch.

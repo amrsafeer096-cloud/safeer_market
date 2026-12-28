@@ -37,6 +37,66 @@ def normalize_ar(text: object) -> str:
     return _SPACES.sub(" ", s).strip()
 
 
+_NON_WORD = re.compile(r"[^0-9a-z\u0600-\u06FF]+")
+
+# Core Egyptian retail synonyms. Terms are compared after normalize_arabic_search.
+_SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("طعمية", "طعميه", "فلافل"),
+    ("لبن", "حليب", "ميلك", "milk"),
+    ("جبنة رومي", "جبنة تركي", "رومي", "تركي"),
+    ("جبنة", "جبن", "تشيز", "cheese"),
+    ("شوكولاتة", "شيكولاتة", "شكولاتة", "شوكولاته", "شيكولاته", "شكولاته", "chocolate"),
+    ("بامية", "باميه", "باميا"),
+    ("لافييل", "لافيل", "lavieille", "la vieille"),
+    ("بطاطس", "بطاطا", "potato"),
+    ("تونة", "تونا", "tuna"),
+    ("زبادي", "يوغرت", "yogurt"),
+    ("فراخ", "دجاج", "chicken"),
+    ("شيبسي", "شيبس", "chipsy"),
+    ("نوتيلا", "نوتيللا", "nutella"),
+    ("بيبسي", "ببسي", "pepsi"),
+)
+
+
+def normalize_arabic_search(text: object) -> str:
+    """Same rules as public.normalize_arabic_search: collapse repeated letters, keep digits."""
+    base = normalize_ar(text)
+    if not base:
+        return ""
+    spaced = _NON_WORD.sub(" ", base)
+    out: list[str] = []
+    prev = ""
+    for ch in spaced:
+        if ch == prev and ch != " " and not ch.isdigit():
+            continue
+        out.append(ch)
+        prev = ch
+    return _SPACES.sub(" ", "".join(out)).strip()
+
+
+def search_synonyms(query: object) -> list[str]:
+    needle = normalize_arabic_search(query)
+    if not needle:
+        return []
+    hits: list[str] = []
+    for group in _SYNONYM_GROUPS:
+        normalized = [normalize_arabic_search(term) for term in group]
+        if any(term == needle or needle in term or term in needle for term in normalized):
+            hits.extend(term for term in normalized if term and term != needle)
+    return hits
+
+
+def arabic_phonetic_key(text: object) -> str:
+    return (
+        normalize_arabic_search(text)
+        .replace("ط", "ت")
+        .replace("ص", "س")
+        .replace("ض", "د")
+        .replace("ذ", "ز")
+        .replace("ظ", "ز")
+    )
+
+
 def phone_digits(raw: object) -> str:
     """Egyptian mobile → local `01…` digits (handles +20 / 0020 / Arabic digits)."""
     if raw is None:
