@@ -7,6 +7,7 @@ import '../../../../core/theme/app_palette.dart';
 import '../../../../core/utils/image_watermark.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../admin/presentation/widgets/draggable_product_image.dart';
+import '../../../admin/presentation/widgets/admin_product_metrics.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../../home/presentation/widgets/product_image.dart';
 import '../../../home/presentation/widgets/product_image_actions.dart';
@@ -19,14 +20,18 @@ Future<void> showProductImageViewer(
   BuildContext context,
   Product product, {
   String? imageUrl,
+  bool showAdminMetrics = false,
 }) {
   return Navigator.of(context).push(
     PageRouteBuilder<void>(
       fullscreenDialog: true,
       transitionDuration: const Duration(milliseconds: 250),
       reverseTransitionDuration: const Duration(milliseconds: 200),
-      pageBuilder: (_, __, ___) =>
-          ProductImageViewer(product: product, imageUrl: imageUrl),
+      pageBuilder: (_, __, ___) => ProductImageViewer(
+        product: product,
+        imageUrl: imageUrl,
+        showAdminMetrics: showAdminMetrics,
+      ),
       transitionsBuilder: (_, animation, __, child) =>
           FadeTransition(opacity: animation, child: child),
     ),
@@ -34,7 +39,15 @@ Future<void> showProductImageViewer(
 }
 
 class ProductImageViewer extends StatefulWidget {
-  const ProductImageViewer({super.key, required this.product, this.imageUrl});
+  const ProductImageViewer({
+    super.key,
+    required this.product,
+    this.imageUrl,
+    this.showAdminMetrics = false,
+  });
+
+  /// Only enabled from the admin products screen; supplier cost is private.
+  final bool showAdminMetrics;
 
   /// Largest the photo is drawn, so it is never upscaled into pixelation.
   static const imageSize = 280.0;
@@ -187,6 +200,30 @@ class _ProductImageViewerState extends State<ProductImageViewer> {
                 ),
               ),
             ),
+            if (widget.showAdminMetrics)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Column(
+                    key: const Key('admin-product-details-metrics'),
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        widget.product.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 6),
+                      AdminProductMetrics(
+                          product: widget.product, centered: true),
+                    ],
+                  ),
+                ),
+              ),
             if (url != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),

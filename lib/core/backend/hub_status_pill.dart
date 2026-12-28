@@ -27,6 +27,37 @@ class HubStatusPill extends ConsumerWidget {
       _LinkState.hubDown => (const Color(0xFFC62828), 'الهب المحلي غير متاح'),
       _LinkState.cloud => (const Color(0xFF1565C0), 'متصل كلاود'),
     };
+    if (MediaQuery.sizeOf(context).width < 768) {
+      final dot = switch (state) {
+        _LinkState.hubFast || _LinkState.cloud => const Color(0xFF4ADE80),
+        _LinkState.hubLocalOnly => const Color(0xFFFBBF24),
+        _LinkState.hubDown => const Color(0xFFF87171),
+      };
+      return Tooltip(
+        message: '$label — تفاصيل الاتصال والمزامنة',
+        child: Semantics(
+          button: true,
+          label: label,
+          child: InkWell(
+            key: const Key('hub-status-pill'),
+            borderRadius: BorderRadius.circular(999),
+            onTap: () => _showDetails(context, ref),
+            child: Container(
+              width: 26,
+              height: 20,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.35)),
+              ),
+              child: Icon(Icons.circle, size: 10, color: dot),
+            ),
+          ),
+        ),
+      );
+    }
     return Tooltip(
       message: 'تفاصيل الاتصال والمزامنة',
       child: InkWell(

@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:go_router/go_router.dart';
 
@@ -33,6 +35,8 @@ import '../../domain/admin_permissions.dart';
 import '../../domain/business_day.dart';
 import '../widgets/admin_status_chip.dart';
 import '../widgets/admin_product_image_upload.dart';
+import '../widgets/admin_product_metrics.dart';
+import '../../../search/presentation/providers/barcode_scanner_provider.dart';
 import '../widgets/draggable_product_image.dart';
 import '../../domain/entities/admin_order.dart';
 import '../../domain/entities/order_status.dart';
@@ -265,13 +269,13 @@ class LiveOrdersNotifier
               callback: (_) => unawaited(push()),
             )
             .subscribe((status, [error]) {
-              if (status == RealtimeSubscribeStatus.subscribed) {
-                unawaited(push());
-              } else if (status == RealtimeSubscribeStatus.channelError ||
-                  status == RealtimeSubscribeStatus.timedOut) {
-                onError(RealtimeSubscribeException(status, error));
-              }
-            });
+          if (status == RealtimeSubscribeStatus.subscribed) {
+            unawaited(push());
+          } else if (status == RealtimeSubscribeStatus.channelError ||
+              status == RealtimeSubscribeStatus.timedOut) {
+            onError(RealtimeSubscribeException(status, error));
+          }
+        });
 
         return () {
           unawaited(client.removeChannel(channel));
@@ -488,12 +492,61 @@ final adminPromoFilteredProductsProvider =
 });
 
 const _adminProductColumnsWithOffers =
-    'id, barcode, name, price, discount_price, image_url, is_active, '
+    'id, barcode, pos_item_ean, last_cost, name, price, discount_price, image_url, is_active, '
     'stock_quantity, unit, category, is_weight_based, pieces, '
     'offer_start_date, offer_end_date';
 const _adminProductColumnsPlain =
-    'id, barcode, name, price, discount_price, image_url, is_active, '
+    'id, barcode, pos_item_ean, last_cost, name, price, discount_price, image_url, is_active, '
     'stock_quantity, unit, category, is_weight_based, pieces';
+
+/// Arabic/Persian digits to ASCII, without whitespace or direction marks.
+String normalizeAdminBarcode(String raw) => latinDigits(raw).replaceAll(
+    RegExp(r'[\s\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]'), '');
+
+/// Exact barcode of the last camera scan. Cleared when the user types.
+final adminScannedBarcodeProvider = StateProvider<String?>((ref) => null);
+
+typedef AdminBarcodeLookup = Future<List<Map<String, dynamic>>> Function(
+    String barcode);
+
+final adminBarcodeLookupProvider = Provider<AdminBarcodeLookup>((ref) {
+  return (barcode) async {
+    final code = barcode.replaceAll(RegExp(r'["\\]'), '');
+    if (code.isEmpty) return const [];
+    Future<List<Map<String, dynamic>>> run(String columns) async {
+      final rows = await Supabase.instance.client
+          .from('products')
+          .select(columns)
+          .or('barcode.eq."$code",pos_item_ean.eq."$code"')
+          .order('id');
+      return List<Map<String, dynamic>>.from(rows);
+    }
+
+    List<Map<String, dynamic>> rows;
+    try {
+      rows = await run(_adminProductColumnsWithOffers);
+    } on PostgrestException catch (error) {
+      final msg = error.message.toLowerCase();
+      if (!msg.contains('offer_start_date') &&
+          !msg.contains('offer_end_date')) {
+        rethrow;
+      }
+      rows = await run(_adminProductColumnsPlain);
+    }
+    final exact = [
+      for (final row in rows)
+        if ('${row['barcode'] ?? ''}'.trim() == barcode ||
+            '${row['pos_item_ean'] ?? ''}'.trim() == barcode)
+          row,
+    ];
+    exact.sort((a, b) {
+      final ap = '${a['barcode'] ?? ''}'.trim() == barcode ? 0 : 1;
+      final bp = '${b['barcode'] ?? ''}'.trim() == barcode ? 0 : 1;
+      return ap.compareTo(bp);
+    });
+    return exact;
+  };
+});
 
 bool _rowLooksLikeOffer(Map<String, dynamic> row) {
   final price = double.tryParse('${row['price']}') ?? 0;
@@ -526,9 +579,8 @@ Future<List<Map<String, dynamic>>> _pageAdminProducts({
       Supabase.instance.client.from('products').select(columns),
     );
     if (offersOnly) {
-      request = request
-          .not('discount_price', 'is', null)
-          .gt('discount_price', 0);
+      request =
+          request.not('discount_price', 'is', null).gt('discount_price', 0);
     }
     final response =
         await request.order('id').range(start, start + postgrestMaxRows - 1);
@@ -595,6 +647,30 @@ PostgrestFilterBuilder _applyAdminProductFilters(
 final adminProductsProvider =
     FutureProvider<List<Map<String, dynamic>>>((ref) async {
   final query = ref.watch(adminProductSearchProvider);
+  final scanned = ref.watch(adminScannedBarcodeProvider);
+  if (scanned != null && scanned.isNotEmpty && scanned == query) {
+    final rows = await ref.watch(adminBarcodeLookupProvider)(scanned);
+    // Scan clears filters. Any filter the user selects afterwards still applies.
+    final active = ref.watch(adminProductFilterProvider);
+    final offers = ref.watch(adminProductOffersOnlyProvider);
+    final stock = ref.watch(adminProductStockScopeProvider);
+    final spellings =
+        _categorySpellingsFor(ref.watch(adminProductCategoryIdProvider));
+    return [
+      for (final row in rows)
+        if ((active != 1 || row['is_active'] != false) &&
+            (active != 2 || row['is_active'] == false) &&
+            (!offers || _rowLooksLikeOffer(row)) &&
+            (stock != ProductSearchFilterMode.inStock ||
+                (double.tryParse('${row['stock_quantity']}') ?? 0) > 0) &&
+            (stock != ProductSearchFilterMode.outOfStock ||
+                (double.tryParse('${row['stock_quantity']}') ?? 0) <= 0) &&
+            (spellings == null ||
+                spellings.isEmpty ||
+                spellings.contains('${row['category'] ?? ''}')))
+          row,
+    ];
+  }
   final filter = ref.watch(adminProductFilterProvider);
   final offersOnly = ref.watch(adminProductOffersOnlyProvider);
   final stockScope = ref.watch(adminProductStockScopeProvider);
@@ -778,7 +854,10 @@ class _UnifiedDashboardScreenState
     // Capture Esc at the platform level so GoRouter / the previous
     // «المزيد» route never see it while this dashboard is mounted.
     HardwareKeyboard.instance.addHandler(_onHardwareEscape);
+    _selectedOrderNotifier = ref.read(selectedOrderIdProvider.notifier);
   }
+
+  late final StateController<String?> _selectedOrderNotifier;
 
   @override
   void dispose() {
@@ -786,7 +865,9 @@ class _UnifiedDashboardScreenState
     _holdReminderTimer?.cancel();
     unawaited(AppSoundService.instance.stopLoop());
     // Always reopen on the orders list — never restore a stale detail view.
-    ref.read(selectedOrderIdProvider.notifier).state = null;
+    if (_selectedOrderNotifier.mounted) {
+      _selectedOrderNotifier.state = null;
+    }
     super.dispose();
   }
 
@@ -1472,6 +1553,7 @@ class _UnifiedDashboardScreenState
             return KeyEventResult.ignored;
           },
           child: Scaffold(
+        resizeToAvoidBottomInset: true,
         backgroundColor:
             palette.isDark ? palette.background : const Color(0xFFF4F6F8),
         drawer: (!isDesktop && showSystemSidebar)
@@ -1479,6 +1561,8 @@ class _UnifiedDashboardScreenState
                 child: SafeArea(child: _SidebarMenu(isDesktop: false)))
             : null,
         appBar: AppBar(
+          titleSpacing:
+              MediaQuery.sizeOf(context).width < 768 ? 4 : null,
           title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1486,16 +1570,20 @@ class _UnifiedDashboardScreenState
                 useManagementChrome
                     ? l10n.adminAppBarTitleManagement(l10n.appTitle)
                     : l10n.adminAppBarTitleWorkspace(l10n.appTitle),
-                style:
-                    const TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
+                maxLines:
+                    MediaQuery.sizeOf(context).width < 768 ? 1 : null,
+                overflow: MediaQuery.sizeOf(context).width < 768
+                    ? TextOverflow.ellipsis
+                    : null,
+                style: TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize:
+                        MediaQuery.sizeOf(context).width < 768 ? 15 : 18),
               ),
               const SizedBox(height: 3),
-              Wrap(
-                spacing: 6,
-                runSpacing: 3,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Container(
+              _AdminHeaderBadges(
+                mobile: MediaQuery.sizeOf(context).width < 768,
+                staff: Container(
                     key: const Key('active-staff-badge'),
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -1508,6 +1596,12 @@ class _UnifiedDashboardScreenState
                     ),
                     child: Text(
                       staffSession.activeBadgeLabel,
+                      maxLines: MediaQuery.sizeOf(context).width < 768
+                          ? 1
+                          : null,
+                      overflow: MediaQuery.sizeOf(context).width < 768
+                          ? TextOverflow.ellipsis
+                          : null,
                       style: const TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w800,
@@ -1515,12 +1609,11 @@ class _UnifiedDashboardScreenState
                       ),
                     ),
                   ),
-                  HubStatusPill(
+                status: HubStatusPill(
                     onSynced: () => unawaited(
                       ref.read(liveOrdersProvider.notifier).refresh(),
                     ),
                   ),
-                ],
               ),
             ],
           ),
@@ -1531,11 +1624,20 @@ class _UnifiedDashboardScreenState
           elevation: 0,
           automaticallyImplyLeading: false,
           bottom: hasTopTabs ? _AdminTopTabs(allowedMenus: allowed) : null,
-          leadingWidth: leading.length * 48.0 + 8,
+          leadingWidth: MediaQuery.sizeOf(context).width < 768
+              ? leading.length * 40.0
+              : leading.length * 48.0 + 8,
           leading: leading.isEmpty
               ? null
-              : Row(mainAxisSize: MainAxisSize.min, children: leading),
-          actions: [
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: MediaQuery.sizeOf(context).width < 768
+                      ? [
+                          for (final item in leading)
+                            SizedBox(width: 40, child: item),
+                        ]
+                      : leading),
+          actions: _responsiveAdminActions([
             // «−  100%  +» for the open order page (hidden when none is).
             if (staffSession.isPreparer) const PreparerZoomBar(),
             if (staffSession.isPreparer)
@@ -1649,7 +1751,7 @@ class _UnifiedDashboardScreenState
                 icon: const Icon(Icons.exit_to_app_rounded),
                 onPressed: () => context.go('/home')),
             const SizedBox(width: 8),
-          ],
+          ], MediaQuery.sizeOf(context).width < 768),
         ),
         body: Listener(
           behavior: HitTestBehavior.translucent,
@@ -1683,6 +1785,98 @@ class _UnifiedDashboardScreenState
     }),
     );
   }
+}
+
+class _AdminHeaderBadges extends StatelessWidget {
+  const _AdminHeaderBadges({
+    required this.mobile,
+    required this.staff,
+    required this.status,
+  });
+
+  final bool mobile;
+  final Widget staff;
+  final Widget status;
+
+  @override
+  Widget build(BuildContext context) {
+    if (mobile) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(child: staff),
+          const SizedBox(width: 6),
+          status,
+        ],
+      );
+    }
+    return Wrap(
+      spacing: 6,
+      runSpacing: 3,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [staff, status],
+    );
+  }
+}
+
+List<Widget> _responsiveAdminActions(List<Widget> actions, bool mobile) {
+  if (!mobile) return actions;
+  final visible = <Widget>[];
+  final overflow = <IconButton>[];
+  for (final action in actions) {
+    if (action is IconButton && action.key != const Key('support-inbox')) {
+      overflow.add(action);
+    } else if (action is SizedBox &&
+        action.child == null &&
+        action.width == 8) {
+      continue;
+    } else {
+      visible.add(action);
+    }
+  }
+  return [
+    for (final action in visible)
+      if (action is PreparerZoomBar || action is Padding)
+        action
+      else
+        IconButtonTheme(
+          data: IconButtonThemeData(
+            style: IconButton.styleFrom(
+              minimumSize: const Size(38, 40),
+              padding: EdgeInsets.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              foregroundColor: Colors.white,
+            ),
+          ),
+          child: SizedBox(width: 38, child: action),
+        ),
+    if (overflow.isNotEmpty)
+      SizedBox(
+        width: 38,
+        child: PopupMenuButton<int>(
+          key: const Key('admin-appbar-more'),
+          tooltip: 'المزيد',
+          padding: EdgeInsets.zero,
+          icon: const Icon(Icons.more_vert_rounded, color: Colors.white),
+          onSelected: (index) => overflow[index].onPressed?.call(),
+          itemBuilder: (_) => [
+            for (var i = 0; i < overflow.length; i++)
+              PopupMenuItem<int>(
+                key: overflow[i].key,
+                value: i,
+                child: Row(
+                  children: [
+                    overflow[i].icon,
+                    const SizedBox(width: 12),
+                    Flexible(child: Text(overflow[i].tooltip ?? '')),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    const SizedBox(width: 4),
+  ];
 }
 
 // ==========================================
@@ -5418,6 +5612,104 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
   /// When true (or when any product is already selected), card taps toggle
   /// selection instead of opening كارتة الصنف.
   var _quickSelectMode = false;
+  var _mobileToolsOpen = false;
+  var _desktopToolsOpen = true;
+  var _scanning = false;
+  late final TextEditingController _searchController;
+  final _productsScroll = ScrollController();
+  final _toolsScroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _searchController =
+        TextEditingController(text: ref.read(adminProductSearchProvider));
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _productsScroll.dispose();
+    _toolsScroll.dispose();
+    super.dispose();
+  }
+
+  void _refreshProducts() {
+    ref.invalidate(adminProductsProvider);
+  }
+
+  void _setSearch(String value) {
+    ref.read(adminScannedBarcodeProvider.notifier).state = null;
+    ref.read(adminProductSearchProvider.notifier).state = value;
+    setState(() {});
+  }
+
+  void _clearProductFilters() {
+    ref.read(adminProductFilterProvider.notifier).state = 0;
+    ref.read(adminProductOffersOnlyProvider.notifier).state = false;
+    ref.read(adminProductStockScopeProvider.notifier).state =
+        ProductSearchFilterMode.allItems;
+    ref.read(adminProductPacksProvider.notifier).state = {};
+    ref.read(adminProductCategoryIdProvider.notifier).state = null;
+    ref.read(adminProductPromoProgramIdsProvider.notifier).state = {};
+  }
+
+  Future<void> _scanProductBarcode() async {
+    if (_scanning) return;
+    _scanning = true;
+    FocusScope.of(context).unfocus();
+    final l10n = AppLocalizations.of(context)!;
+    try {
+      String? result;
+      try {
+        result = await ref.read(barcodeScannerProvider)(context);
+      } on PlatformException {
+        if (mounted) _toast(l10n.cameraOpenFailed);
+        return;
+      } on MissingPluginException {
+        if (mounted) _toast(l10n.barcodeScanUnsupported);
+        return;
+      }
+      if (!mounted || result == null) return;
+      final barcode = normalizeAdminBarcode(result);
+      if (barcode.isEmpty || barcode == '-1') return;
+
+      // The customer scanner already gives sound and haptic feedback.
+      _searchController.value = TextEditingValue(
+        text: barcode,
+        selection: TextSelection.collapsed(offset: barcode.length),
+      );
+      // A scan is a direct lookup: unrelated filters must not hide the item.
+      _clearProductFilters();
+      ref.read(adminProductSearchProvider.notifier).state = barcode;
+      ref.read(adminScannedBarcodeProvider.notifier).state = barcode;
+      ref.invalidate(adminProductsProvider);
+      setState(() => _mobileToolsOpen = false);
+      if (_productsScroll.hasClients) _productsScroll.jumpTo(0);
+
+      try {
+        final rows = await ref.read(adminProductsProvider.future);
+        if (!mounted || ref.read(adminScannedBarcodeProvider) != barcode) {
+          return;
+        }
+        if (rows.isEmpty) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(SnackBar(
+              content: Text('لم يتم العثور على منتج بالباركود: $barcode'),
+              action: SnackBarAction(
+                label: 'مسح باركود آخر',
+                onPressed: () => unawaited(_scanProductBarcode()),
+              ),
+            ));
+        }
+      } catch (_) {
+        // The products area shows the provider error.
+      }
+    } finally {
+      _scanning = false;
+    }
+  }
 
   bool get _selectionModeActive =>
       _quickSelectMode || _selectedProductsMap.isNotEmpty;
@@ -5436,6 +5728,8 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
       price: double.tryParse('${p['price']}') ?? 0,
       imageUrl: _imageOverrides[id] ?? p['image_url']?.toString(),
       barcode: p['barcode']?.toString(),
+      posItemEan: p['pos_item_ean']?.toString(),
+      lastCost: parseAdminLastCost(p['last_cost']),
       stockQuantity: stock,
       isActive: p['is_active'] as bool? ?? true,
       unit: p['unit']?.toString() ?? Product.defaultUnit,
@@ -5821,7 +6115,8 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
         onTap: () =>
             ref.read(adminProductFilterProvider.notifier).state = index,
         child: Container(
-          margin: const EdgeInsets.only(left: 8, bottom: 8),
+          margin: EdgeInsets.only(
+              left: 8, bottom: MediaQuery.sizeOf(context).width < 768 ? 4 : 8),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           decoration: BoxDecoration(
               border: Border.all(
@@ -5838,611 +6133,980 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
       );
     }
 
-    return Container(
-      color: palette.isDark ? palette.background : const Color(0xFFF4F6F8),
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(l10n.adminManageProducts,
-                    style: const TextStyle(
-                        fontSize: 24, fontWeight: FontWeight.w900)),
-              ),
-              if (ref
-                  .watch(staffAllowedMenusProvider)
-                  .contains(AdminMenu.promotions))
-                FilledButton.tonalIcon(
-                key: const Key('admin-create-promo-program'),
-                onPressed: () => showPromoProgramTypeDialog(
-                  context,
-                  selectedProducts:
-                      _selectedProductsMap.values.toList(growable: false),
-                ),
-                icon: const Icon(Icons.local_offer_rounded),
-                label: Text(
-                  selectedCount == 0
-                      ? 'إنشاء برنامج ترويج'
-                      : 'إنشاء برنامج ترويج ($selectedCount)',
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                key: const Key('admin-create-offers-magazine'),
-                onPressed: () =>
-                    _openMagazine(selectedOnly: selectedCount > 0),
-                icon: const Icon(Icons.auto_awesome_rounded),
-                label: Text(
-                  selectedCount == 0
-                      ? 'إنشاء مجلة عروض'
-                      : 'إنشاء مجلة عروض ($selectedCount)',
-                ),
-              ),
-              if (ref
-                  .watch(staffAllowedMenusProvider)
-                  .contains(AdminMenu.promotions)) ...[
-                const SizedBox(width: 8),
-                OutlinedButton.icon(
-                  key: const Key('admin-shelf-labels'),
-                  onPressed: () => openShelfLabels(context),
-                  icon: const Icon(Icons.sell_outlined, size: 18),
-                  label: const Text('ملصقات الرفوف'),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 16),
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              filterBtn(0, l10n.all),
-              filterBtn(1, l10n.adminActiveProducts),
-              filterBtn(2, l10n.adminInactiveProducts),
-              const SizedBox(width: 8),
-              SizedBox(
-                  width: 280,
-                  child: TextField(
-                      onChanged: (val) => ref
-                          .read(adminProductSearchProvider.notifier)
-                          .state = val,
-                      decoration: InputDecoration(
-                          hintText: l10n.adminSearchProductByName,
-                          prefixIcon: const Icon(Icons.search_rounded),
-                          filled: true,
-                          fillColor: palette.card,
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 16, vertical: 12),
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              borderSide: BorderSide.none)))),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              FilterChip(
-                label: const Text('المخزون الفعلي'),
-                selected: stockScope == ProductSearchFilterMode.inStock,
-                onSelected: (_) {
-                  final next =
-                      stockScope == ProductSearchFilterMode.inStock
-                          ? ProductSearchFilterMode.allItems
-                          : ProductSearchFilterMode.inStock;
-                  ref.read(adminProductStockScopeProvider.notifier).state =
-                      next;
-                },
-              ),
-              FilterChip(
-                label: const Text('الغير متوفر'),
-                selected: stockScope == ProductSearchFilterMode.outOfStock,
-                onSelected: (_) {
-                  final next =
-                      stockScope == ProductSearchFilterMode.outOfStock
-                          ? ProductSearchFilterMode.allItems
-                          : ProductSearchFilterMode.outOfStock;
-                  ref.read(adminProductStockScopeProvider.notifier).state =
-                      next;
-                },
-              ),
-              FilterChip(
-                label: const Text('العروض'),
-                selected: offersOnly,
-                onSelected: (_) => ref
-                    .read(adminProductOffersOnlyProvider.notifier)
-                    .state = !offersOnly,
-              ),
-              FilterChip(
-                label: const Text('قطعة'),
-                selected: packs.contains('piece'),
-                onSelected: (_) => _togglePack('piece'),
-              ),
-              FilterChip(
-                label: const Text('علبة'),
-                selected: packs.contains('box'),
-                onSelected: (_) => _togglePack('box'),
-              ),
-              FilterChip(
-                label: const Text('وزن'),
-                selected: packs.contains('weight'),
-                onSelected: (_) => _togglePack('weight'),
-              ),
-              const SizedBox(width: 8),
-              SizedBox(
-                width: 220,
-                child: DropdownButtonFormField<String?>(
-                  key: const Key('admin-products-category-filter'),
-                  value: categoryId,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: 'الأقسام',
-                    filled: true,
-                    fillColor: palette.card,
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 8),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                  items: [
-                    const DropdownMenuItem<String?>(
-                      value: null,
-                      child: Text('كل الأقسام'),
-                    ),
-                    for (final cat in MainCategories.all)
-                      DropdownMenuItem<String?>(
-                        value: cat.id,
-                        child: Text(cat.name, overflow: TextOverflow.ellipsis),
-                      ),
-                  ],
-                  onChanged: (v) => ref
-                      .read(adminProductCategoryIdProvider.notifier)
-                      .state = v,
-                ),
-              ),
-              const SizedBox(width: 8),
-              SizedBox(
-                width: 260,
-                child: InputDecorator(
-                  decoration: InputDecoration(
-                    labelText: 'برامج الترويج',
-                    filled: true,
-                    fillColor: palette.card,
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 8),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    suffixIcon: selectedProgramIds.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: 'مسح الاختيار',
-                            onPressed: () => ref
-                                .read(
-                                    adminProductPromoProgramIdsProvider
-                                        .notifier)
-                                .state = {},
-                            icon: const Icon(Icons.clear_rounded, size: 18),
-                          ),
-                  ),
-                  child: InkWell(
-                    key: const Key('admin-products-promo-programs-filter'),
-                    onTap: () => unawaited(_openPromoProgramsFilter()),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            selectedProgramIds.isEmpty
-                                ? (promoProgramsAsync.isLoading
-                                    ? 'جاري التحميل…'
-                                    : 'كل البرامج')
-                                : '${selectedProgramIds.length} برنامج محدد',
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontWeight: selectedProgramIds.isEmpty
-                                  ? FontWeight.w600
-                                  : FontWeight.w800,
-                              color: selectedProgramIds.isEmpty
-                                  ? palette.muted
-                                  : palette.accent,
-                            ),
-                          ),
-                        ),
-                        if (selectedProgramIds.isNotEmpty)
-                          Container(
-                            margin: const EdgeInsetsDirectional.only(end: 4),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: palette.accent.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              '${selectedProgramIds.length}',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w900,
-                                fontSize: 12,
-                                color: palette.accent,
-                              ),
-                            ),
-                          ),
-                        const Icon(Icons.arrow_drop_down_rounded),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              FilterChip(
-                key: const Key('admin-products-quick-select'),
-                label: const Text('وضع التحديد السريع'),
-                selected: _selectionModeActive,
-                onSelected: (v) => setState(() => _quickSelectMode = v),
-              ),
-              TextButton(
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isMobile = screenWidth < 768;
+    final mobileDropdownWidth = math.max(120.0, (screenWidth - 60) / 2);
+    final scanned = ref.watch(adminScannedBarcodeProvider);
+    final activeFilters = (currentFilter != 0 ? 1 : 0) +
+        (stockScope != ProductSearchFilterMode.allItems ? 1 : 0) +
+        (offersOnly ? 1 : 0) +
+        packs.length +
+        (categoryId != null ? 1 : 0) +
+        (selectedProgramIds.isNotEmpty ? 1 : 0);
+
+    final canPromote =
+        ref.watch(staffAllowedMenusProvider).contains(AdminMenu.promotions);
+    final compactButton = isMobile
+        ? const ButtonStyle(
+            visualDensity: VisualDensity.compact,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: WidgetStatePropertyAll(
+                EdgeInsets.symmetric(horizontal: 10, vertical: 8)),
+          )
+        : null;
+    final promoAction = canPromote
+        ? FilledButton.tonalIcon(
+            key: const Key('admin-create-promo-program'),
+            style: compactButton,
+            onPressed: () => showPromoProgramTypeDialog(
+              context,
+              selectedProducts:
+                  _selectedProductsMap.values.toList(growable: false),
+            ),
+            icon: const Icon(Icons.local_offer_rounded),
+            label: Text(
+              selectedCount == 0
+                  ? 'إنشاء برنامج ترويج'
+                  : 'إنشاء برنامج ترويج ($selectedCount)',
+            ),
+          )
+        : null;
+    final magazineAction = FilledButton.icon(
+      key: const Key('admin-create-offers-magazine'),
+      style: compactButton,
+      onPressed: () => _openMagazine(selectedOnly: selectedCount > 0),
+      icon: const Icon(Icons.auto_awesome_rounded),
+      label: Text(
+        selectedCount == 0
+            ? 'إنشاء مجلة عروض'
+            : 'إنشاء مجلة عروض ($selectedCount)',
+      ),
+    );
+    final shelfAction = canPromote
+        ? OutlinedButton.icon(
+            key: const Key('admin-shelf-labels'),
+            style: compactButton,
+            onPressed: () => openShelfLabels(context),
+            icon: const Icon(Icons.sell_outlined, size: 18),
+            label: const Text('ملصقات الرفوف'),
+          )
+        : null;
+
+    final searchBar = TextField(
+      key: const Key('admin-products-search'),
+      controller: _searchController,
+      textInputAction: TextInputAction.search,
+      onChanged: _setSearch,
+      onSubmitted: (_) => FocusScope.of(context).unfocus(),
+      decoration: InputDecoration(
+        hintText: 'ابحث بالاسم أو الباركود...',
+        prefixIcon: const Icon(Icons.search_rounded),
+        suffixIcon: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_searchController.text.isNotEmpty)
+              IconButton(
+                key: const Key('admin-products-search-clear'),
+                tooltip: 'مسح البحث',
+                visualDensity: VisualDensity.compact,
                 onPressed: () {
-                  final rows = _applyExtraFilters(
-                      productsAsync.valueOrNull ?? const []);
-                  setState(() {
-                    for (final row in rows) {
-                      _selectedProductsMap['${row['id']}'] =
-                          Map<String, dynamic>.from(row);
-                    }
-                    _quickSelectMode = true;
-                  });
+                  _searchController.clear();
+                  _setSearch('');
                 },
-                child: const Text('تحديد الكل المعروض'),
+                icon: const Icon(Icons.close_rounded, size: 20),
               ),
-              TextButton(
-                onPressed: selectedCount == 0
-                    ? null
-                    : () => setState(() {
-                          _selectedProductsMap.clear();
-                          _quickSelectMode = false;
-                        }),
-                child: const Text('إلغاء التحديد'),
+            IconButton(
+              key: const Key('admin-products-scan'),
+              tooltip: 'مسح باركود المنتج',
+              visualDensity: VisualDensity.compact,
+              onPressed: _scanProductBarcode,
+              icon: Icon(Icons.qr_code_scanner_rounded, color: palette.accent),
+            ),
+          ],
+        ),
+        isDense: true,
+        filled: true,
+        fillColor: palette.card,
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide:
+              isMobile ? BorderSide(color: palette.border) : BorderSide.none,
+        ),
+        enabledBorder: isMobile
+            ? OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: BorderSide(color: palette.border),
+              )
+            : null,
+      ),
+    );
+
+    final statusChips = <Widget>[
+      filterBtn(0, l10n.all),
+      filterBtn(1, l10n.adminActiveProducts),
+      filterBtn(2, l10n.adminInactiveProducts),
+    ];
+
+    final Widget filterControls = Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        FilterChip(
+          label: const Text('المخزون الفعلي'),
+          selected: stockScope == ProductSearchFilterMode.inStock,
+          onSelected: (_) {
+            final next = stockScope == ProductSearchFilterMode.inStock
+                ? ProductSearchFilterMode.allItems
+                : ProductSearchFilterMode.inStock;
+            ref.read(adminProductStockScopeProvider.notifier).state = next;
+          },
+        ),
+        FilterChip(
+          label: const Text('الغير متوفر'),
+          selected: stockScope == ProductSearchFilterMode.outOfStock,
+          onSelected: (_) {
+            final next = stockScope == ProductSearchFilterMode.outOfStock
+                ? ProductSearchFilterMode.allItems
+                : ProductSearchFilterMode.outOfStock;
+            ref.read(adminProductStockScopeProvider.notifier).state = next;
+          },
+        ),
+        FilterChip(
+          label: const Text('العروض'),
+          selected: offersOnly,
+          onSelected: (_) => ref
+              .read(adminProductOffersOnlyProvider.notifier)
+              .state = !offersOnly,
+        ),
+        FilterChip(
+          label: const Text('قطعة'),
+          selected: packs.contains('piece'),
+          onSelected: (_) => _togglePack('piece'),
+        ),
+        FilterChip(
+          label: const Text('علبة'),
+          selected: packs.contains('box'),
+          onSelected: (_) => _togglePack('box'),
+        ),
+        FilterChip(
+          label: const Text('وزن'),
+          selected: packs.contains('weight'),
+          onSelected: (_) => _togglePack('weight'),
+        ),
+        const SizedBox(width: 8),
+        SizedBox(
+          width: isMobile ? mobileDropdownWidth : 220,
+          child: DropdownButtonFormField<String?>(
+            key: const Key('admin-products-category-filter'),
+            value: categoryId,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'الأقسام',
+              filled: true,
+              fillColor: palette.card,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
               ),
-              if (selectedCount > 0)
-                Text(
-                  'محدد: $selectedCount',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: palette.accent,
-                  ),
+            ),
+            items: [
+              const DropdownMenuItem<String?>(
+                value: null,
+                child: Text('كل الأقسام'),
+              ),
+              for (final cat in MainCategories.all)
+                DropdownMenuItem<String?>(
+                  value: cat.id,
+                  child: Text(cat.name, overflow: TextOverflow.ellipsis),
                 ),
             ],
+            onChanged: (v) =>
+                ref.read(adminProductCategoryIdProvider.notifier).state = v,
           ),
-          const SizedBox(height: 12),
-          Expanded(
-            child: () {
-              final sourceAsync = selectedProgramIds.isEmpty
-                  ? productsAsync
-                  : ref.watch(adminPromoFilteredProductsProvider);
-              return sourceAsync.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (err, stack) =>
-                  Center(child: Text(l10n.adminErrorOccurred('$err'))),
-              data: (rawProducts) {
-                final products = _applyExtraFilters(rawProducts);
-                if (products.isEmpty) {
-                  return Center(
+        ),
+        const SizedBox(width: 8),
+        SizedBox(
+          width: isMobile ? mobileDropdownWidth : 260,
+          child: InputDecorator(
+            decoration: InputDecoration(
+              labelText: 'برامج الترويج',
+              filled: true,
+              fillColor: palette.card,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+              suffixIcon: selectedProgramIds.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'مسح الاختيار',
+                      onPressed: () => ref
+                          .read(adminProductPromoProgramIdsProvider.notifier)
+                          .state = {},
+                      icon: const Icon(Icons.clear_rounded, size: 18),
+                    ),
+            ),
+            child: InkWell(
+              key: const Key('admin-products-promo-programs-filter'),
+              onTap: () => unawaited(_openPromoProgramsFilter()),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      selectedProgramIds.isEmpty
+                          ? (promoProgramsAsync.isLoading
+                              ? 'جاري التحميل…'
+                              : 'كل البرامج')
+                          : '${selectedProgramIds.length} برنامج محدد',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: selectedProgramIds.isEmpty
+                            ? FontWeight.w600
+                            : FontWeight.w800,
+                        color: selectedProgramIds.isEmpty
+                            ? palette.muted
+                            : palette.accent,
+                      ),
+                    ),
+                  ),
+                  if (selectedProgramIds.isNotEmpty)
+                    Container(
+                      margin: const EdgeInsetsDirectional.only(end: 4),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: palette.accent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                       child: Text(
-                          selectedProgramIds.isEmpty
-                              ? l10n.adminNoProducts
-                              : 'لا توجد أصناف في برامج الترويج المحددة',
-                          style:
-                              TextStyle(fontSize: 18, color: palette.muted)));
-                }
-                return GridView.builder(
-                    gridDelegate:
-                        const SliverGridDelegateWithMaxCrossAxisExtent(
-                            maxCrossAxisExtent: 240,
-                            mainAxisExtent: 360,
-                            crossAxisSpacing: 16,
-                            mainAxisSpacing: 16),
-                    itemCount: products.length,
-                    itemBuilder: (context, index) {
-                      final p = products[index];
-                      final product = _asProduct(p);
-                      final isActive = product.isActive;
-                      final selected =
-                          _selectedProductsMap.containsKey(product.id);
-                      final barcode = (product.barcode?.trim().isNotEmpty == true)
-                          ? product.barcode!.trim()
-                          : product.id.substring(0, product.id.length.clamp(0, 6));
-                      final stock = product.stockQuantity;
-                      final imageUrl = product.hasValidImageUrl
-                          ? product.imageUrl
-                          : null;
-                      void openCard() => showProductImageViewer(
-                            context,
-                            product,
-                            imageUrl: imageUrl,
-                          );
-                      return Material(
-                        color: palette.card,
-                        borderRadius: BorderRadius.circular(12),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: _selectionModeActive
-                              ? () => _toggleSelected(p)
-                              : openCard,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: selected
-                                    ? palette.accent
-                                    : palette.border,
-                                width: selected ? 2 : 1,
-                              ),
-                            ),
-                            child: Column(
-                              children: [
-                            Expanded(
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: palette.border),
-                                  ),
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(10),
-                                    child: Stack(
-                                      fit: StackFit.expand,
+                        '${selectedProgramIds.length}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 12,
+                          color: palette.accent,
+                        ),
+                      ),
+                    ),
+                  const Icon(Icons.arrow_drop_down_rounded),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final Widget bulkControls = Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        FilterChip(
+          key: const Key('admin-products-quick-select'),
+          label: const Text('وضع التحديد السريع'),
+          selected: _selectionModeActive,
+          onSelected: (v) => setState(() => _quickSelectMode = v),
+        ),
+        TextButton(
+          onPressed: () {
+            final rows =
+                _applyExtraFilters(productsAsync.valueOrNull ?? const []);
+            setState(() {
+              for (final row in rows) {
+                _selectedProductsMap['${row['id']}'] =
+                    Map<String, dynamic>.from(row);
+              }
+              _quickSelectMode = true;
+            });
+          },
+          child: const Text('تحديد الكل المعروض'),
+        ),
+        TextButton(
+          onPressed: selectedCount == 0
+              ? null
+              : () => setState(() {
+                    _selectedProductsMap.clear();
+                    _quickSelectMode = false;
+                  }),
+          child: const Text('إلغاء التحديد'),
+        ),
+        if (selectedCount > 0)
+          Text(
+            'محدد: $selectedCount',
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              color: palette.accent,
+            ),
+          ),
+      ],
+    );
+
+    // Promo names for each card, built once per render.
+    final promoByBarcode = <String, List<String>>{};
+    for (final program in promoProgramsAsync.valueOrNull ??
+        const <PromoProgramFilterOption>[]) {
+      for (final code in program.barcodes) {
+        (promoByBarcode[code] ??= <String>[]).add(
+          program.description.trim().isEmpty
+              ? program.label
+              : program.description.trim(),
+        );
+      }
+    }
+
+    final sourceAsync = selectedProgramIds.isEmpty
+        ? productsAsync
+        : ref.watch(adminPromoFilteredProductsProvider);
+    final visibleProducts = sourceAsync.valueOrNull == null
+        ? null
+        : _applyExtraFilters(sourceAsync.valueOrNull!);
+
+    Widget productCard(List<Map<String, dynamic>> products, int index) {
+      final p = products[index];
+      final product = _asProduct(p);
+      final isActive = product.isActive;
+      final selected = _selectedProductsMap.containsKey(product.id);
+      final barcode = (product.barcode?.trim().isNotEmpty == true)
+          ? product.barcode!.trim()
+          : product.id.substring(0, product.id.length.clamp(0, 6));
+      final imageUrl = product.hasValidImageUrl ? product.imageUrl : null;
+      void openCard() => showProductImageViewer(
+            context,
+            product,
+            imageUrl: imageUrl,
+            showAdminMetrics: true,
+          );
+
+      final promos =
+          promoByBarcode[(product.barcode ?? '').trim()] ?? const <String>[];
+      final promoLabel = promos.isNotEmpty
+          ? promos.first + (promos.length > 1 ? ' (+${promos.length - 1})' : '')
+          : (product.hasActiveOffer ? 'عرض نشط' : 'خارج برامج العروض');
+      final promoBadge = Tooltip(
+        message: promos.isEmpty ? promoLabel : promos.join('\n'),
+        child: Text(
+          promoLabel,
+          key: Key('admin-product-promo-${product.id}'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: isMobile ? TextAlign.start : TextAlign.center,
+          style: TextStyle(
+            fontSize: 11,
+            color: promos.isNotEmpty || product.hasActiveOffer
+                ? palette.accent
+                : palette.muted,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      );
+
+      Future<void> toggleActive() async {
+        final scaffold = ScaffoldMessenger.of(context);
+        try {
+          await Supabase.instance.client
+              .from('products')
+              .update({'is_active': !isActive}).eq('id', product.id);
+          if (mounted) _refreshProducts();
+        } catch (e) {
+          scaffold.showSnackBar(SnackBar(
+              content: Text(l10n.adminUpdateErrorOccurred),
+              backgroundColor: Colors.red));
+        }
+      }
+
+      Widget copyButton(String kind, String tooltip, VoidCallback onPressed,
+              Color color) =>
+          IconButton(
+            key: Key('admin-product-copy-$kind-${product.id}'),
+            tooltip: tooltip,
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+            onPressed: onPressed,
+            icon: Icon(Icons.copy, size: 16, color: color),
+          );
+
+      final image = DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: palette.border),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Padding(
+                padding: EdgeInsets.all(isMobile ? 3 : 6),
+                child: DraggableProductImage(
+                  imageUrl: imageUrl,
+                  fit: BoxFit.contain,
+                  iconSize: isMobile ? 32 : 40,
+                  padding: EdgeInsets.zero,
+                  onTap: _selectionModeActive
+                      ? () => _toggleSelected(p)
+                      : openCard,
+                ),
+              ),
+              PositionedDirectional(
+                top: 0,
+                end: 0,
+                child: SizedBox(
+                  width: isMobile ? 32 : 36,
+                  height: isMobile ? 32 : 36,
+                  child: Checkbox(
+                    key: Key('admin-product-select-${product.id}'),
+                    value: selected,
+                    visualDensity: VisualDensity.compact,
+                    onChanged: (_) => _toggleSelected(p),
+                  ),
+                ),
+              ),
+              if (_selectionModeActive)
+                PositionedDirectional(
+                  top: isMobile ? null : 2,
+                  bottom: isMobile ? 38 : null,
+                  start: 2,
+                  child: IconButton(
+                    key: Key('admin-product-open-card-${product.id}'),
+                    tooltip: 'كارتة الصنف',
+                    visualDensity: VisualDensity.compact,
+                    constraints:
+                        const BoxConstraints.tightFor(width: 30, height: 30),
+                    padding: EdgeInsets.zero,
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.white.withValues(alpha: 0.92),
+                    ),
+                    onPressed: openCard,
+                    icon: Icon(
+                      Icons.open_in_new_rounded,
+                      size: 18,
+                      color: palette.accent,
+                    ),
+                  ),
+                ),
+              PositionedDirectional(
+                bottom: isMobile ? 4 : 6,
+                start: isMobile ? 4 : 6,
+                child: AdminProductCameraButton(
+                  key: Key('admin-product-camera-${product.id}'),
+                  size: isMobile ? 30 : 32,
+                  onPressed: () => showAdminProductImagePicker(
+                    context,
+                    product: product,
+                    onUploaded: (url) {
+                      setState(() => _imageOverrides[product.id] = url);
+                      _refreshProducts();
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      final activeToggle = InkWell(
+        key: Key('admin-product-active-${product.id}'),
+        onTap: toggleActive,
+        child: Container(
+          height: isMobile ? 30 : 36,
+          padding: isMobile
+              ? const EdgeInsets.symmetric(horizontal: 10)
+              : EdgeInsets.zero,
+          decoration: BoxDecoration(
+            color: isActive
+                ? AppColors.success.withValues(alpha: 0.1)
+                : palette.surface,
+            borderRadius: isMobile
+                ? BorderRadius.circular(999)
+                : const BorderRadius.only(
+                    bottomLeft: Radius.circular(12),
+                    bottomRight: Radius.circular(12)),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            isActive ? l10n.inStock : l10n.outOfStock,
+            style: TextStyle(
+              color: isActive ? AppColors.success : palette.muted,
+              fontWeight: FontWeight.bold,
+              fontSize: isMobile ? 12 : 13,
+            ),
+          ),
+        ),
+      );
+
+      final offerDates = TextButton(
+        key: Key('admin-product-offer-dates-${product.id}'),
+        style: TextButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          minimumSize: const Size(0, 28),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        ),
+        onPressed: () => _editOfferValidity(product),
+        child: Text(
+          'مدة سريان العرض',
+          style: TextStyle(fontSize: isMobile ? 11 : 13),
+        ),
+      );
+
+      final nameRow = Row(
+        children: [
+          Expanded(
+            child: Text(
+              product.name,
+              maxLines: isMobile ? 2 : 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: isMobile ? TextAlign.start : TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+          copyButton('name', l10n.adminCopyProductName,
+              () => _copyName(product.name), palette.accent),
+        ],
+      );
+      final barcodeRow = Row(
+        mainAxisAlignment:
+            isMobile ? MainAxisAlignment.start : MainAxisAlignment.center,
+        children: [
+          Flexible(
+            child: Text(
+              l10n.adminBarcodeValue(barcode),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11, color: palette.muted),
+            ),
+          ),
+          copyButton('barcode', l10n.adminCopyBarcode,
+              () => _copyBarcode(barcode), palette.muted),
+        ],
+      );
+
+      return Material(
+        key: Key('admin-product-card-${product.id}'),
+        color: palette.card,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: _selectionModeActive ? () => _toggleSelected(p) : openCard,
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: selected ? palette.accent : palette.border,
+                width: selected ? 2 : 1,
+              ),
+            ),
+            child: isMobile
+                ? Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(width: 88, height: 120, child: image),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              nameRow,
+                              barcodeRow,
+                              const SizedBox(height: 2),
+                              AdminProductMetrics(product: product),
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
-                                        Padding(
-                                          padding: const EdgeInsets.all(6),
-                                          child: DraggableProductImage(
-                                            imageUrl: imageUrl,
-                                            fit: BoxFit.contain,
-                                            iconSize: 40,
-                                            padding: EdgeInsets.zero,
-                                            onTap: _selectionModeActive
-                                                ? () => _toggleSelected(p)
-                                                : openCard,
-                                          ),
-                                        ),
-                                        PositionedDirectional(
-                                          top: 0,
-                                          end: 0,
-                                          child: SizedBox(
-                                            width: 36,
-                                            height: 36,
-                                            child: Checkbox(
-                                              key: Key(
-                                                  'admin-product-select-${product.id}'),
-                                              value: selected,
-                                              visualDensity:
-                                                  VisualDensity.compact,
-                                              onChanged: (_) =>
-                                                  _toggleSelected(p),
-                                            ),
-                                          ),
-                                        ),
-                                        if (_selectionModeActive)
-                                          PositionedDirectional(
-                                            top: 2,
-                                            start: 2,
-                                            child: IconButton(
-                                              key: Key(
-                                                  'admin-product-open-card-${product.id}'),
-                                              tooltip: 'كارتة الصنف',
-                                              visualDensity:
-                                                  VisualDensity.compact,
-                                              style: IconButton.styleFrom(
-                                                backgroundColor: Colors.white
-                                                    .withValues(alpha: 0.92),
-                                              ),
-                                              onPressed: openCard,
-                                              icon: Icon(
-                                                Icons.open_in_new_rounded,
-                                                size: 18,
-                                                color: palette.accent,
-                                              ),
-                                            ),
-                                          ),
-                                        PositionedDirectional(
-                                          bottom: 6,
-                                          start: 6,
-                                          child: AdminProductCameraButton(
-                                            key: Key(
-                                                'admin-product-camera-${product.id}'),
-                                            onPressed: () =>
-                                                showAdminProductImagePicker(
-                                              context,
-                                              product: product,
-                                              onUploaded: (url) {
-                                                setState(() =>
-                                                    _imageOverrides[
-                                                        product.id] = url);
-                                                ref.invalidate(
-                                                    adminProductsProvider);
-                                              },
-                                            ),
-                                          ),
-                                        ),
+                                        promoBadge,
+                                        offerDates,
                                       ],
                                     ),
                                   ),
-                                ),
-                              ),
-                            ),
-                            const Divider(height: 1),
-                            Padding(
-                              padding: const EdgeInsets.all(12),
-                              child: Column(
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          product.name,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          textAlign: TextAlign.center,
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.bold),
-                                        ),
-                                      ),
-                                      IconButton(
-                                        key: Key(
-                                            'admin-product-copy-name-${product.id}'),
-                                        tooltip: l10n.adminCopyProductName,
-                                        visualDensity: VisualDensity.compact,
-                                        padding: EdgeInsets.zero,
-                                        constraints:
-                                            const BoxConstraints.tightFor(
-                                                width: 28, height: 28),
-                                        onPressed: () =>
-                                            _copyName(product.name),
-                                        icon: Icon(Icons.copy,
-                                            size: 16, color: palette.accent),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Flexible(
-                                        child: Text(
-                                          l10n.adminBarcodeValue(barcode),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                              fontSize: 11,
-                                              color: palette.muted),
-                                        ),
-                                      ),
-                                      IconButton(
-                                        key: Key(
-                                            'admin-product-copy-barcode-${product.id}'),
-                                        tooltip: l10n.adminCopyBarcode,
-                                        visualDensity: VisualDensity.compact,
-                                        padding: EdgeInsets.zero,
-                                        constraints:
-                                            const BoxConstraints.tightFor(
-                                                width: 28, height: 28),
-                                        onPressed: () =>
-                                            _copyBarcode(barcode),
-                                        icon: Icon(Icons.copy,
-                                            size: 16, color: palette.muted),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    'المخزون: $stock',
-                                    key: Key(
-                                        'admin-product-stock-${product.id}'),
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
-                                      color: stock <= 5
-                                          ? Colors.orange.shade800
-                                          : palette.muted,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(AppCurrency.of(product.price),
-                                      style: TextStyle(
-                                          color: palette.accent,
-                                          fontWeight: FontWeight.bold)),
-                                  if (product.discountPrice != null &&
-                                      product.discountPrice! > 0) ...[
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      'عرض: ${AppCurrency.of(product.discountPrice!)}',
-                                      style: const TextStyle(
-                                        color: AppColors.secondary,
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                    Text(
-                                      product.offerValidityLabel,
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        color: palette.muted,
-                                      ),
-                                    ),
-                                  ],
-                                  TextButton(
-                                    key: Key(
-                                        'admin-product-offer-dates-${product.id}'),
-                                    onPressed: () =>
-                                        _editOfferValidity(product),
-                                    child: const Text('مدة سريان العرض'),
-                                  ),
+                                  const SizedBox(width: 6),
+                                  activeToggle,
                                 ],
                               ),
-                            ),
-                            InkWell(
-                              onTap: () async {
-                                final scaffold = ScaffoldMessenger.of(context);
-                                try {
-                                  await Supabase.instance.client
-                                      .from('products')
-                                      .update({'is_active': !isActive}).eq(
-                                          'id', product.id);
-                                  ref.invalidate(adminProductsProvider);
-                                } catch (e) {
-                                  scaffold.showSnackBar(SnackBar(
-                                      content:
-                                          Text(l10n.adminUpdateErrorOccurred),
-                                      backgroundColor: Colors.red));
-                                }
-                              },
-                              child: Container(
-                                height: 36,
-                                decoration: BoxDecoration(
-                                    color: isActive
-                                        ? AppColors.success
-                                            .withValues(alpha: 0.1)
-                                        : palette.surface,
-                                    borderRadius: const BorderRadius.only(
-                                        bottomLeft: Radius.circular(12),
-                                        bottomRight: Radius.circular(12))),
-                                alignment: Alignment.center,
-                                child: Text(
-                                    isActive ? l10n.inStock : l10n.outOfStock,
-                                    style: TextStyle(
-                                        color: isActive
-                                            ? AppColors.success
-                                            : palette.muted,
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 13)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : Column(
+                    children: [
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                          child: image,
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+                        child: Column(
+                          children: [
+                            nameRow,
+                            const SizedBox(height: 2),
+                            barcodeRow,
+                            const SizedBox(height: 4),
+                            AdminProductMetrics(
+                                product: product, centered: true),
+                            const SizedBox(height: 4),
+                            promoBadge,
+                            offerDates,
+                          ],
+                        ),
+                      ),
+                      activeToggle,
+                    ],
+                  ),
+          ),
+        ),
+      );
+    }
+
+    final productsArea = sourceAsync.when(
+      loading: () => const Center(child: CircularProgressIndicator()),
+      error: (err, stack) =>
+          Center(child: Text(l10n.adminErrorOccurred('$err'))),
+      data: (rawProducts) {
+        final products = visibleProducts ?? _applyExtraFilters(rawProducts);
+        if (products.isEmpty) {
+          return LayoutBuilder(
+            builder: (context, box) => SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: box.maxHeight),
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: scanned != null
+                        ? Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'لم يتم العثور على منتج بالباركود: $scanned',
+                                key: const Key('admin-products-scan-empty'),
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                    fontSize: 16, color: palette.muted),
                               ),
-                            ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  FilledButton.icon(
+                                    key: const Key('admin-products-scan-again'),
+                                    onPressed: _scanProductBarcode,
+                                    icon: const Icon(
+                                        Icons.qr_code_scanner_rounded),
+                                    label: const Text('مسح باركود آخر'),
+                                  ),
+                                  if (activeFilters > 0)
+                                    ActionChip(
+                                      label: const Text('عرض كل الأقسام'),
+                                      onPressed: _clearProductFilters,
+                                    ),
+                                ],
+                              ),
+                            ],
+                          )
+                        : Text(
+                            selectedProgramIds.isEmpty
+                                ? l10n.adminNoProducts
+                                : 'لا توجد أصناف في برامج الترويج المحددة',
+                            textAlign: TextAlign.center,
+                            style:
+                                TextStyle(fontSize: 18, color: palette.muted)),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+        if (isMobile) {
+          return ListView.separated(
+            key: const Key('admin-products-list'),
+            controller: _productsScroll,
+            physics: const AlwaysScrollableScrollPhysics(),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.only(top: 4, bottom: 12),
+            itemCount: products.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 8),
+            itemBuilder: (context, index) => productCard(products, index),
+          );
+        }
+        return GridView.builder(
+          key: const Key('admin-products-grid'),
+          controller: _productsScroll,
+          physics: const AlwaysScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: 240,
+            mainAxisExtent: 400,
+            crossAxisSpacing: 16,
+            mainAxisSpacing: 16,
+          ),
+          itemCount: products.length,
+          itemBuilder: (context, index) => productCard(products, index),
+        );
+      },
+    );
+
+    final toolsOpen = isMobile ? _mobileToolsOpen : _desktopToolsOpen;
+    void toggleTools() {
+      if (isMobile) FocusScope.of(context).unfocus();
+      setState(() {
+        if (isMobile) {
+          _mobileToolsOpen = !_mobileToolsOpen;
+        } else {
+          _desktopToolsOpen = !_desktopToolsOpen;
+        }
+      });
+    }
+
+    final filterLabel = activeFilters > 0
+        ? 'الفلاتر والأدوات ($activeFilters)'
+        : 'الفلاتر والأدوات';
+    final toggle = InkWell(
+      key: const Key('admin-products-tools-toggle'),
+      borderRadius: BorderRadius.circular(999),
+      onTap: toggleTools,
+      child: Container(
+        height: isMobile ? 34 : 30,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color:
+              toolsOpen ? palette.accent.withValues(alpha: 0.12) : palette.card,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: activeFilters > 0 ? palette.accent : palette.border,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.tune_rounded, size: 16, color: palette.accent),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                isMobile && toolsOpen ? '$filterLabel · إخفاء' : filterLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: palette.onSurface,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            AnimatedRotation(
+              turns: toolsOpen ? 0.5 : 0,
+              duration: const Duration(milliseconds: 180),
+              child: Icon(Icons.keyboard_arrow_down_rounded,
+                  size: 20, color: palette.onSurface),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final countText = sourceAsync.isLoading
+        ? 'جاري التحميل…'
+        : visibleProducts == null
+            ? '— صنف'
+            : '${NumberFormat.decimalPattern('en').format(visibleProducts.length)} صنف';
+    final countReadout = Text(
+      countText,
+      key: const Key('admin-products-count'),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w700,
+        color: palette.muted,
+      ),
+    );
+
+    final background =
+        palette.isDark ? palette.background : const Color(0xFFF4F6F8);
+
+    if (!isMobile) {
+      return Container(
+        color: background,
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(l10n.adminManageProducts,
+                      style: const TextStyle(
+                          fontSize: 24, fontWeight: FontWeight.w900)),
+                ),
+                if (promoAction != null) promoAction,
+                const SizedBox(width: 8),
+                magazineAction,
+                if (shelfAction != null) ...[
+                  const SizedBox(width: 8),
+                  shelfAction,
+                ],
+              ],
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (toolsOpen) ...statusChips,
+                if (toolsOpen) const SizedBox(width: 8),
+                SizedBox(width: 320, child: searchBar),
+                toggle,
+                countReadout,
+              ],
+            ),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeInOut,
+              alignment: Alignment.topCenter,
+              child: toolsOpen
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const SizedBox(height: 10),
+                        filterControls,
+                        const SizedBox(height: 10),
+                        bulkControls,
+                      ],
+                    )
+                  : const SizedBox(width: double.infinity),
+            ),
+            const SizedBox(height: 12),
+            Expanded(child: productsArea),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      color: background,
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final screenHeight = MediaQuery.sizeOf(context).height;
+          final available =
+              box.maxHeight.isFinite ? box.maxHeight : screenHeight;
+          // Leave room for the pinned search and at least some of the list,
+          // including when the keyboard is open.
+          final panelMax = math.max(
+            0.0,
+            math.min(screenHeight * 0.48 - 8, available - 158),
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              searchBar,
+              const SizedBox(height: 6),
+              SizedBox(
+                height: 38,
+                child: Row(
+                  children: [
+                    Flexible(
+                        child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: toggle,
+                    )),
+                    if (selectedCount > 0) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        'محدد: $selectedCount',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: palette.accent,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(width: 8),
+                    countReadout,
+                  ],
+                ),
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeInOut,
+                alignment: Alignment.topCenter,
+                child: toolsOpen
+                    ? Container(
+                        key: const Key('admin-products-tools-panel'),
+                        margin: const EdgeInsets.only(top: 4, bottom: 4),
+                        constraints: BoxConstraints(
+                          maxHeight: math.max(0.0, panelMax),
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.card,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: palette.border),
+                        ),
+                        child: Scrollbar(
+                          controller: _toolsScroll,
+                          thumbVisibility: true,
+                          interactive: true,
+                          child: SingleChildScrollView(
+                            controller: _toolsScroll,
+                            padding: const EdgeInsets.all(8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    if (promoAction != null) promoAction,
+                                    magazineAction,
+                                    if (shelfAction != null) shelfAction,
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 6,
+                                  children: statusChips,
+                                ),
+                                const SizedBox(height: 2),
+                                filterControls,
+                                const SizedBox(height: 6),
+                                bulkControls,
                               ],
                             ),
                           ),
                         ),
-                      );
-                    });
-              },
-            );
-            }(),
-          ),
-        ],
+                      )
+                    : const SizedBox(width: double.infinity),
+              ),
+              const SizedBox(height: 4),
+              Expanded(child: productsArea),
+            ],
+          );
+        },
       ),
     );
   }
