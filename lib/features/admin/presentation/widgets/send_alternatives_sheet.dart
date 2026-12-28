@@ -12,6 +12,7 @@ import '../../data/order_alternatives_service.dart';
 import '../../domain/entities/admin_order.dart';
 import '../../domain/order_item_alternative.dart';
 import '../providers/order_alternatives_providers.dart';
+import 'voice_notification_controls.dart';
 import '../providers/staff_session_providers.dart';
 
 /// Opens the «إرسال بدائل» flow for [item] on [orderId].
@@ -151,6 +152,7 @@ class _SendAlternativesSheetState extends ConsumerState<_SendAlternativesSheet> 
     setState(() => _submitting = true);
     try {
       final staff = ref.read(staffSessionProvider);
+      OrderVoiceSelfActions.mark(widget.orderId);
       await ref.read(orderAlternativesServiceProvider).submitAlternatives(
             orderId: widget.orderId,
             orderItemId: widget.item.id,

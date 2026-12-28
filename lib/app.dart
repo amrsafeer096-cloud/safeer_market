@@ -4,6 +4,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/audio/app_sound_service.dart';
+import 'services/voice_notification_service.dart';
 import 'core/l10n/l10n.dart';
 import 'core/network/realtime_session.dart';
 import 'core/notifications/fcm_token_sync.dart';
@@ -46,7 +47,10 @@ class SafeerMarketApp extends ConsumerWidget {
       behavior: HitTestBehavior.translucent,
       // Unlock Web Audio on the first tap/click anywhere in the app.
       onPointerDown: (_) {
-        if (kIsWeb) AppSoundService.instance.unlock();
+        if (kIsWeb) {
+          AppSoundService.instance.unlock();
+          VoiceNotificationService.instance.unlock();
+        }
       },
       child: MaterialApp.router(
         onGenerateTitle: (context) => AppLocalizations.of(context)!.appTitle,

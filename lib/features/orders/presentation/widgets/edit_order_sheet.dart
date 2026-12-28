@@ -13,6 +13,7 @@ import '../../../admin/presentation/providers/phone_order_providers.dart';
 import '../../../admin/presentation/providers/staff_session_providers.dart';
 import '../../../admin/presentation/widgets/product_details_dialog.dart';
 import '../../../admin/presentation/widgets/staff_product_search_tile.dart';
+import '../../../admin/presentation/widgets/voice_notification_controls.dart';
 import '../../../cart/domain/weight_options.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../data/order_edit_service.dart';
@@ -642,6 +643,7 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
       } else {
         // apply_order_edit → is_being_edited=false + items_updated_at=now()
         // which enqueues fujitsu_sync_queue action=update_items.
+        OrderVoiceSelfActions.mark(widget.orderId);
         await _service.applyEdit(
           orderId: widget.orderId,
           lines: _lines,

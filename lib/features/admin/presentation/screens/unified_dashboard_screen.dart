@@ -44,6 +44,7 @@ import '../../domain/order_hold_switch.dart';
 import '../../domain/order_prep_timer.dart';
 import '../../domain/prep_time.dart';
 import '../widgets/preparer_zoom.dart';
+import '../widgets/voice_notification_controls.dart';
 import '../../domain/staff_session.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
 import '../../../profile/domain/entities/user_role.dart';
@@ -1645,6 +1646,7 @@ class _UnifiedDashboardScreenState
                 padding: EdgeInsetsDirectional.only(end: 4),
                 child: _PreparerScoreBadge(),
               ),
+            if (showOrderAlarms) const VoiceNotificationButton(),
             if (showOrderAlarms) ...[
               Builder(builder: (context) {
                 final muted = ref.watch(adminOrderAlarmMutedProvider);
@@ -1776,7 +1778,15 @@ class _UnifiedDashboardScreenState
                     child: _SidebarMenu(isDesktop: true),
                   ),
                 ),
-              Expanded(child: menuBody),
+              Expanded(
+                child: Column(
+                  children: [
+                    const VoiceUnlockBanner(),
+                    const OrderVoiceListener(),
+                    Expanded(child: menuBody),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
@@ -3734,6 +3744,7 @@ class _OrderDetailsView extends ConsumerWidget {
       if (existing?['prep_started_at'] != null) {
         patch.remove('prep_started_at');
       }
+      OrderVoiceSelfActions.mark(orderId);
       await updateOrderRow(Supabase.instance.client, orderId, patch);
       dispatchOrderPush(
         Supabase.instance.client,
@@ -3767,6 +3778,7 @@ class _OrderDetailsView extends ConsumerWidget {
     final staff = ref.read(staffSessionProvider);
     final client = Supabase.instance.client;
     try {
+      OrderVoiceSelfActions.mark('${order['id']}');
       await updateOrderRow(client, '${order['id']}', <String, dynamic>{
         'is_switched': true,
         'switch_reason': reason.isEmpty ? null : reason,
@@ -3852,6 +3864,7 @@ class _OrderDetailsView extends ConsumerWidget {
     if (reason == null) return;
     final messenger = ScaffoldMessenger.of(context);
     try {
+      OrderVoiceSelfActions.mark('${order['id']}');
       await updateOrderRow(Supabase.instance.client, '${order['id']}', <String, dynamic>{
         'is_on_hold': true,
         'hold_reason': reason.isEmpty ? null : reason,
@@ -4059,6 +4072,7 @@ class _OrderDetailsView extends ConsumerWidget {
       if (reason.isNotEmpty) {
         patch['cancellation_reason'] = reason;
       }
+      OrderVoiceSelfActions.mark(orderId);
       await updateOrderRow(Supabase.instance.client, orderId, patch);
       dispatchOrderPush(
         Supabase.instance.client,
@@ -4187,6 +4201,7 @@ class _OrderDetailsView extends ConsumerWidget {
     final previous =
         previousPreparerName.trim().isEmpty ? null : previousPreparerName.trim();
     try {
+      OrderVoiceSelfActions.mark(orderId);
       await updateOrderRow(client, orderId, <String, dynamic>{
         'preparer_name': newPreparerName,
         'last_preparer_changed_by': staff?.name,

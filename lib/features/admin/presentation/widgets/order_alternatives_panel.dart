@@ -11,6 +11,7 @@ import '../../domain/order_item_alternative.dart';
 import '../../../orders/presentation/providers/orders_providers.dart';
 import '../providers/admin_providers.dart';
 import '../providers/order_alternatives_providers.dart';
+import 'voice_notification_controls.dart';
 
 /// Pending alternative suggestions for an order — used by customers (app)
 /// and by taker/admin (phone orders).
@@ -75,6 +76,7 @@ class _AlternativeCardState extends ConsumerState<_AlternativeCard> {
     if (_busyProductId != null || _removing) return;
     setState(() => _busyProductId = product.productId);
     try {
+      OrderVoiceSelfActions.mark(widget.alternative.orderId);
       await ref.read(orderAlternativesServiceProvider).selectAlternative(
             alternativeId: widget.alternative.id,
             productId: product.productId,
@@ -109,6 +111,7 @@ class _AlternativeCardState extends ConsumerState<_AlternativeCard> {
       await ref
           .read(orderAlternativesServiceProvider)
           .removeOriginalItem(alternativeId: widget.alternative.id);
+      OrderVoiceSelfActions.mark(widget.alternative.orderId);
       _refresh();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

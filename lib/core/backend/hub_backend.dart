@@ -79,6 +79,7 @@ class HubHealth {
     this.lanUrls = const [],
     this.version,
     this.dryRun = false,
+    this.ttsAvailable = false,
   });
 
   const HubHealth.unreachable() : this(reachable: false);
@@ -97,6 +98,7 @@ class HubHealth {
         ],
         version: json['version']?.toString(),
         dryRun: json['dry_run'] == true,
+        ttsAvailable: json['tts_available'] == true,
       );
 
   final bool reachable;
@@ -107,6 +109,9 @@ class HubHealth {
   final List<String> lanUrls;
   final String? version;
   final bool dryRun;
+
+  /// Local hub can synthesize Egyptian neural speech (`edge-tts`).
+  final bool ttsAvailable;
 }
 
 /// Same-origin client for the Local Hub REST API.
@@ -176,7 +181,9 @@ class HubApi {
     Object? body,
     Duration? timeout,
   }) async {
-    final uri = _uri(path, query);
+    final uri = path.contains('?')
+        ? Uri.parse('${Uri.base.origin}$path')
+        : _uri(path, query);
     final encoded = body == null ? null : jsonEncode(body);
     late http.Response res;
     try {
@@ -267,7 +274,10 @@ class HubApi {
   }) async {
     late http.Response res;
     try {
-      res = await http.get(_uri(path), headers: _headers).timeout(timeout);
+      final uri = path.contains('?')
+          ? Uri.parse('${Uri.base.origin}$path')
+          : _uri(path);
+      res = await http.get(uri, headers: _headers).timeout(timeout);
     } catch (error) {
       throw HubApiException(0, 'unreachable', 'تعذّر الوصول للهب المحلي: $error');
     }

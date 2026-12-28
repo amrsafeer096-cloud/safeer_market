@@ -13,7 +13,7 @@ from typing import Any, Optional
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import VERSION
 from .arabic import (
@@ -41,6 +41,7 @@ from .db import HubDB, utc_now_iso
 from .orders_service import OrderError, OrdersService
 from .outbox import OutboxWorker
 from .pull import Mirror
+from .tts import synthesize, tts_available
 
 
 def lan_ipv4_addresses() -> list[str]:
@@ -126,6 +127,7 @@ class Hub:
             "bridge_loops": self.bridge.loops,
             "lan_urls": [f"http://{ip}:{self.s.port}" for ip in lan_ipv4_addresses()],
             "uptime_seconds": int(time.time() - self.started_at),
+            "tts_available": tts_available(),
         }
 
 
@@ -186,6 +188,22 @@ def require_staff(
 
 
 # ====================================================================== API
+@app.get("/api/tts")
+async def api_tts(
+    text: str = Query(""),
+    voice: str = Query("ar-EG-ShakirNeural"),
+    _staff: dict[str, Any] = Depends(require_staff),
+) -> Response:
+    """Optional neural speech. 503 lets the app fall back to the browser voice."""
+    audio = await synthesize(text, voice)
+    if not audio:
+        return JSONResponse(
+            {"error": "tts_unavailable", "message": "الصوت المحلي غير متاح"},
+            status_code=503,
+        )
+    return Response(content=audio, media_type="audio/mpeg")
+
+
 @app.get("/api/health")
 def api_health() -> dict[str, Any]:
     return hub().health()

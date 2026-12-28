@@ -1,0 +1,513 @@
+/// Builds short Arabic spoken lines for reception and preparer alerts.
+class OrderVoiceAnnouncementFormatter {
+  const OrderVoiceAnnouncementFormatter._();
+
+  static const warehouseReason = 'بانتظار صنف من المخزن';
+
+  /// Last 3–4 digits of a Fujitsu / receipt number, otherwise the tail of the id.
+  static String shortOrderNumber(Map<String, dynamic> order) {
+    final raw =
+        '${order['fujitsu_order_id'] ?? order['pos_receipt_number'] ?? ''}'
+            .trim();
+    final digits = raw.replaceAll(RegExp(r'\D'), '');
+    if (digits.length >= 3) {
+      return digits.length <= 4 ? digits : digits.substring(digits.length - 4);
+    }
+    if (raw.isNotEmpty) return raw;
+    final id = '${order['id'] ?? ''}'.trim();
+    if (id.length <= 4) return id;
+    return id.substring(id.length - 4);
+  }
+
+  /// First two name parts so a long staff name stays quick to hear.
+  static String spokenName(String? name) {
+    final parts = (name ?? '')
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return '';
+    if (parts.length == 1) return parts.first;
+    return '${parts[0]} ${parts[1]}';
+  }
+
+  static String _by(String? actor) {
+    final name = spokenName(actor);
+    return name.isEmpty ? '' : '، بواسطة $name';
+  }
+
+  static bool isWarehouseReason(String? reason) {
+    final text = (reason ?? '').trim();
+    return text.contains(warehouseReason);
+  }
+
+  static String newOrder(Map<String, dynamic> order) {
+    final num = shortOrderNumber(order);
+    final source = '${order['order_source'] ?? ''}'.trim().toLowerCase();
+    if (source == 'app' || source == 'online' || source == 'web') {
+      return 'طلب جديد من التطبيق، أوردر رقم $num';
+    }
+    return 'طلب جديد، أوردر رقم $num';
+  }
+
+  static String itemSubstituted({
+    required String orderNum,
+    String? actor,
+    required bool withOrder,
+  }) {
+    if (withOrder) {
+      return 'تبديل صنف في أوردر $orderNum${_by(actor)}';
+    }
+    return 'تبديل صنف${_by(actor)}';
+  }
+
+  static String waitingWarehouse({
+    required String orderNum,
+    String? actor,
+    required bool switched,
+  }) {
+    if (switched) {
+      return 'تبديل أوردر بانتظار صنف من المخزن${_by(actor)}';
+    }
+    return 'أوردر $orderNum بانتظار صنف من المخزن${_by(actor)}';
+  }
+
+  static String itemCancelled({
+    required String orderNum,
+    String? actor,
+    required bool withOrder,
+  }) {
+    if (withOrder) return 'إلغاء صنف في أوردر $orderNum${_by(actor)}';
+    return 'إلغاء صنف${_by(actor)}';
+  }
+
+  static String itemAdded({required String orderNum, String? actor}) =>
+      'إضافة صنف في أوردر $orderNum${_by(actor)}';
+
+  static String orderReassigned({
+    required String orderNum,
+    required String newPreparer,
+    String? actor,
+  }) {
+    final to = spokenName(newPreparer);
+    final target = to.isEmpty ? newPreparer.trim() : to;
+    final by = _by(actor);
+    return 'تحويل أوردر $orderNum إلى $target$by';
+  }
+
+  static String orderPrepared({required String orderNum, String? actor}) =>
+      'تم تجهيز أوردر $orderNum${_by(actor)}';
+
+  static String orderCancelled({required String orderNum, String? actor}) =>
+      'تم إلغاء أوردر $orderNum${_by(actor)}';
+
+  static String prepStarted({required String orderNum, String? actor}) =>
+      'بدأ تحضير أوردر $orderNum${_by(actor)}';
+
+  static String assignedToMe({required String orderNum}) =>
+      'أوردر جديد لك، رقم $orderNum';
+
+  static String transferredToMe({required String orderNum, String? actor}) =>
+      'تم تحويل أوردر $orderNum إليك${_by(actor)}';
+
+  static String statusUpdated({required String orderNum, String? actor}) =>
+      'تم تحديث حالة أوردر $orderNum${_by(actor)}';
+
+  static const testSample = 'تبديل صنف في أوردر 104، بواسطة أحمد';
+}
+
+/// One detected staff event, before role filtering.
+class OrderVoiceEvent {
+  const OrderVoiceEvent({
+    required this.key,
+    required this.orderId,
+    required this.kind,
+    this.actorName,
+    this.actorStaffId,
+    this.preparerName,
+    this.previousPreparerName,
+    this.reason,
+    this.orderNum = '',
+    this.orderSource,
+  });
+
+  final String key;
+  final String orderId;
+  final OrderVoiceKind kind;
+  final String? actorName;
+  final String? actorStaffId;
+  final String? preparerName;
+  final String? previousPreparerName;
+  final String? reason;
+  final String orderNum;
+  final String? orderSource;
+}
+
+enum OrderVoiceKind {
+  newOrder,
+  itemAdded,
+  itemSubstituted,
+  itemCancelled,
+  waitingWarehouse,
+  reassigned,
+  prepared,
+  cancelled,
+  prepStarted,
+  statusUpdated,
+}
+
+class OrderVoicePhrase {
+  const OrderVoicePhrase(this.key, this.text);
+  final String key;
+  final String text;
+}
+
+/// Turns detected events into the line this staff member should hear.
+class OrderVoiceRouter {
+  const OrderVoiceRouter._();
+
+  static OrderVoicePhrase? phraseFor({
+    required OrderVoiceEvent event,
+    required String staffName,
+    required String staffId,
+    required bool reception,
+    required bool preparer,
+    required bool announcePrepStart,
+    required bool multipleOrders,
+  }) {
+    final me = staffName.trim();
+    final actor = (event.actorName ?? '').trim();
+    final actorId = (event.actorStaffId ?? '').trim();
+    if (actorId.isNotEmpty && actorId == staffId) return null;
+    if (actor.isNotEmpty && actor == me) return null;
+
+    final assigned = (event.preparerName ?? '').trim();
+    final previous = (event.previousPreparerName ?? '').trim();
+    final mine = assigned.isNotEmpty && assigned == me;
+    final wasMine = previous.isNotEmpty && previous == me;
+    final unassigned = assigned.isEmpty;
+
+    if (preparer && !reception) {
+      return _preparerPhrase(
+        event: event,
+        mine: mine,
+        wasMine: wasMine,
+        unassigned: unassigned,
+      );
+    }
+    if (!reception) return null;
+    return _receptionPhrase(
+      event: event,
+      announcePrepStart: announcePrepStart,
+      multipleOrders: multipleOrders,
+    );
+  }
+
+  static OrderVoicePhrase? _receptionPhrase({
+    required OrderVoiceEvent event,
+    required bool announcePrepStart,
+    required bool multipleOrders,
+  }) {
+    final num = event.orderNum;
+    final actor = event.actorName;
+    final text = switch (event.kind) {
+      OrderVoiceKind.newOrder => OrderVoiceAnnouncementFormatter.newOrder({
+          'id': event.orderId,
+          'fujitsu_order_id': num,
+          'order_source': event.orderSource,
+        }),
+      OrderVoiceKind.itemAdded =>
+        OrderVoiceAnnouncementFormatter.itemAdded(orderNum: num, actor: actor),
+      OrderVoiceKind.itemSubstituted =>
+        OrderVoiceAnnouncementFormatter.itemSubstituted(
+          orderNum: num,
+          actor: actor,
+          withOrder: multipleOrders,
+        ),
+      OrderVoiceKind.itemCancelled =>
+        OrderVoiceAnnouncementFormatter.itemCancelled(
+          orderNum: num,
+          actor: actor,
+          withOrder: multipleOrders,
+        ),
+      OrderVoiceKind.waitingWarehouse =>
+        OrderVoiceAnnouncementFormatter.waitingWarehouse(
+          orderNum: num,
+          actor: actor,
+          switched: (event.reason ?? '').contains('تبديل') ||
+              event.reason == 'switch',
+        ),
+      OrderVoiceKind.reassigned => OrderVoiceAnnouncementFormatter.orderReassigned(
+          orderNum: num,
+          newPreparer: event.preparerName ?? '',
+          actor: actor,
+        ),
+      OrderVoiceKind.prepared =>
+        OrderVoiceAnnouncementFormatter.orderPrepared(orderNum: num, actor: actor),
+      OrderVoiceKind.cancelled =>
+        OrderVoiceAnnouncementFormatter.orderCancelled(orderNum: num, actor: actor),
+      OrderVoiceKind.prepStarted => announcePrepStart
+          ? OrderVoiceAnnouncementFormatter.prepStarted(
+              orderNum: num, actor: actor)
+          : null,
+      OrderVoiceKind.statusUpdated => null,
+    };
+    if (text == null || text.trim().isEmpty) return null;
+    return OrderVoicePhrase(event.key, text);
+  }
+
+  static OrderVoicePhrase? _preparerPhrase({
+    required OrderVoiceEvent event,
+    required bool mine,
+    required bool wasMine,
+    required bool unassigned,
+  }) {
+    final num = event.orderNum;
+    final actor = event.actorName;
+    // Another preparer's private updates stay silent.
+    final visible = mine || wasMine || (unassigned && event.kind == OrderVoiceKind.newOrder);
+    if (!visible && event.kind != OrderVoiceKind.reassigned) return null;
+
+    final text = switch (event.kind) {
+      OrderVoiceKind.newOrder when unassigned || mine =>
+        OrderVoiceAnnouncementFormatter.assignedToMe(orderNum: num),
+      OrderVoiceKind.reassigned when mine && !wasMine =>
+        OrderVoiceAnnouncementFormatter.transferredToMe(
+            orderNum: num, actor: actor),
+      OrderVoiceKind.itemAdded when mine =>
+        OrderVoiceAnnouncementFormatter.itemAdded(orderNum: num, actor: actor),
+      OrderVoiceKind.itemSubstituted when mine =>
+        OrderVoiceAnnouncementFormatter.itemSubstituted(
+          orderNum: num,
+          actor: actor,
+          withOrder: true,
+        ),
+      OrderVoiceKind.itemCancelled when mine =>
+        OrderVoiceAnnouncementFormatter.itemCancelled(
+          orderNum: num,
+          actor: actor,
+          withOrder: true,
+        ),
+      OrderVoiceKind.waitingWarehouse when mine =>
+        'أوردر $num بانتظار صنف من المخزن',
+      OrderVoiceKind.cancelled when mine || wasMine =>
+        OrderVoiceAnnouncementFormatter.orderCancelled(
+            orderNum: num, actor: actor),
+      OrderVoiceKind.statusUpdated when mine =>
+        OrderVoiceAnnouncementFormatter.statusUpdated(
+            orderNum: num, actor: actor),
+      _ => null,
+    };
+    if (text == null || text.trim().isEmpty) return null;
+    return OrderVoicePhrase(event.key, text);
+  }
+}
+
+/// Diffs two live order snapshots into voice events. The first snapshot
+/// only seeds state and does not announce.
+class OrderVoiceDiff {
+  OrderVoiceDiff();
+
+  final Map<String, _OrderSnap> _seen = {};
+  var _primed = false;
+
+  List<OrderVoiceEvent> diff(List<Map<String, dynamic>> orders) {
+    final next = <String, _OrderSnap>{
+      for (final order in orders) '${order['id']}': _OrderSnap.from(order),
+    };
+    if (!_primed) {
+      _seen
+        ..clear()
+        ..addAll(next);
+      _primed = true;
+      return const [];
+    }
+    final events = <OrderVoiceEvent>[];
+    for (final entry in next.entries) {
+      final prev = _seen[entry.key];
+      final cur = entry.value;
+      if (prev == null) {
+        if (cur.status == 'pending') {
+          events.add(cur.event(OrderVoiceKind.newOrder, 'new:${cur.id}'));
+        }
+        continue;
+      }
+      events.addAll(_changes(prev, cur));
+    }
+    _seen
+      ..clear()
+      ..addAll(next);
+    return events;
+  }
+
+  List<OrderVoiceEvent> _changes(_OrderSnap prev, _OrderSnap cur) {
+    final out = <OrderVoiceEvent>[];
+    if (prev.status != 'cancelled' && cur.status == 'cancelled') {
+      out.add(cur.event(
+        OrderVoiceKind.cancelled,
+        'cancel:${cur.id}',
+        actor: cur.actorForCancel(prev),
+        previousPreparer: prev.preparer,
+      ));
+    }
+    if (prev.preparer != cur.preparer && cur.preparer.isNotEmpty) {
+      if (prev.status == 'pending' && cur.status == 'preparing') {
+        out.add(cur.event(
+          OrderVoiceKind.prepStarted,
+          'start:${cur.id}:${cur.preparer}',
+          actor: cur.preparer,
+        ));
+      } else if (prev.preparer.isNotEmpty || prev.status == 'preparing') {
+        out.add(cur.event(
+          OrderVoiceKind.reassigned,
+          'reassign:${cur.id}:${cur.preparer}',
+          actor: cur.changedBy,
+          previousPreparer: prev.preparer,
+        ));
+      }
+    } else if (prev.status == 'pending' && cur.status == 'preparing') {
+      out.add(cur.event(
+        OrderVoiceKind.prepStarted,
+        'start:${cur.id}:${cur.preparer}',
+        actor: cur.preparer,
+      ));
+    }
+    if (!prev.prepDone && cur.prepDone) {
+      out.add(cur.event(
+        OrderVoiceKind.prepared,
+        'ready:${cur.id}',
+        actor: cur.preparer,
+      ));
+    }
+    final warehouse = OrderVoiceAnnouncementFormatter.isWarehouseReason(
+          cur.switchReason,
+        ) ||
+        OrderVoiceAnnouncementFormatter.isWarehouseReason(cur.holdReason);
+    final wasWarehouse = OrderVoiceAnnouncementFormatter.isWarehouseReason(
+          prev.switchReason,
+        ) ||
+        OrderVoiceAnnouncementFormatter.isWarehouseReason(prev.holdReason);
+    if (warehouse && !wasWarehouse) {
+      out.add(cur.event(
+        OrderVoiceKind.waitingWarehouse,
+        'warehouse:${cur.id}:${cur.switchReason}|${cur.holdReason}',
+        actor: cur.switchedBy.isNotEmpty ? cur.switchedBy : cur.preparer,
+        reason: cur.switched && !prev.switched ? 'switch' : cur.holdReason,
+      ));
+    }
+    if (cur.itemCount > prev.itemCount) {
+      out.add(cur.event(
+        OrderVoiceKind.itemAdded,
+        'add:${cur.id}:${cur.itemCount}:${cur.itemsUpdated}',
+        actor: cur.taker,
+      ));
+    } else if (cur.itemCount < prev.itemCount) {
+      out.add(cur.event(
+        OrderVoiceKind.itemCancelled,
+        'remove:${cur.id}:${cur.itemCount}:${cur.itemsUpdated}',
+        actor: cur.taker.isNotEmpty ? cur.taker : cur.preparer,
+      ));
+    } else if (cur.itemsUpdated.isNotEmpty &&
+        cur.itemsUpdated != prev.itemsUpdated) {
+      out.add(cur.event(
+        OrderVoiceKind.itemSubstituted,
+        'edit:${cur.id}:${cur.itemsUpdated}',
+        actor: cur.taker,
+      ));
+    }
+    return out;
+  }
+}
+
+class _OrderSnap {
+  _OrderSnap({
+    required this.id,
+    required this.status,
+    required this.preparer,
+    required this.taker,
+    required this.changedBy,
+    required this.switchedBy,
+    required this.switchReason,
+    required this.holdReason,
+    required this.switched,
+    required this.prepDone,
+    required this.itemCount,
+    required this.itemsUpdated,
+    required this.source,
+    required this.orderNum,
+  });
+
+  final String id;
+  final String status;
+  final String preparer;
+  final String taker;
+  final String changedBy;
+  final String switchedBy;
+  final String switchReason;
+  final String holdReason;
+  final bool switched;
+  final bool prepDone;
+  final int itemCount;
+  final String itemsUpdated;
+  final String source;
+  final String orderNum;
+
+  factory _OrderSnap.from(Map<String, dynamic> order) {
+    String text(String key) => '${order[key] ?? ''}'.trim();
+    return _OrderSnap(
+      id: '${order['id']}',
+      status: text('status'),
+      preparer: text('preparer_name'),
+      taker: text('taker_name'),
+      changedBy: text('last_preparer_changed_by'),
+      switchedBy: text('last_switched_by'),
+      switchReason: text('switch_reason'),
+      holdReason: text('hold_reason'),
+      switched: order['is_switched'] == true,
+      prepDone: order['prep_completed_at'] != null,
+      itemCount: _count(order),
+      itemsUpdated: text('items_updated_at'),
+      source: text('order_source'),
+      orderNum: OrderVoiceAnnouncementFormatter.shortOrderNumber(order),
+    );
+  }
+
+  static int _count(Map<String, dynamic> order) {
+    final embedded = order['order_items'];
+    if (embedded is List && embedded.isNotEmpty) {
+      final first = embedded.first;
+      if (first is Map && first['count'] is num) {
+        return (first['count'] as num).toInt();
+      }
+      return embedded.length;
+    }
+    final stored = order['item_count'] ?? order['prep_item_count'];
+    if (stored is num) return stored.toInt();
+    return int.tryParse('$stored') ?? 0;
+  }
+
+  String actorForCancel(_OrderSnap prev) {
+    if (taker.isNotEmpty) return taker;
+    return prev.taker;
+  }
+
+  OrderVoiceEvent event(
+    OrderVoiceKind kind,
+    String key, {
+    String? actor,
+    String? previousPreparer,
+    String? reason,
+  }) {
+    return OrderVoiceEvent(
+      key: key,
+      orderId: id,
+      kind: kind,
+      actorName: actor,
+      preparerName: preparer,
+      previousPreparerName: previousPreparer,
+      reason: reason,
+      orderNum: orderNum,
+      orderSource: source,
+    );
+  }
+}

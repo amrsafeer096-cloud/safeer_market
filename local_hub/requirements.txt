@@ -4,4 +4,6 @@ bcrypt>=4.1
 python-dotenv>=1.0
 supabase>=2.0
 httpx>=0.27
+# Optional: Egyptian neural voice for /api/tts. Hub still starts without it.
+# edge-tts>=6.1
 pyodbc>=5.0
