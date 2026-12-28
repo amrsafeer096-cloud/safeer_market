@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/network/postgrest_helpers.dart';
 import '../../../core/utils/keyboard_layout_converter.dart';
 import '../domain/order_item_alternative.dart';
 
@@ -137,6 +138,56 @@ class OrderAlternativesService {
       );
     } on PostgrestException catch (error) {
       throw OrderAlternativesFailure(error.message);
+    }
+  }
+
+  /// Reject the pending substitute and leave the original order item unchanged.
+  Future<void> rejectAlternative({required String alternativeId}) async {
+    try {
+      await _client.rpc(
+        'reject_order_item_alternative',
+        params: {'p_alternative_id': alternativeId},
+      );
+    } on PostgrestException catch (error) {
+      if (!isMissingFunction(error)) {
+        throw OrderAlternativesFailure(error.message);
+      }
+      // Migration not applied yet: mark only this pending row rejected.
+      try {
+        final updated = await _client
+            .from('order_item_alternatives')
+            .update({'status': 'rejected'})
+            .eq('id', alternativeId)
+            .eq('status', 'pending')
+            .select('id');
+        if (updated.isEmpty) {
+          throw const OrderAlternativesFailure('alternative_not_pending');
+        }
+      } on PostgrestException catch (fallback) {
+        throw OrderAlternativesFailure(fallback.message);
+      }
+    }
+  }
+
+  /// Live shelf stock for suggested substitute products, when readable.
+  Future<Map<String, num>> stockForProducts(Iterable<String> productIds) async {
+    final ids = productIds.where((id) => id.trim().isNotEmpty).toSet().toList();
+    if (ids.isEmpty) return const {};
+    try {
+      final rows = await _client
+          .from('products')
+          .select('id, stock_quantity')
+          .inFilter('id', ids);
+      return {
+        for (final row in rows)
+          '${row['id']}': switch (row['stock_quantity']) {
+            final num n => n,
+            final String t => num.tryParse(t) ?? 0,
+            _ => 0,
+          },
+      };
+    } catch (_) {
+      return const {};
     }
   }
 

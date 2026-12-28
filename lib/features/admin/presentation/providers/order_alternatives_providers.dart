@@ -24,3 +24,14 @@ final pendingAlternativeOrderIdsProvider =
     FutureProvider.autoDispose<Set<String>>((ref) {
   return ref.watch(orderAlternativesServiceProvider).pendingOrderIds();
 });
+
+/// حالة الطلب shows only orders that still have a pending substitute.
+final pendingSubstituteOnlyProvider = StateProvider<bool>((ref) => false);
+
+/// After the reception banner opens an order, scroll to the substitute card.
+final focusPendingAlternativesProvider = StateProvider<bool>((ref) => false);
+
+/// Original lines the receiver insisted on, so the preparer sees which item
+/// to pick again. Item id → when the reject happened.
+final originalItemRequiredProvider =
+    StateProvider<Map<String, DateTime>>((ref) => {});

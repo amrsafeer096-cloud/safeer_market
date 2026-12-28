@@ -1559,6 +1559,25 @@ class _UnifiedDashboardScreenState
             splitLayout: splitReceiveOrders,
             onPlaced: _selectPlacedOrder,
             onOpenPendingAlternatives: () {
+              final pending = ref
+                      .read(pendingAlternativeOrderIdsProvider)
+                      .valueOrNull ??
+                  const <String>{};
+              final live = ref.read(liveOrdersProvider).valueOrNull ??
+                  const <Map<String, dynamic>>[];
+              String? firstId;
+              for (final order in live) {
+                final id = '${order['id']}';
+                if (pending.contains(id)) {
+                  firstId = id;
+                  break;
+                }
+              }
+              firstId ??= pending.isEmpty ? null : pending.first;
+              ref.read(pendingSubstituteOnlyProvider.notifier).state = true;
+              ref.read(focusPendingAlternativesProvider.notifier).state = true;
+              ref.read(orderStatusFilterProvider.notifier).state = null;
+              ref.read(selectedOrderIdProvider.notifier).state = firstId;
               ref.read(adminMenuProvider.notifier).state =
                   AdminMenu.orderStatus;
             },
@@ -2278,6 +2297,32 @@ class _AdminTab extends StatelessWidget {
   }
 }
 
+class _PendingSubstituteFilterChip extends ConsumerWidget {
+  const _PendingSubstituteFilterChip();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final count =
+        (ref.watch(pendingAlternativeOrderIdsProvider).valueOrNull ??
+                const <String>{})
+            .length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: InputChip(
+          key: const Key('pending-substitute-filter-chip'),
+          label: Text('فلتر: طلبات بها بدائل ($count)'),
+          onDeleted: () {
+            ref.read(pendingSubstituteOnlyProvider.notifier).state = false;
+          },
+          deleteIcon: const Icon(Icons.close, size: 16),
+        ),
+      ),
+    );
+  }
+}
+
 // ==========================================
 // 4. قائمة الطلبات (Orders List)
 // ==========================================
@@ -2360,6 +2405,10 @@ class _OrdersList extends ConsumerWidget {
                 .length,
         };
         // Quick search spans every visible order, ignoring the status chip.
+        final substituteOnly = ref.watch(pendingSubstituteOnlyProvider);
+        final pendingIds =
+            ref.watch(pendingAlternativeOrderIdsProvider).valueOrNull ??
+                const <String>{};
         final visibleOrders = searching
             ? [
                 for (final o in roleOrders)
@@ -2371,9 +2420,13 @@ class _OrdersList extends ConsumerWidget {
                   ))
                     o,
               ]
-            : roleOrders
-                .where((o) => matchesFilter(o, statusFilter, now))
-                .toList();
+            : [
+                for (final o in roleOrders)
+                  if (substituteOnly
+                      ? pendingIds.contains('${o['id']}')
+                      : matchesFilter(o, statusFilter, now))
+                    o,
+              ];
         if (searching) {
           final daily = parseDailyOrderQuery(searchQuery);
           if (daily != null) {
@@ -2436,6 +2489,8 @@ class _OrdersList extends ConsumerWidget {
               _OrderQuickSearchBar(
                 resultCount: searching ? visibleOrders.length : null,
               ),
+            if (ref.watch(pendingSubstituteOnlyProvider))
+              const _PendingSubstituteFilterChip(),
             if (switchedMine.isNotEmpty)
               Material(
                 color: Colors.deepOrange.shade50,
@@ -3153,7 +3208,8 @@ class _OrderDetailsView extends ConsumerWidget {
                         ),
                       OrderAlternativesPanel(
                         orderId: orderId,
-                        forStaff: isPhoneOrder,
+                        forStaff: true,
+                        staffDecision: true,
                         customerPhone: customerPhone,
                       ),
                       if (canCheck)
@@ -3293,13 +3349,25 @@ class _OrderDetailsView extends ConsumerWidget {
     // The preparer's whole order page zooms together (image, name, barcode,
     // unit, quantity): pinch, or the header's − / 100% / + buttons. A new
     // key per order disposes the zoom and starts the next order at 100 %.
+    final Widget details;
     if (ref.watch(staffSessionProvider)?.isPreparer == true) {
-      return PreparerZoomable(
+      details = PreparerZoomable(
         key: ValueKey('preparer-zoom-$orderId'),
         builder: (context, extraBottom, physics) => page(extraBottom, physics),
       );
+    } else {
+      details = page(0);
     }
-    return page(0);
+    if (isDesktop || !ref.watch(pendingSubstituteOnlyProvider)) {
+      return details;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _PendingSubstituteFilterChip(),
+        Expanded(child: details),
+      ],
+    );
   }
 
   /// The workflow: start prep → finish prep → assign a driver and start
@@ -5042,6 +5110,11 @@ class _CheckableProductsList extends ConsumerWidget {
             isNew: seen != null && !seen.contains(item.id),
             isChecked: checkedItemIds.contains(item.id) || item.isPrepared,
             hasPendingAlternatives: pendingItemIds.contains(item.id),
+            insistOnOriginal: () {
+              final at = ref.watch(originalItemRequiredProvider)[item.id];
+              return at != null &&
+                  DateTime.now().difference(at) < const Duration(minutes: 10);
+            }(),
             onToggle: (checked) async {
               // Optimistic local update, then persist for live Admin viewers.
               if (checked) {
@@ -5117,6 +5190,7 @@ class _PrepItemCard extends StatelessWidget {
     required this.item,
     required this.isChecked,
     required this.hasPendingAlternatives,
+    this.insistOnOriginal = false,
     required this.onToggle,
     required this.onSendAlternatives,
     required this.canSendAlternatives,
@@ -5128,6 +5202,7 @@ class _PrepItemCard extends StatelessWidget {
   final bool isNew;
   final bool isChecked;
   final bool hasPendingAlternatives;
+  final bool insistOnOriginal;
   final ValueChanged<bool> onToggle;
   final VoidCallback onSendAlternatives;
   final bool canSendAlternatives;
@@ -5423,6 +5498,17 @@ class _PrepItemCard extends StatelessWidget {
           const SizedBox(height: 8),
           _notesStrip(note),
         ],
+        if (insistOnOriginal && !hasPendingAlternatives) ...[
+          const SizedBox(height: 8),
+          const Text(
+            'مطلوب الصنف الأصلي',
+            style: TextStyle(
+              fontWeight: FontWeight.w900,
+              fontSize: 12,
+              color: AppColors.primary,
+            ),
+          ),
+        ],
         if (canSendAlternatives) ...[
           const SizedBox(height: 4),
           _alternativesButton(),
@@ -5525,6 +5611,17 @@ class _PrepItemCard extends StatelessWidget {
         if (item.trimmedNotes case final note?) ...[
           const SizedBox(height: 8),
           _notesStrip(note),
+        ],
+        if (insistOnOriginal && !hasPendingAlternatives) ...[
+          const SizedBox(height: 8),
+          const Text(
+            'مطلوب الصنف الأصلي',
+            style: TextStyle(
+              fontWeight: FontWeight.w900,
+              fontSize: 12,
+              color: AppColors.primary,
+            ),
+          ),
         ],
         if (canSendAlternatives) ...[
           const SizedBox(height: 4),

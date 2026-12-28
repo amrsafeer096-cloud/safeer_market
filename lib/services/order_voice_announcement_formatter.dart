@@ -71,6 +71,17 @@ class OrderVoiceAnnouncementFormatter {
     return _withOrder(base, orderNum, includeOrderNumber);
   }
 
+  static String substituteRejected({
+    String orderNum = '',
+    String? actor,
+    bool includeOrderNumber = false,
+  }) =>
+      _withOrder(
+        'رفض البديل، إحضار الصنف الأصلي${_by(actor)}',
+        orderNum,
+        includeOrderNumber,
+      );
+
   static String itemCancelled({
     String orderNum = '',
     String? actor,
@@ -180,6 +191,7 @@ enum OrderVoiceKind {
   newOrder,
   itemAdded,
   itemSubstituted,
+  substituteRejected,
   itemCancelled,
   waitingWarehouse,
   warehouseProvided,
@@ -257,6 +269,12 @@ class OrderVoiceRouter {
         ),
       OrderVoiceKind.itemSubstituted =>
         OrderVoiceAnnouncementFormatter.itemSubstituted(
+          orderNum: num,
+          actor: actor,
+          includeOrderNumber: includeOrderNumber,
+        ),
+      OrderVoiceKind.substituteRejected =>
+        OrderVoiceAnnouncementFormatter.substituteRejected(
           orderNum: num,
           actor: actor,
           includeOrderNumber: includeOrderNumber,
@@ -342,6 +360,12 @@ class OrderVoiceRouter {
         ),
       OrderVoiceKind.itemSubstituted when mine =>
         OrderVoiceAnnouncementFormatter.itemSubstituted(
+          orderNum: num,
+          actor: actor,
+          includeOrderNumber: includeOrderNumber,
+        ),
+      OrderVoiceKind.substituteRejected when mine =>
+        OrderVoiceAnnouncementFormatter.substituteRejected(
           orderNum: num,
           actor: actor,
           includeOrderNumber: includeOrderNumber,

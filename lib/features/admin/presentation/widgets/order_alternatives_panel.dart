@@ -1,16 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:supabase_flutter/supabase_flutter.dart';
+
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/widgets/barcode_scan_icon.dart';
 import '../../../home/presentation/widgets/product_thumb.dart';
+import '../../data/order_action_log_service.dart';
 import '../../data/order_alternatives_service.dart';
+import '../../domain/entities/admin_order.dart';
 import '../../domain/order_item_alternative.dart';
 import '../../../orders/presentation/providers/orders_providers.dart';
 import '../providers/admin_providers.dart';
 import '../providers/order_alternatives_providers.dart';
+import '../providers/staff_session_providers.dart';
 import 'voice_notification_controls.dart';
 
 /// Pending alternative suggestions for an order — used by customers (app)
@@ -20,6 +25,7 @@ class OrderAlternativesPanel extends ConsumerWidget {
     super.key,
     required this.orderId,
     this.forStaff = false,
+    this.staffDecision = false,
     this.customerPhone,
   });
 
@@ -27,6 +33,10 @@ class OrderAlternativesPanel extends ConsumerWidget {
 
   /// When true, copy emphasises calling the customer.
   final bool forStaff;
+
+  /// Order Status: pair the original line under each substitute and allow
+  /// the receiver to keep the original item.
+  final bool staffDecision;
   final String? customerPhone;
 
   @override
@@ -37,17 +47,20 @@ class OrderAlternativesPanel extends ConsumerWidget {
       error: (_, __) => const SizedBox.shrink(),
       data: (items) {
         if (items.isEmpty) return const SizedBox.shrink();
-        return Column(
+        final panel = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (final alt in items)
               _AlternativeCard(
                 alternative: alt,
                 forStaff: forStaff,
+                staffDecision: staffDecision,
                 customerPhone: customerPhone,
               ),
           ],
         );
+        if (!staffDecision) return panel;
+        return _FocusPendingAlternatives(child: panel);
       },
     );
   }
@@ -57,11 +70,13 @@ class _AlternativeCard extends ConsumerStatefulWidget {
   const _AlternativeCard({
     required this.alternative,
     required this.forStaff,
+    required this.staffDecision,
     this.customerPhone,
   });
 
   final OrderItemAlternative alternative;
   final bool forStaff;
+  final bool staffDecision;
   final String? customerPhone;
 
   @override
@@ -71,9 +86,27 @@ class _AlternativeCard extends ConsumerStatefulWidget {
 class _AlternativeCardState extends ConsumerState<_AlternativeCard> {
   String? _busyProductId;
   var _removing = false;
+  var _rejecting = false;
+  Map<String, num> _substituteStock = const {};
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.staffDecision) _loadSubstituteStock();
+  }
+
+  Future<void> _loadSubstituteStock() async {
+    try {
+      final stock =
+          await ref.read(orderAlternativesServiceProvider).stockForProducts(
+                widget.alternative.suggestedProducts.map((p) => p.productId),
+              );
+      if (mounted) setState(() => _substituteStock = stock);
+    } catch (_) {}
+  }
 
   Future<void> _select(AlternativeProduct product) async {
-    if (_busyProductId != null || _removing) return;
+    if (_busyProductId != null || _removing || _rejecting) return;
     setState(() => _busyProductId = product.productId);
     try {
       OrderVoiceSelfActions.mark(widget.alternative.orderId);
@@ -104,8 +137,70 @@ class _AlternativeCardState extends ConsumerState<_AlternativeCard> {
     }
   }
 
+  Future<void> _reject() async {
+    if (_busyProductId != null || _removing || _rejecting) return;
+    setState(() => _rejecting = true);
+    try {
+      OrderVoiceSelfActions.mark(widget.alternative.orderId);
+      await ref.read(orderAlternativesServiceProvider).rejectAlternative(
+            alternativeId: widget.alternative.id,
+          );
+      final items =
+          ref.read(adminOrderItemsProvider(widget.alternative.orderId)).valueOrNull;
+      AdminOrderItem? original;
+      if (items != null) {
+        for (final item in items) {
+          if (item.id == widget.alternative.originalOrderItemId) {
+            original = item;
+            break;
+          }
+        }
+      }
+      final staff = ref.read(staffSessionProvider);
+      try {
+        await logOrderAction(
+          Supabase.instance.client,
+          orderId: widget.alternative.orderId,
+          actionType: OrderActionType.rejectSubstitute,
+          staff: staff,
+          previousValue: widget.alternative.originalOrderItemId,
+          newValue: original?.productName ??
+              widget.alternative.originalProductName,
+        );
+      } catch (_) {}
+      ref.read(originalItemRequiredProvider.notifier).update(
+            (state) => {
+              ...state,
+              widget.alternative.originalOrderItemId: DateTime.now(),
+            },
+          );
+      _refresh();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'تم رفض البديل والإبقاء على الصنف الأصلي وإبلاغ المحضر ✓',
+            ),
+            backgroundColor: AppColors.success,
+          ),
+        );
+      }
+    } on OrderAlternativesFailure catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.message),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _rejecting = false);
+    }
+  }
+
   Future<void> _remove() async {
-    if (_busyProductId != null || _removing) return;
+    if (_busyProductId != null || _removing || _rejecting) return;
     setState(() => _removing = true);
     try {
       await ref
@@ -195,27 +290,260 @@ class _AlternativeCardState extends ConsumerState<_AlternativeCard> {
             ),
           ],
           const SizedBox(height: 10),
+          if (widget.staffDecision)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 6),
+              child: Text(
+                'البديل المقترح',
+                style: TextStyle(
+                  fontWeight: FontWeight.w900,
+                  fontSize: 12,
+                  color: Colors.deepOrange,
+                ),
+              ),
+            ),
           for (final product in alt.suggestedProducts)
             _SuggestionTile(
               product: product,
+              stock: _substituteStock[product.productId],
               busy: _busyProductId == product.productId,
-              enabled: _busyProductId == null && !_removing,
+              enabled: _busyProductId == null && !_removing && !_rejecting,
               onSelect: () => _select(product),
             ),
-          const SizedBox(height: 6),
-          OutlinedButton.icon(
-            onPressed: _busyProductId != null || _removing ? null : _remove,
-            icon: _removing
-                ? const SizedBox.square(
-                    dimension: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.delete_outline, size: 18),
-            label: const Text('حذف المنتج من الطلب'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: Colors.red,
-              side: const BorderSide(color: Colors.red),
+          if (widget.staffDecision) ...[
+            const SizedBox(height: 4),
+            _OriginalRequestedCard(
+              orderId: alt.orderId,
+              orderItemId: alt.originalOrderItemId,
+              fallbackName: alt.originalProductName,
             ),
+          ],
+          const SizedBox(height: 6),
+          if (widget.staffDecision)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                Tooltip(
+                  message: 'رفض البديل والإبقاء على الصنف المطلوب',
+                  child: FilledButton.icon(
+                    onPressed: _busyProductId != null || _removing || _rejecting
+                        ? null
+                        : _reject,
+                    icon: _rejecting
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.undo_rounded, size: 18),
+                    label: const Text('الإصرار على الصنف الأصلي'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _busyProductId != null || _removing || _rejecting
+                      ? null
+                      : _remove,
+                  icon: _removing
+                      ? const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.delete_outline, size: 18),
+                  label: const Text('حذف المنتج من الطلب'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.red,
+                    side: const BorderSide(color: Colors.red),
+                  ),
+                ),
+              ],
+            )
+          else
+            OutlinedButton.icon(
+              onPressed: _busyProductId != null || _removing ? null : _remove,
+              icon: _removing
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.delete_outline, size: 18),
+              label: const Text('حذف المنتج من الطلب'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.red,
+                side: const BorderSide(color: Colors.red),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FocusPendingAlternatives extends ConsumerStatefulWidget {
+  const _FocusPendingAlternatives({required this.child});
+
+  final Widget child;
+
+  @override
+  ConsumerState<_FocusPendingAlternatives> createState() =>
+      _FocusPendingAlternativesState();
+}
+
+class _FocusPendingAlternativesState
+    extends ConsumerState<_FocusPendingAlternatives> {
+  final _anchor = GlobalKey();
+
+  @override
+  Widget build(BuildContext context) {
+    final focus = ref.watch(focusPendingAlternativesProvider);
+    if (focus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final target = _anchor.currentContext;
+        if (target == null || !mounted) return;
+        Scrollable.ensureVisible(
+          target,
+          alignment: 0.02,
+          duration: const Duration(milliseconds: 280),
+        );
+        ref.read(focusPendingAlternativesProvider.notifier).state = false;
+      });
+    }
+    return KeyedSubtree(key: _anchor, child: widget.child);
+  }
+}
+
+class _OriginalRequestedCard extends ConsumerWidget {
+  const _OriginalRequestedCard({
+    required this.orderId,
+    required this.orderItemId,
+    this.fallbackName,
+  });
+
+  final String orderId;
+  final String orderItemId;
+  final String? fallbackName;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = context.palette;
+    final items = ref.watch(adminOrderItemsProvider(orderId)).valueOrNull;
+    AdminOrderItem? item;
+    if (items != null) {
+      for (final row in items) {
+        if (row.id == orderItemId) {
+          item = row;
+          break;
+        }
+      }
+    }
+    final stock = item?.stockQuantity;
+    final stockText = item?.stockLabel;
+    final inStock = stock != null && stock > 0;
+    final name = item?.productName ?? fallbackName ?? 'الصنف الأصلي';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: palette.card,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'الصنف الأصلي المطلوب',
+            style: TextStyle(
+              fontWeight: FontWeight.w900,
+              fontSize: 12,
+              color: AppColors.primary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ProductThumb(imageUrl: item?.imageUrl, size: 52, iconSize: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13,
+                      ),
+                    ),
+                    if (item != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        item.quantityLabel,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 12,
+                          color: palette.muted,
+                        ),
+                      ),
+                      Text(
+                        AppCurrency.of(item.price),
+                        style: TextStyle(
+                          color: palette.accent,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 12,
+                        ),
+                      ),
+                      if (item.hasOffer && item.listPrice != null)
+                        Text(
+                          AppCurrency.of(item.listPrice!),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: palette.muted,
+                            decoration: TextDecoration.lineThrough,
+                          ),
+                        ),
+                      if (item.barcode != null && item.barcode!.isNotEmpty)
+                        Text(
+                          item.barcode!,
+                          textDirection: TextDirection.ltr,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11,
+                            color: palette.muted,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+              if (stockText != null)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: (inStock ? AppColors.success : Colors.red)
+                        .withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'المخزون: $stockText',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 13,
+                      color: inStock ? AppColors.success : Colors.red,
+                    ),
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -229,9 +557,11 @@ class _SuggestionTile extends StatelessWidget {
     required this.busy,
     required this.enabled,
     required this.onSelect,
+    this.stock,
   });
 
   final AlternativeProduct product;
+  final num? stock;
   final bool busy;
   final bool enabled;
   final VoidCallback onSelect;
@@ -293,6 +623,15 @@ class _SuggestionTile extends StatelessWidget {
                       fontSize: 12,
                     ),
                   ),
+                  if (stock != null)
+                    Text(
+                      'المخزون: ${stock == stock!.roundToDouble() ? stock!.round() : stock}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 11,
+                        color: stock! > 0 ? AppColors.success : Colors.red,
+                      ),
+                    ),
                 ],
               ),
             ),

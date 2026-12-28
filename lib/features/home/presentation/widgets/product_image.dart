@@ -23,6 +23,9 @@ class ProductImage extends StatelessWidget {
     this.onLoadFailed,
     this.watermark = false,
     this.watermarkAlignment = Alignment.topRight,
+    this.memCacheWidth,
+    this.memCacheHeight,
+    this.filterQuality = FilterQuality.low,
   });
 
   /// Puts the loaded photo in a pure-white frame with the Safeer logo in the
@@ -46,6 +49,12 @@ class ProductImage extends StatelessWidget {
   /// Whether placeholders paint a neutral tint. Turn off where the image
   /// must stay transparent, e.g. when it flies into the cart.
   final bool placeholderBackground;
+
+  /// Optional decode cap. Search thumbnails pass 160 so a large photo is
+  /// never decoded at full resolution for a 65 px card.
+  final int? memCacheWidth;
+  final int? memCacheHeight;
+  final FilterQuality filterQuality;
 
   /// Widest a product photo is stored on disk: enough for the 280 px
   /// details view on a 3x screen, a fraction of a raw upload.
@@ -91,16 +100,18 @@ class ProductImage extends StatelessWidget {
             constraints.maxWidth.isFinite ? constraints.maxWidth : null;
         final height =
             constraints.maxHeight.isFinite ? constraints.maxHeight : null;
-        final memCacheWidth = width == null
-            ? null
-            : memCacheWidthFor(width, MediaQuery.devicePixelRatioOf(context));
+        final resolvedCacheWidth = memCacheWidth ??
+            (width == null
+                ? null
+                : memCacheWidthFor(width, MediaQuery.devicePixelRatioOf(context)));
 
         return CachedNetworkImage(
           imageUrl: url,
           fit: fit,
           width: width,
           height: height,
-          memCacheWidth: memCacheWidth,
+          memCacheWidth: resolvedCacheWidth,
+          memCacheHeight: memCacheHeight,
           maxWidthDiskCache: maxDiskWidth,
           alignment: alignment,
           fadeInDuration: fadeIn,
@@ -115,6 +126,7 @@ class ProductImage extends StatelessWidget {
                   fit: fit,
                   alignment: alignment,
                   gaplessPlayback: true,
+                  filterQuality: filterQuality,
                 ),
               ),
             );

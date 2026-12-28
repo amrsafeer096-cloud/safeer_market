@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/network/postgrest_helpers.dart';
@@ -10,6 +11,7 @@ import '../../domain/entities/category_page.dart';
 import '../../domain/main_categories.dart';
 import '../../domain/repositories/catalog_repository.dart';
 import '../../domain/similar_products_query.dart';
+import '../search_query_cache.dart';
 
 class SupabaseCatalogRepository implements CatalogRepository {
   SupabaseCatalogRepository(
@@ -76,22 +78,46 @@ class SupabaseCatalogRepository implements CatalogRepository {
   }
 
   @override
-  Future<List<Product>> searchProducts(String query) async {
+  Future<List<Product>> searchProducts(
+    String query, {
+    int limit = 20,
+    int offset = 0,
+  }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return [];
 
+    final cacheKey = SearchQueryCache.keyFor(
+      trimmed,
+      limit: limit,
+      offset: offset,
+      includeProductsWithoutImage: includeProductsWithoutImage,
+    );
+    final cached = SearchQueryCache.shared.get(cacheKey);
+    if (cached != null) {
+      if (kDebugMode) {
+        debugPrint(
+          '[SmartSearch] "$trimmed" -> ${cached.length} results in 0ms (cached: true)',
+        );
+      }
+      return cached;
+    }
+
+    final started = DateTime.now();
     try {
       final merged = <String, Product>{};
-      for (final variant in keyboardLayoutVariants(trimmed)) {
-        final rows = await _client.rpc(
-          'search_products_smart',
-          params: {
-            'p_query': variant,
-            'p_limit': 40,
-            'p_offset': 0,
-            'p_only_active': true,
-          },
-        );
+      final pages = await Future.wait([
+        for (final variant in keyboardLayoutVariants(trimmed))
+          _client.rpc(
+            'search_products_smart',
+            params: {
+              'p_query': variant,
+              'p_limit': limit,
+              'p_offset': offset,
+              'p_only_active': true,
+            },
+          ),
+      ]);
+      for (final rows in pages) {
         if (rows is! List) continue;
         for (final row in rows) {
           if (row is! Map) continue;
@@ -104,17 +130,37 @@ class SupabaseCatalogRepository implements CatalogRepository {
         for (final product in merged.values)
           if (includeProductsWithoutImage || product.hasValidImageUrl) product,
       ];
-      return _removeDuplicates(visible);
+      final results = _removeDuplicates(visible);
+      SearchQueryCache.shared.put(cacheKey, results);
+      if (kDebugMode) {
+        debugPrint(
+          '[SmartSearch] "$trimmed" -> ${results.length} results in '
+          '${DateTime.now().difference(started).inMilliseconds}ms (cached: false)',
+        );
+      }
+      return results;
     } on PostgrestException {
       // RPC missing or failing: keep customer search working with ilike.
     }
 
-    return _fallbackSearch(trimmed);
+    final fallback = await _fallbackSearch(trimmed, limit: limit, offset: offset);
+    SearchQueryCache.shared.put(cacheKey, fallback);
+    if (kDebugMode) {
+      debugPrint(
+        '[SmartSearch] "$trimmed" -> ${fallback.length} results in '
+        '${DateTime.now().difference(started).inMilliseconds}ms (cached: false)',
+      );
+    }
+    return fallback;
   }
 
   /// Used until `search_products_smart` is deployed. Expands synonyms and
   /// the other keyboard layout, then ranks locally.
-  Future<List<Product>> _fallbackSearch(String query) async {
+  Future<List<Product>> _fallbackSearch(
+    String query, {
+    required int limit,
+    required int offset,
+  }) async {
     final escaped = query
         .replaceAll(r'\', r'\\')
         .replaceAll('%', r'\%')
@@ -125,7 +171,7 @@ class SupabaseCatalogRepository implements CatalogRepository {
     }.where((needle) => needle.trim().isNotEmpty).take(8);
 
     final requests = <Future<List<Map<String, dynamic>>>>[
-      _products().inStock().ilike('barcode', escaped).limit(40),
+      _products().inStock().ilike('barcode', escaped).limit(limit),
     ];
     for (final needle in needles) {
       final safe = needle
@@ -133,14 +179,16 @@ class SupabaseCatalogRepository implements CatalogRepository {
           .replaceAll('%', r'\%')
           .replaceAll('_', r'\_');
       requests.add(
-        _products().inStock().ilike('name', '%$safe%').order('name').limit(40),
+        _products().inStock().ilike('name', '%$safe%').order('name').limit(limit),
       );
     }
     final pages = await Future.wait(requests);
     final raw = [for (final page in pages) ...page];
     final products = _removeDuplicates(raw.map(ProductModel.fromJson).toList());
     final ranked = ProductSearch.filter(products, query);
-    return ranked.isEmpty ? products : ranked;
+    final page = ranked.isEmpty ? products : ranked;
+    if (offset <= 0) return page.take(limit).toList();
+    return page.skip(offset).take(limit).toList();
   }
 
   /// Barcode lookup that may return OOS rows — used only to show

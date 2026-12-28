@@ -1,7 +1,6 @@
 import '../../../home/domain/entities/product.dart';
 import '../category_filter.dart';
 import '../entities/category_page.dart';
-import '../product_search.dart';
 import '../similar_products_query.dart';
 
 abstract class CatalogRepository {
@@ -15,7 +14,11 @@ abstract class CatalogRepository {
 
   /// Products whose barcode equals [query] or whose name contains it,
   /// case-insensitively. Customer implementations return **in-stock only**.
-  Future<List<Product>> searchProducts(String query);
+  Future<List<Product>> searchProducts(
+    String query, {
+    int limit = 20,
+    int offset = 0,
+  });
 
   /// Exact barcode match including out-of-stock — message-only, never listed.
   Future<Product?> lookupBarcodeAnyStock(String barcode);

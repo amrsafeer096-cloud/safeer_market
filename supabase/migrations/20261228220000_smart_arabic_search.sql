@@ -77,7 +77,7 @@ BEGIN
       NEW.name,
       NEW.barcode,
       NEW.category,
-      NEW.sub_category,
+      NEW.subcategory,
       NEW.pos_item_ean
     )
   );
@@ -102,7 +102,7 @@ $trg$;
 -- Backfill only rows the new column has not filled yet.
 UPDATE public.products
 SET search_norm = public.normalize_arabic_search(
-  concat_ws(' ', name, barcode, category, sub_category, pos_item_ean)
+  concat_ws(' ', name, barcode, category, subcategory, pos_item_ean)
 )
 WHERE search_norm IS NULL;
 

@@ -22,6 +22,10 @@ void main() {
       OrderVoiceAnnouncementFormatter.itemAdded(actor: 'سارة'),
       'إضافة صنف، بواسطة سارة',
     );
+    expect(
+      OrderVoiceAnnouncementFormatter.substituteRejected(actor: 'منى حسن'),
+      'رفض البديل، إحضار الصنف الأصلي، بواسطة منى حسن',
+    );
   });
 
   test('preparer hears only their own order updates', () {

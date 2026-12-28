@@ -227,7 +227,11 @@ class FakeCatalogRepository implements CatalogRepository {
 
   /// In-stock products so tests match the customer search contract.
   @override
-  Future<List<Product>> searchProducts(String query) async {
+  Future<List<Product>> searchProducts(
+    String query, {
+    int limit = 20,
+    int offset = 0,
+  }) async {
     searches.add(query);
     return [for (final p in _all) if (p.inStock) p];
   }

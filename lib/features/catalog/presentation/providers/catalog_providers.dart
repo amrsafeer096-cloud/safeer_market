@@ -6,6 +6,7 @@ import '../../../home/presentation/providers/product_visibility_provider.dart';
 import '../../../home/presentation/providers/products_providers.dart';
 import '../../../favorites/presentation/providers/favorites_providers.dart';
 import '../../data/repositories/supabase_catalog_repository.dart';
+import '../../data/search_query_cache.dart';
 import '../../data/repositories/supabase_product_image_repository.dart';
 import 'category_providers.dart';
 import '../../domain/product_search.dart';
@@ -40,6 +41,7 @@ void refreshAfterImageChange(
     ..invalidate(productSearchProvider)
     ..invalidate(similarProductsProvider)
     ..invalidate(favoriteProductsProvider);
+  SearchQueryCache.shared.clear();
 }
 
 final catalogRepositoryProvider = Provider<CatalogRepository>((ref) {
@@ -56,11 +58,14 @@ final productSearchProvider = FutureProvider.autoDispose
   final trimmed = query.trim();
   if (trimmed.isEmpty) return const [];
   final includeWithoutImage = ref.watch(showProductsWithoutImageProvider);
-  final products =
-      await ref.watch(catalogRepositoryProvider).searchProducts(trimmed);
+  final repository = ref.watch(catalogRepositoryProvider);
+  final products = await repository.searchProducts(trimmed, limit: 40);
   final visible = includeWithoutImage
       ? products.withImageUnless(true)
       : products.availableFor(includeWithoutImage: false);
+  // Fake catalogs return the unfiltered in-stock list. The live RPC already
+  // returns ranked matches, including synonym hits the client must keep.
+  if (repository is SupabaseCatalogRepository) return visible;
   return ProductSearch.filter(visible, trimmed);
 });
 

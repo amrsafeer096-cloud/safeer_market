@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:add_to_cart_animation/add_to_cart_animation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -16,8 +17,11 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../cart/domain/weight_options.dart'; // تم إضافة مكتبة الأوزان
 import '../../../cart/presentation/providers/cart_providers.dart';
 import '../../../cart/presentation/widgets/cart_feedback.dart';
+import '../../../catalog/data/repositories/supabase_catalog_repository.dart';
+import '../../../catalog/data/search_query_cache.dart';
 import '../../../catalog/domain/product_search.dart';
 import '../../../catalog/presentation/providers/catalog_providers.dart';
+import '../../domain/search_request_gate.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../../home/presentation/providers/products_providers.dart';
 import '../../../home/presentation/providers/product_visibility_provider.dart';
@@ -42,7 +46,8 @@ class SearchScreen extends ConsumerStatefulWidget {
   /// Opens the barcode scanner as soon as the screen appears.
   final bool scanOnOpen;
 
-  static const debounce = Duration(milliseconds: 300);
+  static const debounce = Duration(milliseconds: 240);
+  static const pageSize = 20;
 
   /// Arabic search terms, matched against Arabic product names.
   static const suggestions = ['لبن', 'جبنة', 'أرز', 'زيت', 'سكر', 'شاي'];
@@ -63,14 +68,22 @@ class SearchScreen extends ConsumerStatefulWidget {
 
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   final _controller = TextEditingController();
+  final _scroll = ScrollController();
+  final _gate = SearchRequestGate();
+  final _query = ValueNotifier<String>('');
+  final _results = ValueNotifier<List<Product>>(const []);
+  final _loading = ValueNotifier<bool>(false);
+  final _loadingMore = ValueNotifier<bool>(false);
+  final _failed = ValueNotifier<bool>(false);
   Timer? _debounce;
-  String _query = '';
   bool _isBarcode = false;
+  bool _hasMore = false;
   List<Product> _lastResults = const [];
 
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_onScroll);
     if (widget.scanOnOpen) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _scanBarcode();
@@ -81,7 +94,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _scroll.dispose();
     _controller.dispose();
+    _query.dispose();
+    _results.dispose();
+    _loading.dispose();
+    _loadingMore.dispose();
+    _failed.dispose();
     super.dispose();
   }
 
@@ -89,31 +108,138 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _debounce?.cancel();
     final query = text.trim();
     if (query.isEmpty) {
-      setState(() {
-        _query = '';
-        _isBarcode = false;
-      });
+      _gate.begin();
+      _isBarcode = false;
+      _hasMore = false;
+      _lastResults = const [];
+      _query.value = '';
+      _results.value = const [];
+      _loading.value = false;
+      _failed.value = false;
       return;
     }
+    // One non-digit letter waits for a second character unless the user submits.
+    if (query.length < 2 && !_isNumeric(query)) return;
     _debounce = Timer(SearchScreen.debounce, () {
-      if (mounted) {
-        setState(() {
-          _query = query;
-          _isBarcode = false;
-        });
-      }
+      if (mounted) _search(query, updateField: false);
     });
   }
 
-  void _search(String text, {bool isBarcode = false}) {
-    _controller
-      ..text = text
-      ..selection = TextSelection.collapsed(offset: text.length);
+  void _search(String text, {bool isBarcode = false, bool updateField = true}) {
+    if (updateField) {
+      _controller
+        ..text = text
+        ..selection = TextSelection.collapsed(offset: text.length);
+    }
     _debounce?.cancel();
-    setState(() {
-      _query = text.trim();
-      _isBarcode = isBarcode;
-    });
+    final query = text.trim();
+    _isBarcode = isBarcode;
+    if (query.isEmpty) {
+      _onChanged('');
+      return;
+    }
+    _query.value = query;
+    _failed.value = false;
+    unawaited(_runSearch(query));
+  }
+
+  bool _isNumeric(String query) => RegExp(r'^[0-9٠-٩]+$').hasMatch(query);
+
+  Future<void> _runSearch(String query, {bool append = false}) async {
+    final seq = append ? _gate.current : _gate.begin();
+    final repository = ref.read(catalogRepositoryProvider);
+    final includeWithoutImage = ref.read(showProductsWithoutImageProvider);
+    final offset = append ? _results.value.length : 0;
+    final cacheKey = SearchQueryCache.keyFor(
+      query,
+      limit: SearchScreen.pageSize,
+      offset: offset,
+      includeProductsWithoutImage: includeWithoutImage,
+    );
+
+    if (!append) {
+      final cached = SearchQueryCache.shared.get(cacheKey);
+      if (cached != null) {
+        final shown = _visibleMatches(cached, query, repository);
+        _lastResults = shown;
+        _results.value = shown;
+        _hasMore = cached.length >= SearchScreen.pageSize;
+        _loading.value = false;
+        return;
+      }
+      final preview = _prefixPreview(query);
+      if (preview.isNotEmpty) _results.value = preview;
+      _loading.value = true;
+    } else {
+      if (_loadingMore.value || !_hasMore) return;
+      _loadingMore.value = true;
+    }
+
+    try {
+      final page = await repository.searchProducts(
+        query,
+        limit: SearchScreen.pageSize,
+        offset: offset,
+      );
+      if (!mounted || !_gate.isCurrent(seq)) return;
+      final shown = _visibleMatches(page, query, repository);
+      final previousCount = _results.value.length;
+      final merged = append
+          ? _dedupe([..._results.value, ...shown])
+          : shown;
+      _lastResults = merged;
+      _results.value = merged;
+      _hasMore = page.length >= SearchScreen.pageSize &&
+          (!append || merged.length > previousCount);
+      _failed.value = false;
+    } catch (_) {
+      if (!mounted || !_gate.isCurrent(seq)) return;
+      if (!append && _results.value.isEmpty) _failed.value = true;
+    } finally {
+      if (mounted && _gate.isCurrent(seq)) {
+        _loading.value = false;
+        _loadingMore.value = false;
+      }
+    }
+  }
+
+  List<Product> _visibleMatches(
+    List<Product> page,
+    String query,
+    Object repository,
+  ) {
+    final includeWithoutImage = ref.read(showProductsWithoutImageProvider);
+    final visible = includeWithoutImage
+        ? page
+        : [
+            for (final product in page)
+              if (product.inStock && product.hasValidImageUrl) product,
+          ];
+    // The live RPC already ranked synonym and typo hits. Local fakes return
+    // the raw catalog, so those still need the shared matcher.
+    if (repository is SupabaseCatalogRepository) return visible;
+    return ProductSearch.filter(visible, query);
+  }
+
+  List<Product> _prefixPreview(String query) {
+    if (_lastResults.isEmpty || _lastResults.length > 100) return const [];
+    return ProductSearch.filter(_lastResults, query);
+  }
+
+  List<Product> _dedupe(List<Product> products) {
+    final seen = <String>{};
+    return [
+      for (final product in products)
+        if (seen.add(product.id)) product,
+    ];
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients || _query.value.isEmpty) return;
+    if (_scroll.position.pixels < _scroll.position.maxScrollExtent - 320) {
+      return;
+    }
+    unawaited(_runSearch(_query.value, append: true));
   }
 
   Future<void> _scanBarcode() async {
@@ -145,16 +271,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     AppSoundService.instance.playBeep();
   }
 
-  List<Product> _localMatches() {
-    // Only what is already in memory: reading productsProvider here would
-    // pull the whole catalog down just to pre-fill a search.
-    final loaded = [
+  List<Product> _localMatches(String query) {
+    // Only small lists already on screen. Never scan the full catalog.
+    final loaded = <Product>[
       ..._lastResults,
       ...?ref.read(featuredProductsProvider).valueOrNull,
-      if (ref.exists(productsProvider))
-        ...?ref.read(productsProvider).valueOrNull,
     ];
-    return ProductSearch.filter(loaded, _query);
+    if (loaded.length > 100) {
+      return ProductSearch.filter(loaded.take(100), query);
+    }
+    return ProductSearch.filter(loaded, query);
   }
 
   void _showScanError(String message) {
@@ -176,97 +302,122 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           onClear: () => _search(''),
           onScan: _scanBarcode,
         ),
-        Expanded(child: _buildBody()),
+        Expanded(
+          child: ValueListenableBuilder<String>(
+            valueListenable: _query,
+            builder: (context, query, _) => _buildBody(query),
+          ),
+        ),
       ],
     );
   }
 
-  Widget _buildBody() {
+  Widget _buildBody(String query) {
     final l10n = AppLocalizations.of(context)!;
-    if (_query.isEmpty) {
-      _lastResults = const [];
+    if (query.isEmpty) {
       return _SearchIntro(onSuggestionTap: _search);
     }
 
-    final provider = productSearchProvider(_query);
-    final resultsAsync = ref.watch(provider);
-    if (resultsAsync.hasError && !resultsAsync.isLoading) {
-      return _SearchMessage(
-        icon: Icons.wifi_off_rounded,
-        message: l10n.searchFailedCheckConnection,
-        actionLabel: l10n.retry,
-        onAction: () => ref.invalidate(provider),
-      );
-    }
+    return ValueListenableBuilder<bool>(
+      valueListenable: _failed,
+      builder: (context, failed, _) {
+        return ValueListenableBuilder<bool>(
+          valueListenable: _loading,
+          builder: (context, loading, _) {
+            return ValueListenableBuilder<List<Product>>(
+              valueListenable: _results,
+              builder: (context, rawResults, _) {
+                if (failed && rawResults.isEmpty && !loading) {
+                  return _SearchMessage(
+                    icon: Icons.wifi_off_rounded,
+                    message: l10n.searchFailedCheckConnection,
+                    actionLabel: l10n.retry,
+                    onAction: () => _search(query, updateField: false),
+                  );
+                }
 
-    if (resultsAsync.valueOrNull case final results?) _lastResults = results;
-    final matches = resultsAsync.valueOrNull ?? _localMatches();
-    final results = shownProducts(ref, matches.available);
-    final loading = resultsAsync.isLoading;
+                final matches =
+                    rawResults.isNotEmpty ? rawResults : _localMatches(query);
+                final results = shownProducts(ref, matches.available);
 
-    if (results.isEmpty && _isBarcode) {
-      // In-stock search missed: probe any stock for «غير متوفر» only
-      // (product is never shown as a card).
-      final anyStock = ref.watch(barcodeAnyStockProvider(_query)).valueOrNull;
-      if (anyStock != null && !anyStock.inStock) {
-        return _SearchMessage(
-          icon: Icons.remove_shopping_cart_outlined,
-          message: l10n.productUnavailableNow,
-          hint: anyStock.name,
-          actionLabel: l10n.scanAnotherProduct,
-          onAction: _scanBarcode,
+                if (results.isEmpty && _isBarcode) {
+                  final anyStock =
+                      ref.watch(barcodeAnyStockProvider(query)).valueOrNull;
+                  if (anyStock != null && !anyStock.inStock) {
+                    return _SearchMessage(
+                      icon: Icons.remove_shopping_cart_outlined,
+                      message: l10n.productUnavailableNow,
+                      hint: anyStock.name,
+                      actionLabel: l10n.scanAnotherProduct,
+                      onAction: _scanBarcode,
+                    );
+                  }
+                  if (!loading && anyStock == null) {
+                    return _SearchMessage(
+                      icon: Icons.search_off_rounded,
+                      message: l10n.noProductWithBarcode(query),
+                      hint: l10n.productMayBeUnavailable,
+                      actionLabel: l10n.scanAgain,
+                      onAction: _scanBarcode,
+                    );
+                  }
+                }
+
+                if (!loading && results.isEmpty) {
+                  return _SearchMessage(
+                    icon: Icons.search_off_rounded,
+                    message: l10n.noSearchResultsFor(query),
+                    hint: l10n.searchTryAnotherWord,
+                  );
+                }
+
+                return Column(
+                  children: [
+                    SizedBox(
+                      height: 3,
+                      child: loading ? const LinearProgressIndicator() : null,
+                    ),
+                    if (!loading)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Text(
+                            l10n.searchResultsCount('${results.length}', query),
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: context.palette.muted,
+                            ),
+                          ),
+                        ),
+                      ),
+                    Expanded(
+                      child: ListView.separated(
+                        controller: _scroll,
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(300),
+                        addAutomaticKeepAlives: false,
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        itemCount: results.length,
+                        separatorBuilder: (context, index) =>
+                            const SizedBox(height: 10),
+                        itemBuilder: (context, index) => RepaintBoundary(
+                          child: _SearchResultTile(
+                            product: results[index],
+                            query: query,
+                            onFlyToCart: widget.onFlyToCart,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            );
+          },
         );
-      }
-      if (!loading && anyStock == null) {
-        return _SearchMessage(
-          icon: Icons.search_off_rounded,
-          message: l10n.noProductWithBarcode(_query),
-          hint: l10n.productMayBeUnavailable,
-          actionLabel: l10n.scanAgain,
-          onAction: _scanBarcode,
-        );
-      }
-    }
-
-    if (!loading && results.isEmpty) {
-      return _SearchMessage(
-        icon: Icons.search_off_rounded,
-        message: l10n.noSearchResultsFor(_query),
-        hint: l10n.searchTryAnotherWord,
-      );
-    }
-
-    return Column(
-      children: [
-        SizedBox(
-          height: 3,
-          child: loading ? const LinearProgressIndicator() : null,
-        ),
-        if (!loading)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: Text(
-                l10n.searchResultsCount('${results.length}', _query),
-                style: TextStyle(fontSize: 13, color: context.palette.muted),
-              ),
-            ),
-          ),
-        Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            itemCount: results.length,
-            separatorBuilder: (context, index) => const SizedBox(height: 10),
-            itemBuilder: (context, index) => _SearchResultTile(
-              product: results[index],
-              query: _query,
-              onFlyToCart: widget.onFlyToCart,
-            ),
-          ),
-        ),
-      ],
+      },
     );
   }
 }
@@ -546,6 +697,8 @@ class _SearchResultTileState extends ConsumerState<_SearchResultTile> {
 
     return Material(
       color: palette.card,
+      elevation: 0,
+      shadowColor: Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: missingImage
@@ -596,6 +749,9 @@ class _SearchResultTileState extends ConsumerState<_SearchResultTile> {
                             fit: BoxFit.contain,
                             padding: const EdgeInsets.all(4),
                             placeholderBackground: false,
+                            memCacheWidth: 160,
+                            memCacheHeight: 160,
+                            filterQuality: FilterQuality.low,
                             onLoadFailed: (_) => brokenImages.report(product),
                           ),
                         ),

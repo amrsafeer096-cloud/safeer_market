@@ -34,7 +34,11 @@ class _PendingCatalogRepository extends FakeCatalogRepository {
   _PendingCatalogRepository({super.products});
 
   @override
-  Future<List<Product>> searchProducts(String query) =>
+  Future<List<Product>> searchProducts(
+    String query, {
+    int limit = 20,
+    int offset = 0,
+  }) =>
       Completer<List<Product>>().future;
 }
 

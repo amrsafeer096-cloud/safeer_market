@@ -20,7 +20,8 @@ class ProductModel {
       description: _parseText(json['description']),
       categoryId: _parseText(json['category_id']?.toString()),
       category: _parseText(json['category']),
-      subCategory: _parseText(json['sub_category']),
+      subCategory: _parseText(json['subcategory']) ??
+          _parseText(json['sub_category']),
       stockQuantity: _parseInt(json['stock_quantity']) ?? 0,
       barcode: _parseText(json['barcode']?.toString()),
       discountPrice: _parseNumber(json['discount_price']),

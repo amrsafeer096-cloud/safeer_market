@@ -6,9 +6,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/backend/hub_backend.dart';
 import '../../../../core/theme/app_palette.dart';
+import '../../../../core/widgets/top_countdown_notification.dart';
 import '../../../../services/order_voice_announcement_formatter.dart';
 import '../../../../services/voice_notification_service.dart';
 import '../../data/order_action_log_service.dart';
+import '../providers/admin_providers.dart';
+import '../providers/order_alternatives_providers.dart';
 import '../providers/staff_session_providers.dart';
 import '../screens/unified_dashboard_screen.dart';
 
@@ -550,6 +553,10 @@ class _OrderVoiceListenerState extends ConsumerState<OrderVoiceListener> {
     if (id.isEmpty || orderId.isEmpty) return;
     final key = '$id:$status';
     if (!_seenAlternatives.add(key)) return;
+    ref.invalidate(pendingAlternativeOrderIdsProvider);
+    ref.invalidate(orderAlternativesProvider(orderId));
+    ref.invalidate(pendingOrderAlternativesProvider(orderId));
+    ref.invalidate(adminOrderItemsProvider(orderId));
     if (OrderVoiceSelfActions.recent(orderId)) return;
     final orders = ref.read(liveOrdersProvider).valueOrNull ?? const [];
     Map<String, dynamic>? order;
@@ -562,13 +569,25 @@ class _OrderVoiceListenerState extends ConsumerState<OrderVoiceListener> {
     final kind = switch (status) {
       'pending' => OrderVoiceKind.itemSubstituted,
       'selected' => OrderVoiceKind.itemSubstituted,
-      'removed' || 'rejected' => OrderVoiceKind.itemCancelled,
+      'rejected' => OrderVoiceKind.substituteRejected,
+      'removed' => OrderVoiceKind.itemCancelled,
       _ => null,
     };
     if (kind == null) return;
     final actor = status == 'pending'
         ? (order?['preparer_name']?.toString())
         : (order?['taker_name']?.toString());
+    if (status == 'rejected') {
+      final itemId = '${row['original_order_item_id'] ?? ''}';
+      if (itemId.isNotEmpty) {
+        ref.read(originalItemRequiredProvider.notifier).update(
+              (state) => {...state, itemId: DateTime.now()},
+            );
+      }
+      // Voice and the top alert come from the action log, which carries
+      // the receiver's name. The status row only marks the original item.
+      return;
+    }
     _speak(OrderVoiceEvent(
       key: 'alt:$key',
       orderId: orderId,
@@ -579,6 +598,25 @@ class _OrderVoiceListenerState extends ConsumerState<OrderVoiceListener> {
       orderNum: order == null
           ? orderId
           : OrderVoiceAnnouncementFormatter.shortOrderNumber(order),
+    ));
+  }
+
+  void _showSubstituteRejectedAlert({
+    required Map<String, dynamic>? order,
+    required String productName,
+    required String? actorName,
+  }) {
+    final staff = ref.read(staffSessionProvider);
+    if (staff == null || !staff.isPreparer) return;
+    final assigned = '${order?['preparer_name'] ?? ''}'.trim();
+    if (assigned.isNotEmpty && assigned != staff.name.trim()) return;
+    final item = productName.trim().isEmpty ? 'الصنف الأصلي' : productName.trim();
+    final actor = (actorName ?? '').trim();
+    final by = actor.isEmpty ? '' : ' (بواسطة $actor)';
+    unawaited(TopCountdownNotification.show(
+      context,
+      title: 'تم رفض البديل',
+      message: 'تم رفض البديل — يرجى إحضار الصنف الأصلي: $item$by',
     ));
   }
 
@@ -605,6 +643,29 @@ class _OrderVoiceListenerState extends ConsumerState<OrderVoiceListener> {
     final num = order == null
         ? log.orderId
         : OrderVoiceAnnouncementFormatter.shortOrderNumber(order);
+    if (log.actionType == OrderActionType.rejectSubstitute) {
+      final itemId = log.previousValue ?? '';
+      if (itemId.isNotEmpty) {
+        ref.read(originalItemRequiredProvider.notifier).update(
+              (state) => {...state, itemId: DateTime.now()},
+            );
+      }
+      _showSubstituteRejectedAlert(
+        order: order,
+        productName: log.newValue ?? '',
+        actorName: log.actorName,
+      );
+      _speak(OrderVoiceEvent(
+        key: 'reject-sub:${log.id}',
+        orderId: log.orderId,
+        kind: OrderVoiceKind.substituteRejected,
+        actorName: log.actorName,
+        actorStaffId: log.actorStaffId,
+        preparerName: order?['preparer_name']?.toString(),
+        orderNum: num,
+      ));
+      return;
+    }
     if (log.actionType == OrderActionType.changePreparer) {
       _speak(OrderVoiceEvent(
         key: 'reassign:${log.orderId}:${log.newValue}',
