@@ -12,12 +12,16 @@ class CashierCustomerQrCard extends StatefulWidget {
     required this.orderId,
     this.customerName,
     this.customerCode,
+    this.paymentMethod,
     this.loadReceipt,
   });
 
   final String orderId;
   final String? customerName;
   final String? customerCode;
+
+  /// `orders.payment_method`; falls back to the loaded receipt's value.
+  final String? paymentMethod;
 
   /// Defaults to [fetchPrepReceipt], the same loader «طباعة الإيصال» uses.
   final Future<PrepReceipt> Function(String orderId)? loadReceipt;
@@ -81,6 +85,13 @@ class _CashierCustomerQrCardState extends State<CashierCustomerQrCard> {
     return null;
   }
 
+  String? get _payment {
+    final passed = widget.paymentMethod?.trim();
+    if (passed != null && passed.isNotEmpty) return passed;
+    final loaded = _receipt?.paymentMethod?.trim();
+    return loaded == null || loaded.isEmpty ? null : loaded;
+  }
+
   Future<void> _copy(String value) async {
     await Clipboard.setData(ClipboardData(text: value));
     if (!mounted) return;
@@ -96,11 +107,12 @@ class _CashierCustomerQrCardState extends State<CashierCustomerQrCard> {
     final payload = _payload;
     if (payload.isEmpty) return;
     final name = (_receipt?.customerName ?? widget.customerName ?? '').trim();
+    final payment = _payment;
     showDialog<void>(
       context: context,
       builder: (ctx) => Dialog(
         backgroundColor: Colors.white,
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -117,6 +129,14 @@ class _CashierCustomerQrCardState extends State<CashierCustomerQrCard> {
                   child: _cashierQr(payload, 250),
                 ),
               ),
+              if (payment != null) ...[
+                const SizedBox(height: 6),
+                CashierPaymentBadge(
+                  key: const Key('cashier-qr-payment-dialog'),
+                  method: payment,
+                  large: true,
+                ),
+              ],
               if (name.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Text(name, style: const TextStyle(fontWeight: FontWeight.w800)),
@@ -160,6 +180,7 @@ class _CashierCustomerQrCardState extends State<CashierCustomerQrCard> {
       );
     }
     final code = _code;
+    final payment = _payment;
     return Container(
       key: const Key('cashier-customer-qr-card'),
       margin: const EdgeInsets.only(bottom: 12),
@@ -215,6 +236,13 @@ class _CashierCustomerQrCardState extends State<CashierCustomerQrCard> {
                     ],
                   ),
                 ],
+                if (payment != null) ...[
+                  const SizedBox(height: 4),
+                  CashierPaymentBadge(
+                    key: const Key('cashier-qr-payment'),
+                    method: payment,
+                  ),
+                ],
                 const SizedBox(height: 4),
                 const Text(
                   'اضغط على الكود لتكبيره للمسح',
@@ -225,6 +253,70 @@ class _CashierCustomerQrCardState extends State<CashierCustomerQrCard> {
                   ),
                 ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// High-contrast payment method shown with the cashier QR.
+class CashierPaymentBadge extends StatelessWidget {
+  const CashierPaymentBadge({
+    super.key,
+    required this.method,
+    this.large = false,
+  });
+
+  final String method;
+  final bool large;
+
+  static (String, Color, IconData) styleOf(String method) =>
+      switch (method.trim().toLowerCase()) {
+        'cash' || 'cash_on_delivery' =>
+          ('كاش عند الاستلام', const Color(0xFF166534), Icons.payments_rounded),
+        'visa_on_delivery' =>
+          ('فيزا عند الاستلام', const Color(0xFF1D4ED8), Icons.credit_card_rounded),
+        'card' || 'visa' || 'online' =>
+          ('دفع أونلاين (فيزا)', const Color(0xFF0F766E), Icons.language_rounded),
+        'instapay' =>
+          ('إنستا باي', const Color(0xFF6B21A8), Icons.bolt_rounded),
+        'wallet' || 'fawry' => (
+            'فوري / محفظة',
+            const Color(0xFFB45309),
+            Icons.account_balance_wallet_rounded
+          ),
+        'paid_in_store' =>
+          ('مدفوع في المحل', const Color(0xFF334155), Icons.storefront_rounded),
+        final other => (other, const Color(0xFF334155), Icons.payment_rounded),
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, color, icon) = styleOf(method);
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: large ? 16 : 10,
+        vertical: large ? 10 : 6,
+      ),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(large ? 12 : 20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: Colors.white, size: large ? 26 : 18),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              'طريقة الدفع: $label',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w900,
+                fontSize: large ? 19 : 13.5,
+              ),
             ),
           ),
         ],

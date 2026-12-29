@@ -13,6 +13,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/backend/hub_backend.dart';
 import '../../../../core/web/web_file_download.dart';
+import '../../data/order_fujitsu_invoice_service.dart';
 
 // «استخراج فاتورة السيستم» — the exact finalized Fujitsu cashier receipt.
 // Model, 80mm preview widget and 80mm PDF builder live together here so the
@@ -267,6 +268,7 @@ String _money(num v) => v.toStringAsFixed(2);
 Future<FujitsuSystemReceipt?> fetchFujitsuSystemReceipt(String orderId) async {
   final hub = HubApi.instance;
   Object? hubError;
+  var hubRejected = false;
   if (hub.usable) {
     try {
       final raw = await hub.get('/api/orders/$orderId/system-receipt');
@@ -274,20 +276,45 @@ Future<FujitsuSystemReceipt?> fetchFujitsuSystemReceipt(String orderId) async {
         return FujitsuSystemReceipt.fromJson(Map<String, dynamic>.from(raw));
       }
       if (hub.cloudKnownOffline) return null;
+      if (raw is Map && raw['reason'] == 'not_posted_yet') hubRejected = true;
     } catch (error) {
       if (hub.cloudKnownOffline) rethrow;
       hubError = error;
     }
   }
   try {
-    final row = await Supabase.instance.client
+    final client = Supabase.instance.client;
+    final row = await client
         .from('orders')
-        .select('pos_receipt_snapshot')
+        .select('fujitsu_invoice_code, pos_receipt_snapshot')
         .eq('id', orderId)
         .maybeSingle();
+    final code = _str(row?['fujitsu_invoice_code']);
+    if (code == null) return null;
+    bool usable(Object? snap) =>
+        snap is Map &&
+        snap['ready'] == true &&
+        (_str(snap['invoice_code']) ?? code) == code;
     final snap = row?['pos_receipt_snapshot'];
-    if (snap is Map && snap['ready'] == true) {
+    if (usable(snap) && (snap as Map)['finalized'] == true) {
       return FujitsuSystemReceipt.fromJson(Map<String, dynamic>.from(snap));
+    }
+    try {
+      final stored = await client
+          .from('order_fujitsu_invoices')
+          .select('receipt, match_status')
+          .eq('order_id', orderId)
+          .maybeSingle();
+      final receipt = stored?['receipt'];
+      if (stored?['match_status'] != 'unlinked' && usable(receipt)) {
+        return FujitsuSystemReceipt.fromJson(
+            Map<String, dynamic>.from(receipt as Map));
+      }
+    } catch (_) {
+      // Table not migrated yet.
+    }
+    if (usable(snap) && !hubRejected) {
+      return FujitsuSystemReceipt.fromJson(Map<String, dynamic>.from(snap as Map));
     }
     return null;
   } catch (error) {
@@ -335,7 +362,16 @@ class _FujitsuSystemReceiptDialogState
       _error = null;
     });
     try {
-      final receipt = await fetchFujitsuSystemReceipt(widget.orderId);
+      var receipt = await fetchFujitsuSystemReceipt(widget.orderId);
+      if (receipt == null) {
+        // Older links may predate the stored snapshot.
+        try {
+          final pulled = await refreshOrderInvoice(widget.orderId);
+          if (pulled.linked) {
+            receipt = await fetchFujitsuSystemReceipt(widget.orderId);
+          }
+        } catch (_) {}
+      }
       if (!mounted) return;
       setState(() {
         _receipt = receipt;

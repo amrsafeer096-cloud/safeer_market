@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_palette.dart';
+import '../../../admin/data/order_activity_log_service.dart';
 import '../../../admin/domain/phone_order.dart';
 import '../../../admin/domain/product_search_filter.dart';
 import '../../../admin/presentation/providers/phone_order_providers.dart';
@@ -68,6 +69,7 @@ class EditOrderSheet extends ConsumerStatefulWidget {
 class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
   final _search = TextEditingController();
   final _lines = <OrderEditLine>[];
+  List<OrderEditLine> _originalLines = const [];
   var _loading = true;
   var _saving = false;
   var _lockHeld = false;
@@ -159,6 +161,7 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
         _lines
           ..clear()
           ..addAll(items);
+        _originalLines = [for (final line in items) line.copyWith()];
         _itemsSignature = _signatureOf(_lines);
         _originalPayment = payment;
         _payment = payment;
@@ -649,6 +652,13 @@ class _EditOrderSheetState extends ConsumerState<EditOrderSheet> {
           lines: _lines,
           paymentMethod: _paymentChanged ? _payment : null,
         );
+        if (widget.startedBy != 'customer' && mounted) {
+          unawaited(logOrderActivity(
+            widget.orderId,
+            diffOrderEdit(_originalLines, _lines),
+            staff: ref.read(staffSessionProvider),
+          ));
+        }
       }
       _lockHeld = false;
       if (!mounted) return;

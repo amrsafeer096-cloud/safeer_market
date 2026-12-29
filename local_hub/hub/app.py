@@ -41,6 +41,7 @@ from .bridge_host import BridgeHost
 from .cloud import Cloud
 from .config import Settings, load_settings
 from .db import HubDB, utc_now_iso
+from . import order_extras
 from .orders_service import OrderError, OrdersService
 from .outbox import OutboxWorker
 from .pull import Mirror
@@ -844,7 +845,12 @@ def api_order_comparison(
     otherwise the bridge's stored snapshot is returned.
     """
     h = hub()
-    order = h.orders.get_order(order_id)
+    order = _order_any_age(h, order_id)
+    stored = order_extras.order_invoice(h.db, order_id)
+    receipt = order.get("pos_receipt_snapshot")
+    comparison = (stored or {}).get("comparison") or (
+        receipt.get("comparison") if isinstance(receipt, dict) else None
+    )
     result: dict[str, Any] = {
         "order_id": order_id,
         "invoice_code": order.get("fujitsu_invoice_code"),
@@ -852,6 +858,7 @@ def api_order_comparison(
         "invoice_items": order.get("fujitsu_invoice_items") or [],
         "invoice_has_mismatch": order.get("invoice_has_mismatch"),
         "invoice_mismatch_count": order.get("invoice_mismatch_count"),
+        "comparison": comparison,
         "order_items": h.orders.order_items(order_id),
         "source": "snapshot",
     }
@@ -881,24 +888,186 @@ def api_order_system_receipt(
     unreachable.
     """
     h = hub()
-    order = h.orders.get_order(order_id)
+    order = _order_any_age(h, order_id)
     code = str(order.get("fujitsu_invoice_code") or "").strip()
     if not code:
         return {"ready": False, "reason": "not_posted_yet"}
     cached = order.get("pos_receipt_snapshot")
+    stored = order_extras.order_invoice(h.db, order_id)
+    if stored and stored.get("invoice_code") == code and isinstance(stored.get("receipt"), dict):
+        cached = stored["receipt"]
+    usable = (
+        isinstance(cached, dict)
+        and cached.get("ready")
+        and str(cached.get("invoice_code") or code).strip() == code
+    )
+    if usable and cached.get("finalized"):
+        return {**cached, "source": "snapshot"}
     try:
         fresh = h.bridge.live_system_receipt(order)
     except Exception as exc:
-        if isinstance(cached, dict) and cached.get("ready"):
+        if usable:
             return {**cached, "source": "snapshot"}
         return {"ready": False, "reason": "pos_unreachable", "error": str(exc)[:300]}
     if fresh is not None:
         return {**fresh, "source": "fujitsu_live"}
-    if isinstance(cached, dict) and cached.get("ready"):
-        return {**cached, "source": "snapshot"}
     if h.bridge.fujitsu_online is False:
+        if usable:
+            return {**cached, "source": "snapshot"}
         return {"ready": False, "reason": "pos_unreachable"}
     return {"ready": False, "reason": "not_posted_yet"}
+
+
+def _order_any_age(h: Hub, order_id: str) -> dict[str, Any]:
+    """Mirrored order, pulling older report orders from the cloud once."""
+    try:
+        return h.orders.get_order(order_id)
+    except OrderError as exc:
+        if exc.status != 404 or not h.cloud.online:
+            raise
+        try:
+            if not h.mirror.pull_order(order_id):
+                raise exc
+        except OrderError:
+            raise
+        except Exception:
+            raise exc
+        return h.orders.get_order(order_id)
+
+
+@app.get("/api/orders/{order_id}/fujitsu-invoice")
+def api_order_fujitsu_invoice(
+    order_id: str, _staff: dict[str, Any] = Depends(require_staff)
+) -> dict[str, Any]:
+    h = hub()
+    order = _order_any_age(h, order_id)
+    return {"order": order, "invoice": order_extras.order_invoice(h.db, order_id)}
+
+
+@app.post("/api/orders/{order_id}/fujitsu-invoice/refresh")
+def api_refresh_fujitsu_invoice(
+    order_id: str, _staff: dict[str, Any] = Depends(require_staff)
+) -> dict[str, Any]:
+    """Look up the order's closed POS invoice now (read-only on Fujitsu)."""
+    h = hub()
+    try:
+        result = h.bridge.link_order_invoice(order_id)
+    except Exception as exc:
+        return {"linked": False, "reason": "error", "error": str(exc)[:300]}
+    if h.cloud.online:
+        try:
+            h.mirror.pull_order(order_id)
+        except Exception:
+            pass
+    out: dict[str, Any] = {
+        "linked": bool(result.get("linked")),
+        "reason": result.get("reason"),
+        "invoice": result.get("record"),
+    }
+    try:
+        order = h.orders.get_order(order_id)
+        if result.get("linked"):
+            order = {
+                **order,
+                **(result.get("patch") or {}),
+                "fujitsu_invoice_code": result["record"]["invoice_code"],
+            }
+        out["order"] = order
+    except OrderError:
+        pass
+    return out
+
+
+@app.get("/api/orders/{order_id}/activity")
+def api_order_activity(
+    order_id: str, _staff: dict[str, Any] = Depends(require_staff)
+) -> list[dict[str, Any]]:
+    h = hub()
+    if h.cloud.online:
+        try:
+            rows = h.cloud.call(
+                lambda c: list(
+                    c.table("order_activity_logs").select("*")
+                    .eq("order_id", order_id).order("created_at")
+                    .limit(500).execute().data or []
+                )
+            )
+            with h.db.tx() as c:
+                for r in rows:
+                    order_extras.store_activity(c, r)
+        except Exception:
+            pass
+    return order_extras.activity_logs(h.db, order_id)
+
+
+@app.post("/api/order-activity-logs")
+def api_add_activity(
+    body: dict[str, Any] = Body(...),
+    staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    h = hub()
+    row = order_extras.add_activity(h.db, body, staff)
+    h.trigger_sync()
+    return row
+
+
+@app.get("/api/orders/{order_id}/alternatives")
+def api_order_alternatives(
+    order_id: str, _staff: dict[str, Any] = Depends(require_staff)
+) -> list[dict[str, Any]]:
+    return order_extras.order_alternatives(hub().db, order_id)
+
+
+@app.post("/api/order-alternatives/{alternative_id}/resolve")
+def api_resolve_alternative(
+    alternative_id: str,
+    body: dict[str, Any] = Body(...),
+    staff: dict[str, Any] = Depends(require_staff),
+) -> dict[str, Any]:
+    """Role-guarded substitute decision; preparers may only propose."""
+    h = hub()
+    if not order_extras.can_resolve_substitutes(h.db, staff):
+        raise OrderError(
+            403, "forbidden", "اعتماد البدائل أو رفضها من صلاحية المتلقي أو الأدمن فقط"
+        )
+    action = str(body.get("action") or "")
+    if action == "accept":
+        fn = "resolve_order_item_alternative"
+        params = {
+            "p_alternative_id": alternative_id,
+            "p_product_id": body.get("product_id"),
+            "p_kept_original_qty": body.get("kept_original_qty"),
+            "p_substitute_qty": body.get("substitute_qty"),
+        }
+    elif action == "reject":
+        fn = "reject_order_item_alternative"
+        params = {"p_alternative_id": alternative_id}
+    elif action == "remove":
+        fn = "remove_order_item_with_alternative"
+        params = {"p_alternative_id": alternative_id}
+    else:
+        raise OrderError(400, "invalid_action", "إجراء غير معروف")
+    if not h.cloud.online:
+        raise OrderError(503, "cloud_offline", "يلزم الاتصال بالسحابة لاعتماد البديل")
+    data = h.cloud.call(lambda c: c.rpc(fn, params).execute().data)
+    h.trigger_sync()
+    return {"ok": True, "result": data}
+
+
+@app.get("/api/preparer/orders")
+def api_preparer_orders(
+    since: Optional[str] = Query(None),
+    until: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=1000),
+    staff: dict[str, Any] = Depends(require_staff),
+) -> list[dict[str, Any]]:
+    """Only the signed-in preparer's own orders."""
+    h = hub()
+    rows = h.db.query("SELECT name FROM staff WHERE id = ?", (staff.get("sid"),))
+    name = str((rows[0]["name"] if rows else staff.get("name")) or "")
+    return order_extras.preparer_orders(
+        h.db, name, since=since, until=until, limit=limit
+    )
 
 
 @app.get("/api/sync/status")

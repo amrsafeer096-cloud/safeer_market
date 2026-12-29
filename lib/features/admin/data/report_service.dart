@@ -104,6 +104,31 @@ class SupabaseReportDataSource implements ReportDataSource {
   }
 }
 
+/// Remembers the order rows read while a report is generated.
+class RecordingReportDataSource implements ReportDataSource {
+  RecordingReportDataSource(this._inner);
+
+  final ReportDataSource _inner;
+  final Map<String, Map<String, dynamic>> seen = {};
+
+  @override
+  Future<List<Map<String, dynamic>>> orders(ReportFilters filters) async {
+    final rows = await _inner.orders(filters);
+    for (final row in rows) {
+      seen.putIfAbsent('${row['id']}', () => row);
+    }
+    return rows;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> orderItems(List<String> orderIds) =>
+      _inner.orderItems(orderIds);
+
+  @override
+  Future<List<OrderRating>> orderRatings(ReportFilters filters) =>
+      _inner.orderRatings(filters);
+}
+
 /// Runs [kind] over [filters]: reads the orders (and, for the items report,
 /// their lines) and builds the table.
 Future<ReportTable> generateReport(

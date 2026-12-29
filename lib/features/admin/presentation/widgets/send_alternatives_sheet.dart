@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,7 +10,10 @@ import '../../../../core/theme/app_palette.dart';
 import '../../../../core/widgets/barcode_scan_icon.dart';
 import '../../../home/presentation/widgets/product_thumb.dart';
 import '../../../search/presentation/providers/barcode_scanner_provider.dart';
+import '../../data/order_activity_log_service.dart';
 import '../../data/order_alternatives_service.dart';
+import '../../domain/substitute_quantity.dart';
+import 'substitute_qty_control.dart';
 import '../../domain/entities/admin_order.dart';
 import '../../domain/order_item_alternative.dart';
 import '../providers/order_alternatives_providers.dart';
@@ -62,6 +67,41 @@ class _SendAlternativesSheetState extends ConsumerState<_SendAlternativesSheet> 
   var _submitting = false;
   List<AlternativeProduct> _matches = const [];
   String? _error;
+  var _available = 0;
+
+  /// Substitutes whose quantity the preparer set by hand.
+  final _manualQty = <String>{};
+
+  int get _requested => requestedItemQty(widget.item);
+  int get _missing => _requested - _available;
+
+  int _defaultQty(AlternativeProduct p) => defaultSubstituteQty(
+        missing: _missing,
+        originalWeighted: widget.item.isWeighted,
+        substituteWeighted: p.weighted,
+      );
+
+  void _setAvailable(int value) {
+    if (!isValidAvailableQty(value, _requested)) return;
+    setState(() {
+      _available = value;
+      for (var i = 0; i < _picked.length; i++) {
+        final p = _picked[i];
+        if (!_manualQty.contains(p.productId)) {
+          _picked[i] = p.withQty(_defaultQty(p));
+        }
+      }
+    });
+  }
+
+  void _setQty(AlternativeProduct p, int qty) {
+    final i = _picked.indexWhere((e) => e.productId == p.productId);
+    if (i < 0) return;
+    setState(() {
+      _manualQty.add(p.productId);
+      _picked[i] = p.withQty(qty);
+    });
+  }
 
   @override
   void dispose() {
@@ -140,7 +180,8 @@ class _SendAlternativesSheetState extends ConsumerState<_SendAlternativesSheet> 
       return;
     }
     setState(() {
-      _picked.add(product);
+      _manualQty.remove(product.productId);
+      _picked.add(product.withQty(_defaultQty(product)));
       _error = null;
       _matches = const [];
       _search.clear();
@@ -149,6 +190,10 @@ class _SendAlternativesSheetState extends ConsumerState<_SendAlternativesSheet> 
 
   Future<void> _submit() async {
     if (_picked.isEmpty || _submitting) return;
+    if (!isValidAvailableQty(_available, _requested)) {
+      setState(() => _error = 'الكمية المتوفرة يجب أن تكون أقل من المطلوب');
+      return;
+    }
     setState(() => _submitting = true);
     try {
       final staff = ref.read(staffSessionProvider);
@@ -160,7 +205,28 @@ class _SendAlternativesSheetState extends ConsumerState<_SendAlternativesSheet> 
             staffId: staff?.id,
             notifyCustomer: widget.notifyCustomer,
             customerUserId: widget.customerUserId,
+            availableOriginalQty: _available,
           );
+      final weighted = widget.item.isWeighted;
+      final options = _picked
+          .map((p) =>
+              '${formatItemQty(p.proposedQty ?? _defaultQty(p), weighted: p.weighted)}'
+              ' × (${p.name})')
+          .join(' أو ');
+      unawaited(logOrderActivity(
+        widget.orderId,
+        [
+          OrderActivityEntry(
+            actionType: OrderActivityType.substituteProposed,
+            itemName: widget.item.productName,
+            details: _available > 0
+                ? 'اقتراح بديل لـ ${itemQtyNumber(_missing, weighted: weighted)} '
+                    'من ${itemQtyNumber(_requested, weighted: weighted)} ← $options'
+                : 'اقتراح بديل ← $options',
+          ),
+        ],
+        staff: staff,
+      ));
       if (mounted) Navigator.pop(context, true);
     } on OrderAlternativesFailure catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -175,7 +241,8 @@ class _SendAlternativesSheetState extends ConsumerState<_SendAlternativesSheet> 
   Widget build(BuildContext context) {
     final palette = context.palette;
     final bottom = MediaQuery.viewInsetsOf(context).bottom;
-    return Padding(
+    final weighted = widget.item.isWeighted;
+    return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(16, 12, 16, 16 + bottom),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -198,6 +265,49 @@ class _SendAlternativesSheetState extends ConsumerState<_SendAlternativesSheet> 
           Text(
             'الأصل: ${widget.item.productName}',
             style: TextStyle(color: palette.muted, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: palette.accent.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: palette.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'المطلوب: ${formatItemQty(_requested, weighted: weighted)}',
+                  key: const Key('substitute-requested-qty'),
+                  style: const TextStyle(fontWeight: FontWeight.w900),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'الكمية المتوفرة من الصنف الأصلي',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                ),
+                const SizedBox(height: 4),
+                SubstituteQtyControl(
+                  keyPrefix: 'substitute-available',
+                  value: _available,
+                  weighted: weighted,
+                  min: 0,
+                  max: _requested - 1,
+                  onChanged: _setAvailable,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'الكمية المطلوب تبديلها: '
+                  '${itemQtyNumber(_missing, weighted: weighted)}',
+                  key: const Key('substitute-missing-qty'),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    color: Color(0xFFC2410C),
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 12),
           Row(
@@ -266,7 +376,7 @@ class _SendAlternativesSheetState extends ConsumerState<_SendAlternativesSheet> 
             Text('امسح أو ابحث لإضافة حتى 3 منتجات بديلة',
                 style: TextStyle(color: palette.muted))
           else
-            for (final p in _picked)
+            for (final p in _picked) ...[
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: ProductThumb(
@@ -285,6 +395,28 @@ class _SendAlternativesSheetState extends ConsumerState<_SendAlternativesSheet> 
                   onPressed: () => setState(() => _picked.remove(p)),
                 ),
               ),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text(
+                      'الكمية المقترحة من البديل',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
+                    SubstituteQtyControl(
+                      keyPrefix: 'substitute-qty-${p.productId}',
+                      value: p.proposedQty ?? _defaultQty(p),
+                      weighted: p.weighted,
+                      max: p.weighted ? 50000 : 999,
+                      onChanged: (v) => _setQty(p, v),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           const SizedBox(height: 12),
           FilledButton(
             onPressed: _picked.isEmpty || _submitting ? null : _submit,

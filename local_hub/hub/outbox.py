@@ -211,6 +211,24 @@ class OutboxWorker:
         if entity == "order_action_logs" and action == "insert":
             self._push_log(payload["row"])
             return True
+        if entity == "order_activity_logs" and action == "insert":
+            row = payload["row"]
+            try:
+                self.cloud.call(
+                    lambda c: c.table("order_activity_logs")
+                    .upsert(row, on_conflict="id", ignore_duplicates=True)
+                    .execute()
+                )
+            except Exception as exc:
+                msg = str(exc).lower()
+                if "order_activity_logs" in msg and (
+                    "pgrst205" in msg or "schema cache" in msg or "does not exist" in msg
+                ):
+                    # Migration pending: hold quietly without burning retries.
+                    self._mark(m["mutation_id"], next_attempt_at=time.time() + 300)
+                    return False
+                raise
+            return True
         if entity == "order_items" and action == "add_item":
             item = dict(payload.get("item") or {})
             patch = dict(payload.get("order_patch") or {})

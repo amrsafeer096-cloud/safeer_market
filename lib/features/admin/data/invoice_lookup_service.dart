@@ -7,15 +7,55 @@ import '../presentation/widgets/order_audit_widgets.dart';
 import 'order_search_service.dart';
 
 /// Columns needed for the reports invoice search hit list.
-const _invoiceSearchSelect =
-    'id, customer_name, customer_phone, '
+const reportInvoiceSelect =
+    'id, user_id, customer_name, customer_phone, order_source, '
     'created_at, status, total_amount, delivery_fee, taker_name, '
     'preparer_name, driver_name, fujitsu_order_id, pos_receipt_number, '
     'address_details, payment_method, daily_order_number, fujitsu_customer_no, '
-    'pos_receipt_snapshot';
+    'prep_started_at, prep_completed_at, fujitsu_invoice_code, '
+    'fujitsu_invoice_total, invoice_has_mismatch, invoice_mismatch_count, '
+    'invoice_comparison:pos_receipt_snapshot->comparison';
+
+final _uuidPattern = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+);
+
+/// Postgres regex matching [needle] regardless of Arabic letter variants.
+String arabicInsensitivePattern(String needle) {
+  final out = StringBuffer();
+  for (final rune in needle.runes) {
+    final ch = String.fromCharCode(rune);
+    out.write(switch (ch) {
+      'ا' => '[اأإآٱ]',
+      'ي' => '[يى]',
+      'ه' => '[هة]',
+      ' ' => r'\s+',
+      _ when r'\^$.|?*+()[]{}'.contains(ch) => '\\$ch',
+      _ => ch,
+    });
+  }
+  return out.toString();
+}
+
+/// Customer code with spaces and leading zeros removed.
+int? parseCustomerCodeQuery(String digits) {
+  if (digits.isEmpty || digits.length > 9) return null;
+  final code = int.tryParse(digits);
+  return code == null || code <= 0 ? null : code;
+}
+
+/// Whether [code] (invoiceno/pos/branch/date) matches the typed [query].
+bool fujitsuInvoiceMatches(Object? code, String query) {
+  final value = '${code ?? ''}'.trim().toLowerCase();
+  final q = query.trim().toLowerCase();
+  if (value.isEmpty || q.isEmpty) return false;
+  if (q.contains('/')) return value.contains(q);
+  return value.split('/').first == q;
+}
 
 /// Search orders by customer name / phone, daily number, customer code,
-/// street, or order / invoice number. [from]/[to] scope the selected report day.
+/// street, full order id or Fujitsu invoice number.
+/// Null [from]/[to] searches every date.
 Future<List<Map<String, dynamic>>> searchReportInvoices(
   SupabaseClient client,
   String raw, {
@@ -31,138 +71,166 @@ Future<List<Map<String, dynamic>>> searchReportInvoices(
   if (needle.isEmpty && daily == null) return const [];
   final digits = needle.replaceAll(RegExp(r'\D'), '');
   final lower = needle.toLowerCase();
+  final compact = needle.replaceAll(RegExp(r'[\s+\-]'), '');
+  final numeric = digits.isNotEmpty && compact == digits;
+  final invoiceLike = RegExp(r'^\d+(/\d*)+$').hasMatch(needle);
+  final customerCode = numeric ? parseCustomerCodeQuery(digits) : null;
 
   final byId = <String, Map<String, dynamic>>{};
 
-  void absorb(List<Map<String, dynamic>> rows) {
-    for (final row in rows) {
-      byId['${row['id']}'] = row;
-    }
-  }
-
-  Future<void> run(Future<dynamic> request) async {
-    final rows = await request;
-    absorb(List<Map<String, dynamic>>.from(rows as List));
-  }
-
-  dynamic scoped(dynamic query) {
-    var next = query;
+  PostgrestFilterBuilder<List<Map<String, dynamic>>> base() {
+    var next = client.from('orders').select(reportInvoiceSelect);
     if (from != null) {
-      next = next.gte('created_at', from.toUtc().toIso8601String());
+      final start = DateTime(from.year, from.month, from.day);
+      next = next.gte('created_at', start.toUtc().toIso8601String());
     }
     if (to != null) {
-      final end = DateTime(to.year, to.month, to.day, 23, 59, 59);
-      next = next.lte('created_at', end.toUtc().toIso8601String());
+      final end = DateTime(to.year, to.month, to.day + 1);
+      next = next.lt('created_at', end.toUtc().toIso8601String());
     }
     return next;
   }
 
-  if (daily != null) {
-    await run(scoped(client
-            .from('orders')
-            .select(_invoiceSearchSelect)
-            .eq('daily_order_number', daily))
-        .order('created_at', ascending: false)
-        .limit(limit));
-  }
-
-  if (needle.isNotEmpty) {
-    await run(scoped(client
-            .from('orders')
-            .select(_invoiceSearchSelect)
-            .ilike('customer_name', '%$needle%'))
-        .order('created_at', ascending: false)
-        .limit(limit));
-    await run(scoped(client
-            .from('orders')
-            .select(_invoiceSearchSelect)
-            .ilike('address_details', '%$needle%'))
-        .order('created_at', ascending: false)
-        .limit(limit));
-  }
-
-  if (digits.isNotEmpty) {
-    await run(scoped(client
-            .from('orders')
-            .select(_invoiceSearchSelect)
-            .eq('fujitsu_customer_no', int.tryParse(digits) ?? -1))
-        .order('created_at', ascending: false)
-        .limit(limit));
-  }
-
-  if (digits.length >= 4) {
-    await run(scoped(client
-            .from('orders')
-            .select(_invoiceSearchSelect)
-            .ilike('customer_phone', '%$digits%'))
-        .order('created_at', ascending: false)
-        .limit(limit));
-
-    // App orders often store the phone only on the profile.
-    final profiles = await client
-        .from('profiles')
-        .select('id')
-        .ilike('phone', '%$digits%')
-        .limit(80);
-    final ids = [
-      for (final row in profiles) '${row['id']}',
-    ];
-    if (ids.isNotEmpty) {
-      await run(scoped(client
-              .from('orders')
-              .select(_invoiceSearchSelect)
-              .inFilter('user_id', ids))
-          .order('created_at', ascending: false)
-          .limit(limit));
+  Future<void> run(
+    PostgrestFilterBuilder<List<Map<String, dynamic>>> request,
+  ) async {
+    final rows =
+        await request.order('created_at', ascending: false).limit(limit);
+    for (final row in rows) {
+      byId['${row['id']}'] = Map<String, dynamic>.of(row);
     }
   }
 
-  if (needle.isNotEmpty) {
-    await run(scoped(client
-            .from('orders')
-            .select(_invoiceSearchSelect)
-            .or(
-              'fujitsu_order_id.ilike.%$needle%,'
-              'pos_receipt_number.ilike.%$needle%',
-            ))
-        .order('created_at', ascending: false)
-        .limit(limit));
+  Future<void> byProfile(String column, String pattern) async {
+    final profiles = await client
+        .from('profiles')
+        .select('id')
+        .filter(column, 'imatch', pattern)
+        .limit(80);
+    final ids = [for (final row in profiles) '${row['id']}'];
+    if (ids.isNotEmpty) await run(base().inFilter('user_id', ids));
   }
 
+  final jobs = <Future<void>>[];
+  if (_uuidPattern.hasMatch(lower)) {
+    jobs.add(run(base().eq('id', lower)));
+  } else if (invoiceLike) {
+    jobs.add(run(base().ilike('fujitsu_invoice_code', '%$needle%')));
+  } else {
+    if (daily != null) {
+      jobs.add(run(base().eq('daily_order_number', daily)));
+    }
+    if (numeric) {
+      if (customerCode != null) {
+        jobs.add(run(base().eq('fujitsu_customer_no', customerCode)));
+      }
+      jobs.add(run(base().like('fujitsu_invoice_code', '$digits/%')));
+      if (digits.length >= 4) {
+        jobs.add(run(base().ilike('customer_phone', '%$digits%')));
+        jobs.add(byProfile('phone', digits));
+        jobs.add(run(base().or(
+          'fujitsu_order_id.ilike.%$digits%,'
+          'pos_receipt_number.ilike.%$digits%',
+        )));
+      }
+    } else if (needle.isNotEmpty) {
+      final pattern = arabicInsensitivePattern(needle);
+      jobs.add(run(base().filter('customer_name', 'imatch', pattern)));
+      jobs.add(run(base().filter('address_details', 'imatch', pattern)));
+      jobs.add(byProfile('full_name', pattern));
+      if (RegExp(r'^[a-z0-9\-]+$').hasMatch(lower)) {
+        jobs.add(run(base().or(
+          'fujitsu_order_id.ilike.%$lower%,'
+          'pos_receipt_number.ilike.%$lower%',
+        )));
+      }
+    }
+  }
+  await Future.wait(jobs);
+
   // Short order id / UUID fragment — scan a recent window client-side.
-  if (needle.length >= 4 && byId.length < limit) {
-    final recent = await scoped(client.from('orders').select(_invoiceSearchSelect))
-        .order('created_at', ascending: false)
-        .limit(250);
+  if (needle.length >= 4 &&
+      RegExp(r'^[0-9a-f\-]+$').hasMatch(lower) &&
+      !_uuidPattern.hasMatch(lower) &&
+      byId.length < limit) {
+    final recent =
+        await base().order('created_at', ascending: false).limit(250);
     for (final row in recent) {
-      final map = Map<String, dynamic>.from(row);
-      final id = '${map['id']}';
+      final id = '${row['id']}';
       if (byId.containsKey(id)) continue;
-      final fujitsu = '${map['fujitsu_order_id'] ?? ''}'.toLowerCase();
-      final receipt = '${map['pos_receipt_number'] ?? ''}'.toLowerCase();
-      if (orderMatchesNumber(map, needle) ||
-          fujitsu.contains(lower) ||
-          receipt.contains(lower)) {
-        byId[id] = map;
+      if (orderMatchesNumber(row, needle) ||
+          fujitsuInvoiceMatches(row['fujitsu_invoice_code'], lower)) {
+        byId[id] = Map<String, dynamic>.of(row);
       }
     }
   }
 
   final list = byId.values.toList();
-  if (daily != null) {
-    list.retainWhere((order) =>
-        storedDailyOrderNumber(order) == daily ||
-        orderMatchesNumber(order, needle));
-  }
-  list.sort((a, b) {
-    if (daily != null) {
-      final aHit = storedDailyOrderNumber(a) == daily ? 0 : 1;
-      final bHit = storedDailyOrderNumber(b) == daily ? 0 : 1;
-      if (aHit != bHit) return aHit.compareTo(bHit);
+  int rank(Map<String, dynamic> order) {
+    if (daily != null && storedDailyOrderNumber(order) == daily) return 0;
+    if (customerCode != null &&
+        '${order['fujitsu_customer_no'] ?? ''}' == '$customerCode') {
+      return 1;
     }
+    if (fujitsuInvoiceMatches(order['fujitsu_invoice_code'], lower)) return 2;
+    return 3;
+  }
+
+  list.sort((a, b) {
+    final byRank = rank(a).compareTo(rank(b));
+    if (byRank != 0) return byRank;
     return '${b['created_at']}'.compareTo('${a['created_at']}');
   });
-  return list.take(limit).toList();
+  final hits = list.take(limit).toList();
+  await _fillProfileCustomers(client, hits);
+  return hits;
+}
+
+Future<void> _fillProfileCustomers(
+  SupabaseClient client,
+  List<Map<String, dynamic>> orders,
+) async {
+  bool blank(Object? v) => '${v ?? ''}'.trim().isEmpty;
+  final ids = {
+    for (final o in orders)
+      if (o['user_id'] != null &&
+          (blank(o['customer_name']) || blank(o['customer_phone'])))
+        '${o['user_id']}',
+  };
+  if (ids.isEmpty) return;
+  try {
+    final rows = await client
+        .from('profiles')
+        .select('id, full_name, phone')
+        .inFilter('id', ids.toList());
+    final profiles = {for (final r in rows) '${r['id']}': r};
+    for (final o in orders) {
+      final p = profiles['${o['user_id']}'];
+      if (p == null) continue;
+      if (blank(o['customer_name'])) o['customer_name'] = p['full_name'];
+      if (blank(o['customer_phone'])) o['customer_phone'] = p['phone'];
+    }
+  } catch (_) {}
+}
+
+/// Invoice link fields of [orderIds], keyed by id.
+Future<Map<String, Map<String, dynamic>>> loadReportInvoiceOrders(
+  SupabaseClient client,
+  Iterable<String> orderIds,
+) async {
+  final ids = orderIds.toSet().toList();
+  final out = <String, Map<String, dynamic>>{};
+  for (var i = 0; i < ids.length; i += 100) {
+    final chunk = ids.sublist(i, i + 100 > ids.length ? ids.length : i + 100);
+    final rows = await client
+        .from('orders')
+        .select(reportInvoiceSelect)
+        .inFilter('id', chunk);
+    for (final row in rows) {
+      out['${row['id']}'] = Map<String, dynamic>.of(row);
+    }
+  }
+  return out;
 }
 
 /// Builds a receipt-style invoice for reports (no cashier QR).

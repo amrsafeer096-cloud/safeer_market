@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -11,7 +13,9 @@ import '../../../home/domain/entities/product.dart';
 import '../../../home/presentation/widgets/product_thumb.dart';
 import '../../../orders/data/order_edit_service.dart';
 import '../../../search/presentation/providers/barcode_scanner_provider.dart';
+import '../../data/order_activity_log_service.dart';
 import '../../data/order_add_item_service.dart';
+import '../../domain/substitute_quantity.dart';
 import '../../domain/product_search_filter.dart';
 
 Future<bool> showAddOrderItemSheet(
@@ -130,6 +134,14 @@ class _AddOrderItemSheetState extends ConsumerState<AddOrderItemSheet> {
         quantity: quantity,
         weightInGrams: grams,
       );
+      unawaited(logOrderActivity(widget.orderId, [
+        OrderActivityEntry(
+          actionType: OrderActivityType.itemAdded,
+          itemName: product.name,
+          details: 'إضافة ${formatItemQty(grams ?? quantity, weighted: grams != null)}'
+              ' — ${product.name}',
+        ),
+      ]));
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('تمت إضافة الصنف للطلب ✓'),

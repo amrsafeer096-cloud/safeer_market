@@ -478,7 +478,18 @@ class OrdersService:
         if row is None:
             raise OrderError(404, "not_found", "الطلب غير موجود على الهب")
         data = json.loads(row[0])
+        previous_preparer = _blank(data.get("preparer_name"))
         data.update(patch)
+        if (
+            previous_preparer
+            and not _blank(data.get("preparer_name"))
+            and str(data.get("status") or "").lower() in ("cancelled", "canceled")
+        ):
+            data["cancelled_preparer_name"] = previous_preparer
+            c.execute(
+                "UPDATE orders SET cancelled_preparer_name = ? WHERE id = ?",
+                (previous_preparer, order_id),
+            )
         data["updated_at"] = utc_now_iso()
         c.execute(
             "UPDATE orders SET data_json = ?, status = ?, pos_receipt_number = ?, "

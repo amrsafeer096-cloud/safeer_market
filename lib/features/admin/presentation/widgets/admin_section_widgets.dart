@@ -4,6 +4,7 @@ import '../../../../core/theme/app_palette.dart';
 import '../../data/report_pdf_exporter.dart';
 import '../../domain/reports.dart';
 import 'invoice_preview_sheet.dart';
+import 'order_invoice_actions.dart';
 
 class AdminSubMenuItem {
   const AdminSubMenuItem(this.label, this.icon);
@@ -267,9 +268,15 @@ class ReportResultView extends StatelessWidget {
     super.key,
     required this.table,
     this.canExportPdf = true,
+    this.invoiceOrders = const {},
+    this.onInvoiceLinked,
   });
 
   final ReportTable table;
+
+  /// Order rows by id; each clickable row gets its POS invoice actions.
+  final Map<String, Map<String, dynamic>> invoiceOrders;
+  final ValueChanged<Map<String, dynamic>>? onInvoiceLinked;
 
   /// When false, hides PDF export / share / print actions.
   final bool canExportPdf;
@@ -513,7 +520,7 @@ class ReportResultView extends StatelessWidget {
                                         ),
                                       );
                                       if (!clickable) return rowBody;
-                                      return Material(
+                                      final tap = Material(
                                         color: Colors.transparent,
                                         child: InkWell(
                                           key: Key('report-row-tap-$orderId'),
@@ -527,6 +534,35 @@ class ReportResultView extends StatelessWidget {
                                               .withValues(alpha: 0.1),
                                           child: rowBody,
                                         ),
+                                      );
+                                      final invoiceOrder =
+                                          invoiceOrders[orderId];
+                                      if (invoiceOrder == null) return tap;
+                                      return Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          tap,
+                                          Align(
+                                            alignment: AlignmentDirectional
+                                                .centerStart,
+                                            child: SizedBox(
+                                            width: constraints.maxWidth,
+                                            child: Padding(
+                                              padding: const EdgeInsets
+                                                  .fromLTRB(12, 0, 12, 8),
+                                              child: OrderInvoiceActions(
+                                                key: ValueKey(
+                                                    'report-invoice-$orderId'),
+                                                order: invoiceOrder,
+                                                report: true,
+                                                dense: true,
+                                                onLinked: onInvoiceLinked,
+                                              ),
+                                            ),
+                                          ),
+                                          ),
+                                        ],
                                       );
                                     }
 

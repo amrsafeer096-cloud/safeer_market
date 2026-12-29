@@ -26,6 +26,7 @@ from typing import Any, Iterator, Optional
 from .cloud import Cloud, import_bridge_module
 from .config import Settings
 from .db import HubDB, utc_now_iso
+from .order_extras import store_invoice
 from .orders_service import OrdersService
 from .outbox import supersede_if_cloud_has_request
 
@@ -61,6 +62,7 @@ class BridgeHost:
         self.loops: dict[str, str] = {}
         self._locks: dict[str, socket.socket] = {}
         self._tick_lock = threading.Lock()
+        self._invoice_lock = threading.Lock()
         self._stop = threading.Event()
         self._last_pos_attempt: dict[str, float] = {}
 
@@ -361,28 +363,12 @@ class BridgeHost:
         if not code or self.fujitsu_online is False:
             return None
         s = self.bridge_module()
-        parts = s._parse_invoice_code_parts(code)
-        if not parts:
-            return None
-        invoiceno, pos_id, branch, idate = parts
         conn = s.connect_sql()
         try:
             cur = conn.cursor()
-            cur.execute(
-                "SELECT TOP 1 invoicedate, totalvalue FROM sal_invoices WITH (NOLOCK) "
-                "WHERE branch = ? AND pos_id = ? AND invoiceno = ? "
-                "AND CONVERT(date, invoicedate) = CONVERT(date, ?)",
-                (branch, pos_id, invoiceno, idate),
-            )
-            head = cur.fetchone()
-            if not head:
+            inv = s._fetch_closed_invoice_by_code(cur, code)
+            if inv is None or not s._invoice_belongs_to_order(order, inv):
                 return None
-            inv = {
-                "branch": branch,
-                "pos_id": pos_id,
-                "invoiceno": invoiceno,
-                "invoicedate": head[0],
-            }
             lines = s._fetch_sal_invoice_items(cur, inv)
         finally:
             try:
@@ -393,7 +379,7 @@ class BridgeHost:
         goods = [ln for ln in lines if not ln.get("is_service")]
         return {
             "invoice_code": code,
-            "invoice_total": round(float(head[1] or 0), 3),
+            "invoice_total": round(float(inv.get("totalvalue") or 0), 3),
             "items": goods,
         }
 
@@ -405,10 +391,41 @@ class BridgeHost:
         s = self.bridge_module()
         conn = s.connect_sql()
         try:
-            return s.fetch_system_receipt(conn.cursor(), code)
+            cur = conn.cursor()
+            inv = s._fetch_closed_invoice_by_code(cur, code)
+            if inv is None or not s._invoice_belongs_to_order(order, inv):
+                return None
+            return s.fetch_system_receipt(cur, code)
         finally:
             try:
                 conn.rollback()
             except Exception:
                 pass
             conn.close()
+
+    def link_order_invoice(self, order_id: str) -> dict[str, Any]:
+        """On-demand lookup of the order's closed POS invoice."""
+        if self.s.dry_run:
+            return {"linked": False, "reason": "dry_run"}
+        if self.fujitsu_online is False:
+            return {"linked": False, "reason": "pos_unreachable"}
+        if not self.cloud.online:
+            return {"linked": False, "reason": "cloud_offline"}
+        s = self.bridge_module()
+        order = s._fetch_invoice_link_order(order_id)
+        if order is None:
+            return {"linked": False, "reason": "order_not_found"}
+        conn = s.connect_sql()
+        try:
+            with self._invoice_lock:
+                result = s.link_order_invoice(conn.cursor(), order)
+        finally:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            conn.close()
+        if result.get("linked"):
+            with self.db.tx() as c:
+                store_invoice(c, result["record"])
+        return result

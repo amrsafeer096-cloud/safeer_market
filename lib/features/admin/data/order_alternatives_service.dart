@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/network/postgrest_helpers.dart';
 import '../../../core/utils/keyboard_layout_converter.dart';
 import '../domain/order_item_alternative.dart';
+import '../domain/staff_session.dart';
 
 /// Reads / writes `order_item_alternatives` and notifies the right audience.
 class OrderAlternativesService {
@@ -51,7 +52,8 @@ class OrderAlternativesService {
     if (needle.isEmpty) return null;
     final row = await _client
         .from('products')
-        .select('id, name, price, barcode, image_url, is_active')
+        .select('id, name, price, barcode, image_url, is_active, unit, '
+            'pieces, is_weight_based')
         .eq('barcode', needle)
         .eq('is_active', true)
         .maybeSingle();
@@ -67,7 +69,8 @@ class OrderAlternativesService {
     final altClean = alt == null ? '' : clean(alt);
     final rows = await _client
         .from('products')
-        .select('id, name, price, barcode, image_url')
+        .select('id, name, price, barcode, image_url, unit, pieces, '
+            'is_weight_based')
         .eq('is_active', true)
         .or(
           'name.ilike.%${clean(q)}%,barcode.ilike.%${clean(q)}%'
@@ -86,22 +89,42 @@ class OrderAlternativesService {
     String? staffId,
     required bool notifyCustomer,
     String? customerUserId,
+    int availableOriginalQty = 0,
   }) async {
     if (products.isEmpty || products.length > 3) {
       throw const OrderAlternativesFailure(
         'يجب اختيار بديل واحد على الأقل وبحد أقصى 3',
       );
     }
+    final params = <String, dynamic>{
+      'p_order_id': orderId,
+      'p_order_item_id': orderItemId,
+      'p_products': [
+        for (final p in products)
+          {
+            ...p.toJson(),
+            if (availableOriginalQty > 0)
+              'available_original_qty': availableOriginalQty,
+          },
+      ],
+      'p_staff_id': staffId,
+    };
     try {
-      final id = await _client.rpc(
-        'suggest_order_item_alternatives',
-        params: {
-          'p_order_id': orderId,
-          'p_order_item_id': orderItemId,
-          'p_products': [for (final p in products) p.toJson()],
-          'p_staff_id': staffId,
-        },
-      );
+      dynamic id;
+      try {
+        id = await _client.rpc(
+          'suggest_order_item_alternatives_partial',
+          params: {
+            ...params,
+            'p_available_original_qty': availableOriginalQty,
+            'p_proposed_substitute_qty': products.first.proposedQty,
+          },
+        );
+      } on PostgrestException catch (error) {
+        if (!isMissingFunction(error)) rethrow;
+        // Quantities stay inside suggested_products until the migration runs.
+        id = await _client.rpc('suggest_order_item_alternatives', params: params);
+      }
       await _notify(
         orderId: orderId,
         notifyCustomer: notifyCustomer,
@@ -116,21 +139,46 @@ class OrderAlternativesService {
   Future<void> selectAlternative({
     required String alternativeId,
     required String productId,
+    int? keptOriginalQty,
+    int? substituteQty,
+    bool legacyDefault = false,
   }) async {
+    assertCanDecideSubstitutes();
     try {
-      await _client.rpc(
-        'select_order_item_alternative',
-        params: {
-          'p_alternative_id': alternativeId,
-          'p_product_id': productId,
-        },
-      );
+      try {
+        await _client.rpc(
+          'resolve_order_item_alternative',
+          params: {
+            'p_alternative_id': alternativeId,
+            'p_product_id': productId,
+            'p_kept_original_qty': keptOriginalQty,
+            'p_substitute_qty': substituteQty,
+          },
+        );
+      } on PostgrestException catch (error) {
+        if (!isMissingFunction(error)) rethrow;
+        if ((keptOriginalQty ?? 0) > 0 ||
+            (substituteQty != null && !legacyDefault)) {
+          throw const OrderAlternativesFailure(
+            'التبديل الجزئي يحتاج تفعيل تحديث قاعدة البيانات '
+            '(20261229211000_partial_substitutes_role_guard.sql)',
+          );
+        }
+        await _client.rpc(
+          'select_order_item_alternative',
+          params: {
+            'p_alternative_id': alternativeId,
+            'p_product_id': productId,
+          },
+        );
+      }
     } on PostgrestException catch (error) {
       throw OrderAlternativesFailure(error.message);
     }
   }
 
   Future<void> removeOriginalItem({required String alternativeId}) async {
+    assertCanDecideSubstitutes();
     try {
       await _client.rpc(
         'remove_order_item_with_alternative',
@@ -143,6 +191,7 @@ class OrderAlternativesService {
 
   /// Reject the pending substitute and leave the original order item unchanged.
   Future<void> rejectAlternative({required String alternativeId}) async {
+    assertCanDecideSubstitutes();
     try {
       await _client.rpc(
         'reject_order_item_alternative',
@@ -252,6 +301,21 @@ class OrderAlternativesService {
     } catch (error) {
       debugPrint('alternatives notify failed: $error');
     }
+  }
+}
+
+/// Only receivers and admins may accept, reject or delete substitutes.
+bool canDecideSubstitutes(StaffSession? staff) =>
+    staff != null && (staff.isAdmin || staff.isTaker);
+
+/// Guard for every decision mutation. No staff session means the customer
+/// app, where the order owner decides for themselves.
+void assertCanDecideSubstitutes() {
+  final staff = ActiveStaff.current;
+  if (staff != null && !canDecideSubstitutes(staff)) {
+    throw const OrderAlternativesFailure(
+      'اعتماد البدائل أو رفضها من صلاحية المتلقي أو الأدمن فقط',
+    );
   }
 }
 

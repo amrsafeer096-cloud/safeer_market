@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
@@ -7,7 +9,10 @@ import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../data/invoice_lookup_service.dart';
 import '../../data/invoice_pdf.dart';
+import '../../data/order_fujitsu_invoice_service.dart';
 import '../../domain/prep_receipt.dart';
+import 'order_activity_log_card.dart';
+import 'order_invoice_actions.dart';
 
 /// Receipt-style invoice preview for التقارير — **no QR** (not scannable).
 Future<void> showInvoicePreviewSheet(
@@ -32,6 +37,7 @@ class _InvoicePreviewDialog extends StatefulWidget {
 
 class _InvoicePreviewDialogState extends State<_InvoicePreviewDialog> {
   PrepReceipt? _receipt;
+  Map<String, dynamic>? _order;
   Object? _error;
   var _loading = true;
   var _pdfBusy = false;
@@ -47,6 +53,7 @@ class _InvoicePreviewDialogState extends State<_InvoicePreviewDialog> {
       _loading = true;
       _error = null;
     });
+    unawaited(_loadOrder());
     try {
       final receipt = await loadInvoicePreview(
         Supabase.instance.client,
@@ -64,6 +71,13 @@ class _InvoicePreviewDialogState extends State<_InvoicePreviewDialog> {
         _loading = false;
       });
     }
+  }
+
+  Future<void> _loadOrder() async {
+    try {
+      final order = await loadOrderWithInvoice(widget.orderId);
+      if (mounted) setState(() => _order = order);
+    } catch (_) {}
   }
 
   Future<void> _runPdf(
@@ -293,6 +307,32 @@ class _InvoicePreviewDialogState extends State<_InvoicePreviewDialog> {
             ],
           ),
         ),
+        if (_order != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            key: const Key('invoice-preview-pos'),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: palette.card,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: palette.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'فاتورة السيستم (فوجيتسو)',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w900,
+                    color: palette.accent,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OrderInvoiceActions(order: _order!, report: true),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
         Text(
           'أصناف الطلب',
@@ -398,6 +438,7 @@ class _InvoicePreviewDialogState extends State<_InvoicePreviewDialog> {
             ],
           ),
         ),
+        OrderActivityLogCard(orderId: widget.orderId),
         const SizedBox(height: 14),
         Container(
           padding: const EdgeInsets.all(12),

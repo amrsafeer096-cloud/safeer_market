@@ -749,7 +749,7 @@ class InvoiceCompareDialog extends ConsumerWidget {
                     children: [
                       const Expanded(
                         child: Text(
-                          'مقارنة الطلب بالسيستم',
+                          'مقارنة الطلب بالفاتورة',
                           style: TextStyle(
                             fontWeight: FontWeight.w900,
                             fontSize: 18,

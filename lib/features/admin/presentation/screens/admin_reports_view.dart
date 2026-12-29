@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/constants/app_currency.dart';
 import '../../../../core/theme/app_palette.dart';
+import '../../data/invoice_lookup_service.dart';
 import '../../data/report_service.dart';
 import '../../data/system_admin_service.dart';
 import '../../domain/admin_permissions.dart';
@@ -51,6 +53,7 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
   final _receiver = TextEditingController();
 
   ReportTable? _table;
+  Map<String, Map<String, dynamic>> _invoiceOrders = const {};
   bool _loading = false;
   Object? _error;
 
@@ -99,15 +102,30 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
       _error = null;
     });
     try {
+      final source = ref.read(reportDataSourceProvider);
+      final recorder = RecordingReportDataSource(source);
       final table = await generateReport(
-        ref.read(reportDataSourceProvider),
+        recorder,
         kind,
         filters,
         money: AppCurrency.of,
         lowRatingsOnly: _lowRatingsOnly,
       );
+      final invoices = <String, Map<String, dynamic>>{...recorder.seen};
+      final missing = [
+        for (final id in table.rowOrderIds ?? const <String?>[])
+          if (id != null && id.isNotEmpty && !invoices.containsKey(id)) id,
+      ];
+      if (missing.isNotEmpty && source is SupabaseReportDataSource) {
+        try {
+          invoices.addAll(
+            await loadReportInvoiceOrders(Supabase.instance.client, missing),
+          );
+        } catch (_) {}
+      }
       if (!mounted || kind != _kind) return;
       setState(() {
+        _invoiceOrders = invoices;
         _table = table.copyWith(periodLabel: _periodLabel);
         _loading = false;
       });
@@ -445,7 +463,18 @@ class _AdminReportsViewState extends ConsumerState<AdminReportsView> {
     final canExport = staffAdmin ||
         ref.watch(isRealAdminProvider) ||
         ref.watch(adminCanProvider(AdminPermission.exportReports));
-    return ReportResultView(table: table, canExportPdf: canExport);
+    return ReportResultView(
+      table: table,
+      canExportPdf: canExport,
+      invoiceOrders: _invoiceOrders,
+      onInvoiceLinked: (order) => setState(() {
+        final id = '${order['id']}';
+        _invoiceOrders = {
+          ..._invoiceOrders,
+          id: {...?_invoiceOrders[id], ...order},
+        };
+      }),
+    );
   }
 }
 

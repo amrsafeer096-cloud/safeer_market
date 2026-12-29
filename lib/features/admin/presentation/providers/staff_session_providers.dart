@@ -33,6 +33,7 @@ final activeStaffSessionProvider = staffSessionProvider;
 
 class StaffSessionController extends StateNotifier<StaffSession?> {
   StaffSessionController(this._ref, {StaffSession? initial}) : super(initial) {
+    ActiveStaff.current = initial;
     // Tests pass [initial] so SharedPreferences restore does not clear it.
     if (initial == null) unawaited(_restore());
   }
@@ -91,6 +92,7 @@ class StaffSessionController extends StateNotifier<StaffSession?> {
   @override
   set state(StaffSession? value) {
     super.state = value;
+    ActiveStaff.current = value;
     _applyStaffHeader(value?.id);
   }
 

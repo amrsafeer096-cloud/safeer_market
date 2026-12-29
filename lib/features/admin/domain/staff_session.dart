@@ -133,5 +133,10 @@ class StaffSession {
       );
 }
 
+/// Mirror of the active shift for data services that have no `ref`.
+abstract final class ActiveStaff {
+  static StaffSession? current;
+}
+
 /// Alias used by newer call sites — same type as [StaffSession].
 typedef ActiveStaffSession = StaffSession;

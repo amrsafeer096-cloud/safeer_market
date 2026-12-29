@@ -19,6 +19,7 @@ from .arabic import build_search_text, normalize_arabic_search, phone_digits
 from .cloud import Cloud
 from .config import Settings
 from .db import HubDB, utc_now_iso
+from .order_extras import store_activity, store_alternative, store_invoice
 from .weighted_item import product_is_weighted
 
 ACTIVE_STATUSES = (
@@ -30,6 +31,7 @@ ACTIVE_STATUSES = (
 )
 STAFF_REFRESH_SECONDS = 60
 LOGS_REFRESH_SECONDS = 5
+EXTRAS_REFRESH_SECONDS = 10
 CUSTOMERS_INCREMENTAL_SECONDS = 15
 SUPPLIERS_REFRESH_SECONDS = 180
 RECENT_WINDOW_HOURS = 36
@@ -108,6 +110,8 @@ class Mirror:
         self._last_customers_full = 0.0
         self._last_products_full = 0.0
         self._last_suppliers = 0.0
+        self._last_extras = 0.0
+        self._extras_skip: dict[str, float] = {}
         self._order_digests: dict[str, str] = {}
         self.last_error: Optional[str] = None
         self.bootstrapped = db.get_state("bootstrap_done") == "1"
@@ -554,6 +558,75 @@ class Mirror:
         self._last_logs = time.monotonic()
         return len(rows)
 
+    def pull_order_extras(self) -> int:
+        """Activity logs, closed POS invoices and substitutes (optional tables)."""
+        self._last_extras = time.monotonic()
+        floor = (
+            datetime.now(timezone.utc) - timedelta(days=self.s.orders_history_days)
+        ).isoformat()
+        total = 0
+        for table, col, store in (
+            ("order_activity_logs", "created_at", store_activity),
+            ("order_fujitsu_invoices", "updated_at", store_invoice),
+        ):
+            if time.monotonic() < self._extras_skip.get(table, 0.0):
+                continue
+            key = f"{table}_cursor"
+            cursor = self.db.get_state(key) or floor
+            try:
+                rows = self.cloud.call(
+                    lambda c, t=table, k=col, cur=cursor: list(
+                        c.table(t).select("*").gte(k, cur).order(k)
+                        .limit(500).execute().data or []
+                    )
+                )
+            except Exception:
+                if not self.cloud.online:
+                    raise
+                self._extras_skip[table] = time.monotonic() + 300
+                continue
+            newest = cursor
+            with self.db.tx() as c:
+                for r in rows:
+                    store(c, r)
+                    if str(r.get(col) or "") > newest:
+                        newest = str(r[col])
+            if newest != cursor:
+                self.db.set_state(key, newest)
+            total += len(rows)
+
+        since = (datetime.now(timezone.utc) - timedelta(hours=RECENT_WINDOW_HOURS)).isoformat()
+        try:
+            alts = self.cloud.call(
+                lambda c: list(
+                    c.table("order_item_alternatives").select("*")
+                    .gte("created_at", since).order("created_at", desc=True)
+                    .limit(1000).execute().data or []
+                )
+            )
+        except Exception:
+            if not self.cloud.online:
+                raise
+            alts = []
+        with self.db.tx() as c:
+            for r in alts:
+                store_alternative(c, r)
+        return total + len(alts)
+
+    def pull_order(self, order_id: str) -> bool:
+        """Fetch one order (any age) into the mirror."""
+        rows = self.cloud.call(
+            lambda c: list(
+                c.table("orders").select("*, order_items(count)")
+                .eq("id", order_id).limit(1).execute().data or []
+            )
+        )
+        if not rows:
+            return False
+        changed = self._store_orders(rows, force_items=True)
+        self._store_items(changed)
+        return True
+
     # ================================================================ loop
     def bootstrap(self) -> None:
         """First boot: bulk mirror (idempotent; reruns refresh everything)."""
@@ -582,6 +655,8 @@ class Mirror:
         self.pull_orders_window()
         if now - self._last_logs >= LOGS_REFRESH_SECONDS:
             self.pull_action_logs()
+        if now - self._last_extras >= EXTRAS_REFRESH_SECONDS:
+            self.pull_order_extras()
         if now - self._last_staff >= STAFF_REFRESH_SECONDS:
             self.pull_staff()
         if now - self._last_customers_inc >= CUSTOMERS_INCREMENTAL_SECONDS:

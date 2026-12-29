@@ -10,6 +10,7 @@ import '../../data/invoice_lookup_service.dart';
 import '../../domain/daily_order_number.dart';
 import '../../domain/entities/order_status.dart';
 import 'invoice_preview_sheet.dart';
+import 'order_invoice_actions.dart';
 
 /// Search bar + results for invoice preview inside «التقارير واليومية».
 ///
@@ -42,6 +43,30 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
   var _loading = false;
   Object? _error;
   List<Map<String, dynamic>> _hits = const [];
+  var _allDates = false;
+  var _generation = 0;
+
+  @override
+  void didUpdateWidget(ReportInvoiceSearch oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_allDates &&
+        (oldWidget.from != widget.from || oldWidget.to != widget.to)) {
+      final query = _controller.text.trim();
+      if (_searchable(query)) {
+        _debounce?.cancel();
+        _loading = true;
+        _debounce = Timer(const Duration(milliseconds: 350), () => _run(query));
+      }
+    }
+  }
+
+  bool _searchable(String q) =>
+      q.length >= 2 || parseDailyOrderQuery(q) != null;
+
+  void _toggleAllDates(bool value) {
+    setState(() => _allDates = value);
+    _onChanged(_controller.text);
+  }
 
   @override
   void dispose() {
@@ -53,6 +78,7 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
 
   void _onChanged(String text) {
     _debounce?.cancel();
+    _generation++;
     final trimmed = text.trim();
     if (trimmed.length < 2 && parseDailyOrderQuery(trimmed) == null) {
       setState(() {
@@ -67,21 +93,22 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
   }
 
   Future<void> _run(String query) async {
+    final generation = ++_generation;
     try {
       final hits = await searchReportInvoices(
         Supabase.instance.client,
         query,
-        from: widget.from,
-        to: widget.to,
+        from: _allDates ? null : widget.from,
+        to: _allDates ? null : widget.to,
       );
-      if (!mounted || _controller.text.trim() != query) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _hits = hits;
         _loading = false;
         _error = null;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -120,7 +147,7 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
       },
       style: TextStyle(fontSize: dense ? 13 : 14, fontWeight: FontWeight.w600),
       decoration: InputDecoration(
-        hintText: 'بحث برقم الطلب اليومي، كود العميل، الاسم، الهاتف، أو الشارع',
+        hintText: 'الاسم، كود العميل، الهاتف، رقم الطلب، ID، أو رقم فاتورة السيستم',
         isDense: true,
         contentPadding: EdgeInsets.symmetric(
           horizontal: 10,
@@ -142,6 +169,7 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
                 visualDensity: VisualDensity.compact,
                 onPressed: () {
                   _debounce?.cancel();
+                  _generation++;
                   _controller.clear();
                   setState(() {
                     _hits = const [];
@@ -172,9 +200,21 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
         _hits.isEmpty) {
       return Padding(
         padding: const EdgeInsets.only(top: 6),
-        child: Text(
-          'لا توجد نتائج',
-          style: TextStyle(color: palette.muted, fontSize: 12.5),
+        child: Wrap(
+          spacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              _allDates ? 'لا توجد نتائج' : 'لا توجد نتائج في الفترة المحددة',
+              style: TextStyle(color: palette.muted, fontSize: 12.5),
+            ),
+            if (!_allDates)
+              TextButton(
+                key: const Key('report-search-all-dates-empty'),
+                onPressed: () => _toggleAllDates(true),
+                child: const Text('ابحث في كل التواريخ'),
+              ),
+          ],
         ),
       );
     }
@@ -210,7 +250,8 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
               _ => 0.0,
             };
 
-            return ListTile(
+            final code = '${order['fujitsu_customer_no'] ?? ''}'.trim();
+            final tile = ListTile(
               key: Key('report-invoice-hit-${order['id']}'),
               dense: true,
               visualDensity: VisualDensity.compact,
@@ -222,8 +263,9 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
               ),
               subtitle: Text(
                 [
-                  if (phone.isNotEmpty) phone,
                   dailyOrderBadge(order),
+                  if (code.isNotEmpty) 'كود $code',
+                  if (phone.isNotEmpty) phone,
                   _statusLabel(order['status']),
                   if (whenLabel.isNotEmpty) whenLabel,
                 ].join(' • '),
@@ -246,11 +288,55 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
                 );
               },
             );
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                tile,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: OrderInvoiceActions(
+                    key: ValueKey('hit-invoice-${order['id']}'),
+                    order: order,
+                    report: true,
+                    dense: true,
+                    onLinked: (linked) => setState(() {
+                      _hits = [
+                        for (final h in _hits)
+                          '${h['id']}' == '${order['id']}'
+                              ? {...h, ...linked}
+                              : h,
+                      ];
+                    }),
+                  ),
+                ),
+              ],
+            );
           },
         ),
       ),
     );
   }
+
+  Widget _scopeChip() => Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: FilterChip(
+            key: const Key('report-search-all-dates'),
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            avatar: _allDates
+                ? null
+                : const Icon(Icons.history_rounded, size: 16),
+            label: const Text(
+              'بحث في كل التواريخ',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+            ),
+            selected: _allDates,
+            onSelected: _toggleAllDates,
+          ),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -260,7 +346,7 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
       return LayoutBuilder(
         builder: (context, constraints) {
           final width = (constraints.maxWidth * widget.widthFactor)
-              .clamp(220.0, 480.0);
+              .clamp(220.0, 520.0);
           return SizedBox(
             key: const Key('report-invoice-search'),
             width: width,
@@ -269,10 +355,18 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 _field(dense: true),
-                if (_hits.isNotEmpty || _error != null)
+                _scopeChip(),
+                if (_loading)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 4),
+                    child: LinearProgressIndicator(minHeight: 2),
+                  ),
+                if (_hits.isNotEmpty ||
+                    _error != null ||
+                    (!_loading && _searchable(_controller.text.trim())))
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
-                    child: _resultsList(palette, maxHeight: 180),
+                    child: _resultsList(palette, maxHeight: 260),
                   ),
               ],
             ),
@@ -306,11 +400,12 @@ class _ReportInvoiceSearchState extends State<ReportInvoiceSearch> {
           ),
           const SizedBox(height: 8),
           _field(dense: false),
+          _scopeChip(),
           if (_loading) ...[
             const SizedBox(height: 10),
             const LinearProgressIndicator(minHeight: 2),
           ],
-          _resultsList(palette, maxHeight: 220),
+          _resultsList(palette, maxHeight: 320),
         ],
       ),
     );

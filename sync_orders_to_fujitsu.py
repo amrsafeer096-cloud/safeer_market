@@ -3370,11 +3370,96 @@ def _fujitsu_cashier_completed(snap: dict[str, Any]) -> bool:
     return _fujitsu_hd_cashier_completed(snap)
 
 
+# retail.dbo.sal_invoices holds several document kinds side by side:
+#   2080  فاتورة بيع — the closed, paid sales invoice (the only one that
+#         moves stock and carries sal_invoice_payments rows)
+#    354  open / voided cashier basket (payedvalue 0)
+#    355  suspended / parked receipt
+#    357  voided lines (sal_invoices_items only)
+#   2030  returns (sal_invoices_items)
+# 354/355 carry the customer's customerno and the order's salesdoc while the
+# cashier is still scanning, so every invoice read goes through this filter.
+# status / end_time / pay_date are unused (NULL) on this POS; transdate is
+# the close timestamp.
+POS_SALES_TRANSTYPE = 201
+POS_CLOSED_INVOICE_DOCTYPE = 2080
+POS_PAYMENT_TOLERANCE = 1.0
+
+
+def _closed_invoice_where(alias: str = "h") -> str:
+    """SQL predicate true only for finalized, paid sal_invoices rows."""
+    a = alias
+    return (
+        f"{a}.transtype = {POS_SALES_TRANSTYPE} "
+        f"AND {a}.doctype = {POS_CLOSED_INVOICE_DOCTYPE} "
+        f"AND ISNULL({a}.invoiceno, 0) > 0 "
+        f"AND {a}.invoicedate IS NOT NULL "
+        f"AND {a}.transdate IS NOT NULL "
+        f"AND ISNULL({a}.totalvalue, 0) > 0 "
+        f"AND ISNULL({a}.payedvalue, 0) > 0 "
+        f"AND ABS(ISNULL({a}.totalvalue, 0) - ISNULL({a}.payedvalue, 0)) "
+        f"<= {POS_PAYMENT_TOLERANCE} "
+        "AND EXISTS (SELECT 1 FROM sal_invoice_payments cp WITH (NOLOCK) "
+        f"WHERE cp.branch = {a}.branch AND cp.transtype = {a}.transtype "
+        f"AND cp.doctype = {a}.doctype AND cp.invoiceno = {a}.invoiceno "
+        f"AND cp.invoicedate = {a}.invoicedate AND cp.pos_id = {a}.pos_id "
+        "AND ISNULL(cp.tender_type, 0) <> 0)"
+    )
+
+
+def _is_closed_retail_invoice(inv: Optional[dict[str, Any]]) -> bool:
+    """Python-side guard mirroring [_closed_invoice_where]."""
+    if not inv:
+        return False
+    try:
+        if int(inv.get("doctype") or 0) != POS_CLOSED_INVOICE_DOCTYPE:
+            return False
+        if int(inv.get("invoiceno") or 0) <= 0:
+            return False
+        if inv.get("transdate") is None:
+            return False
+        total = float(inv.get("totalvalue") or 0)
+        paid = float(inv.get("payedvalue") or 0)
+    except (TypeError, ValueError):
+        return False
+    return total > 0 and paid > 0 and abs(total - paid) <= POS_PAYMENT_TOLERANCE
+
+
+def normalize_customer_code(value: Any) -> int:
+    """' 002001465 ' / '2001465.0' / 2001465 → 2001465 (0 when absent)."""
+    if value is None:
+        return 0
+    text = str(value).strip()
+    if text.endswith(".0"):
+        text = text[:-2]
+    digits = "".join(ch for ch in text if ch.isdigit()).lstrip("0")
+    if not digits:
+        return 0
+    try:
+        return int(digits)
+    except ValueError:
+        return 0
+
+
+def _normalize_salesdoc(value: Any) -> str:
+    text = str(value or "").strip()
+    if text.isdigit():
+        return text.lstrip("0")
+    return text
+
+
+def _salesdoc_is_order_ref(value: Any) -> bool:
+    """True when salesdoc is a Fujitsu hd_orders OrderId (yyMMdd + 6 digits)."""
+    text = _normalize_salesdoc(value)
+    return len(text) == 12 and text.isdigit()
+
+
 def _format_retail_invoice_code(inv: dict[str, Any]) -> str:
-    """Build `1/7/101/291126` from sal_invoices fields (or use issue_org)."""
-    org = str(inv.get("issue_org") or "").strip()
-    if org:
-        return org
+    """Build `1/7/101/291126` from the invoice's own key.
+
+    issue_org is deliberately ignored: on a closed invoice it names the
+    suspended (355) receipt that was recalled, i.e. a different document.
+    """
     dt = inv.get("invoicedate") or inv.get("transdate")
     if isinstance(dt, datetime):
         ddmmyy = dt.strftime("%d%m%y")
@@ -3400,6 +3485,40 @@ def _retail_invoice_key(inv: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
+_RETAIL_INVOICE_SELECT = """
+    SELECT
+        h.branch, h.pos_id, h.invoiceno, h.invoice_id, h.cashierno,
+        h.customerno, h.totalvalue, h.transdate, h.invoicedate,
+        h.is_delivery, h.delivery,
+        LTRIM(RTRIM(ISNULL(h.a_customername, N''))) AS a_customername,
+        LTRIM(RTRIM(ISNULL(h.issue_org, N''))) AS issue_org,
+        LTRIM(RTRIM(ISNULL(h.salesdoc, N''))) AS salesdoc,
+        h.doctype, h.payedvalue
+    FROM sal_invoices h WITH (NOLOCK)
+"""
+
+
+def _retail_invoice_from_row(row: Any) -> dict[str, Any]:
+    return {
+        "branch": int(row[0] or 0),
+        "pos_id": int(row[1] or 0),
+        "invoiceno": int(row[2] or 0),
+        "invoice_id": int(row[3] or 0),
+        "cashierno": int(row[4] or 0),
+        "customerno": normalize_customer_code(row[5]),
+        "totalvalue": float(row[6] or 0),
+        "transdate": row[7],
+        "invoicedate": row[8],
+        "is_delivery": int(row[9] or 0),
+        "delivery": int(row[10] or 0),
+        "a_customername": str(row[11] or "").strip(),
+        "issue_org": str(row[12] or "").strip(),
+        "salesdoc": _normalize_salesdoc(row[13]),
+        "doctype": int(row[14] or 0),
+        "payedvalue": float(row[15] or 0),
+    }
+
+
 def _fetch_retail_delivery_invoices(
     cursor,
     customer_nos: list[int],
@@ -3407,9 +3526,11 @@ def _fetch_retail_delivery_invoices(
     day_from: datetime,
     day_to: datetime,
 ) -> dict[int, list[dict[str, Any]]]:
-    """Load today's delivery sal_invoices keyed by Fujitsu CustomerNo."""
+    """Closed delivery sal_invoices keyed by Fujitsu CustomerNo."""
     out: dict[int, list[dict[str, Any]]] = {}
-    nos = sorted({int(n) for n in customer_nos if int(n or 0) > 0})
+    nos = sorted(
+        {n for n in (normalize_customer_code(v) for v in customer_nos) if n > 0}
+    )
     if not nos:
         return out
     chunk_size = 80
@@ -3418,43 +3539,78 @@ def _fetch_retail_delivery_invoices(
         placeholders = ",".join("?" for _ in chunk)
         cursor.execute(
             f"""
-            SELECT
-                branch, pos_id, invoiceno, invoice_id, cashierno, customerno,
-                totalvalue, transdate, invoicedate, is_delivery, delivery,
-                LTRIM(RTRIM(ISNULL(a_customername, N''))) AS a_customername,
-                LTRIM(RTRIM(ISNULL(issue_org, N''))) AS issue_org,
-                LTRIM(RTRIM(ISNULL(salesdoc, N''))) AS salesdoc
-            FROM sal_invoices
-            WHERE customerno IN ({placeholders})
-              AND invoicedate >= ?
-              AND invoicedate < ?
+            {_RETAIL_INVOICE_SELECT}
+            WHERE h.customerno IN ({placeholders})
+              AND h.invoicedate >= ?
+              AND h.invoicedate < ?
+              AND {_closed_invoice_where("h")}
               AND (
-                ISNULL(is_delivery, 0) = 1
-                OR ISNULL(delivery, 0) <> 0
+                ISNULL(h.is_delivery, 0) = 1
+                OR ISNULL(h.delivery, 0) <> 0
               )
-            ORDER BY transdate DESC
+            ORDER BY h.transdate DESC
             """,
             tuple(chunk) + (day_from, day_to),
         )
         for row in cursor.fetchall():
-            inv = {
-                "branch": int(row[0] or 0),
-                "pos_id": int(row[1] or 0),
-                "invoiceno": int(row[2] or 0),
-                "invoice_id": int(row[3] or 0),
-                "cashierno": int(row[4] or 0),
-                "customerno": int(row[5] or 0),
-                "totalvalue": float(row[6] or 0),
-                "transdate": row[7],
-                "invoicedate": row[8],
-                "is_delivery": int(row[9] or 0),
-                "delivery": int(row[10] or 0),
-                "a_customername": str(row[11] or "").strip(),
-                "issue_org": str(row[12] or "").strip(),
-                "salesdoc": str(row[13] or "").strip(),
-            }
-            out.setdefault(inv["customerno"], []).append(inv)
+            inv = _retail_invoice_from_row(row)
+            if _is_closed_retail_invoice(inv):
+                out.setdefault(inv["customerno"], []).append(inv)
     return out
+
+
+def _fetch_retail_invoices_by_salesdoc(
+    cursor,
+    salesdocs: list[str],
+    *,
+    day_from: datetime,
+    day_to: datetime,
+) -> dict[str, list[dict[str, Any]]]:
+    """Closed invoices carrying one of [salesdocs], newest first."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    docs = sorted({d for d in (_normalize_salesdoc(v) for v in salesdocs) if d})
+    for i in range(0, len(docs), 80):
+        chunk = docs[i : i + 80]
+        placeholders = ",".join("?" for _ in chunk)
+        cursor.execute(
+            f"""
+            {_RETAIL_INVOICE_SELECT}
+            WHERE h.invoicedate >= ?
+              AND h.invoicedate < ?
+              AND h.salesdoc IN ({placeholders})
+              AND {_closed_invoice_where("h")}
+            ORDER BY h.transdate DESC
+            """,
+            (day_from, day_to) + tuple(chunk),
+        )
+        for row in cursor.fetchall():
+            inv = _retail_invoice_from_row(row)
+            if _is_closed_retail_invoice(inv):
+                out.setdefault(inv["salesdoc"], []).append(inv)
+    return out
+
+
+def _fetch_closed_invoice_by_code(cursor, code: str) -> Optional[dict[str, Any]]:
+    """The closed invoice named by [code], or None (open/void/missing)."""
+    parsed = _parse_invoice_code_parts(code)
+    if not parsed:
+        return None
+    invoiceno, pos_id, branch, idate = parsed
+    cursor.execute(
+        f"""
+        {_RETAIL_INVOICE_SELECT}
+        WHERE h.branch = ? AND h.pos_id = ? AND h.invoiceno = ?
+          AND h.invoicedate >= ? AND h.invoicedate < ?
+          AND {_closed_invoice_where("h")}
+        ORDER BY h.transdate DESC
+        """,
+        (branch, pos_id, invoiceno, idate, idate + timedelta(days=1)),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return None
+    inv = _retail_invoice_from_row(row)
+    return inv if _is_closed_retail_invoice(inv) else None
 
 
 def _normalize_invoice_code(code: Any) -> str:
@@ -3513,11 +3669,18 @@ def _invoice_eligible_for_order(
       - invoice timestamp strictly AFTER order.created_at
       - invoice timestamp >= prep_started_at - 30s (never minutes early)
     """
+    if not _is_closed_retail_invoice(inv):
+        return None
     key = _retail_invoice_key(inv)
     if key in used_keys:
         return None
     code = _normalize_invoice_code(_format_retail_invoice_code(inv))
     if code and (not ignore_claimed) and code in claimed_codes:
+        return None
+    salesdoc = _normalize_salesdoc(inv.get("salesdoc"))
+    own_doc = _normalize_salesdoc(order.get("fujitsu_order_id"))
+    if _salesdoc_is_order_ref(salesdoc) and salesdoc != own_doc:
+        # Rung up for a different order of the same customer.
         return None
     if require_fresh and not _order_is_within_invoice_match_window(order):
         return None
@@ -3539,7 +3702,7 @@ def _invoice_eligible_for_order(
             return None
 
     prep_started = _parse_iso_dt(order.get("prep_started_at"))
-    if prep_started is not None:
+    if prep_started is not None and not (salesdoc and salesdoc == own_doc):
         earliest = prep_started.timestamp() - INVOICE_PREP_START_SKEW_SECONDS
         if inv_ts.timestamp() < earliest:
             return None
@@ -3601,7 +3764,11 @@ def _match_order_for_retail_invoice(
     if inv_ts is None:
         return None
 
-    salesdoc = str(inv.get("salesdoc") or "").strip()
+    salesdoc = _normalize_salesdoc(inv.get("salesdoc"))
+    if _salesdoc_is_order_ref(salesdoc) and (
+        salesdoc not in orders_by_fj or salesdoc in used_order_ids
+    ):
+        return None
     if salesdoc and salesdoc in orders_by_fj and salesdoc not in used_order_ids:
         order = orders_by_fj[salesdoc]
         # Direct OrderId/QR hit (salesdoc) — authoritative even if a stale
@@ -3620,7 +3787,7 @@ def _match_order_for_retail_invoice(
     if code and code in claimed_codes:
         return None
 
-    cust = int(inv.get("customerno") or 0)
+    cust = normalize_customer_code(inv.get("customerno"))
     candidates: list[tuple[tuple[int, float, float], str]] = []
     for fj_str in fj_by_customer.get(cust, []):
         if fj_str in used_order_ids:
@@ -3994,10 +4161,19 @@ def _fetch_sal_invoice_items(
         WHERE i.branch = ?
           AND i.pos_id = ?
           AND i.invoiceno = ?
+          AND i.transtype = ?
+          AND i.doctype = ?
           AND CONVERT(date, i.invoicedate) = CONVERT(date, ?)
         ORDER BY i.transno
         """,
-        (branch, pos_id, invoiceno, idate),
+        (
+            branch,
+            pos_id,
+            invoiceno,
+            POS_SALES_TRANSTYPE,
+            POS_CLOSED_INVOICE_DOCTYPE,
+            idate,
+        ),
     )
     rows = cursor.fetchall() or []
     any_finalized = any(int(r[10] or 0) == 1 for r in rows)
@@ -4284,10 +4460,34 @@ def _compare_order_to_invoice(
     invoice_lines: list[dict[str, Any]],
 ) -> tuple[bool, int]:
     """Return (has_mismatch, mismatch_count) after aggregating split packs."""
+    summary = _compare_order_to_invoice_summary(order_lines, invoice_lines)
+    return summary["status"] == "has_diff", int(summary["mismatch_count"])
+
+
+def _compare_line_brief(line: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": line.get("name"),
+        "barcode": line.get("barcode"),
+        "qty": line.get("qty"),
+        "unit_price": round(_net_unit_price(line), 3),
+        "line_total": line.get("line_total"),
+    }
+
+
+def _compare_order_to_invoice_summary(
+    order_lines: list[dict[str, Any]],
+    invoice_lines: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Structured comparison persisted with the linked invoice."""
     ordered = _aggregate_compare_lines(order_lines)
     billable = _aggregate_compare_lines(invoice_lines)
     used_invoice: set[int] = set()
     mismatches = 0
+    missing: list[dict[str, Any]] = []
+    extra: list[dict[str, Any]] = []
+    qty_diffs: list[dict[str, Any]] = []
+    price_diffs: list[dict[str, Any]] = []
+    matched = 0
 
     def find_invoice_match(ol: dict[str, Any]) -> Optional[int]:
         o_key = ol.get("_key") or _aggregate_key(ol)
@@ -4324,18 +4524,53 @@ def _compare_order_to_invoice(
         idx = find_invoice_match(ol)
         if idx is None:
             mismatches += 1
+            missing.append(_compare_line_brief(ol))
             continue
         used_invoice.add(idx)
-        if not _qty_matches(ol, billable[idx]) or not _price_matches(
-            ol, billable[idx]
-        ):
+        il = billable[idx]
+        qty_ok = _qty_matches(ol, il)
+        price_ok = _price_matches(ol, il)
+        if not qty_ok:
+            qty_diffs.append(
+                {
+                    "name": ol.get("name"),
+                    "barcode": ol.get("barcode"),
+                    "ordered": ol.get("qty"),
+                    "billed": il.get("qty"),
+                }
+            )
+        if not price_ok:
+            price_diffs.append(
+                {
+                    "name": ol.get("name"),
+                    "barcode": ol.get("barcode"),
+                    "ordered": round(_net_unit_price(ol), 3),
+                    "billed": round(_net_unit_price(il), 3),
+                }
+            )
+        if qty_ok and price_ok:
+            matched += 1
+        else:
             mismatches += 1
 
-    for i, _il in enumerate(billable):
+    for i, il in enumerate(billable):
         if i not in used_invoice:
             mismatches += 1
+            extra.append(_compare_line_brief(il))
 
-    return mismatches > 0, mismatches
+    return {
+        "status": "has_diff" if mismatches > 0 else "matched",
+        "mismatch_count": mismatches,
+        "matched_count": matched,
+        "missing_items": missing,
+        "extra_items": extra,
+        "qty_diffs": qty_diffs,
+        "price_diffs": price_diffs,
+        "order_total": round(sum(_as_float(o.get("line_total")) for o in ordered), 3),
+        "invoice_goods_total": round(
+            sum(_as_float(b.get("line_total")) for b in billable), 3
+        ),
+    }
 
 
 def _invoice_compare_patch(
@@ -4372,7 +4607,10 @@ def _invoice_compare_patch(
     except (TypeError, ValueError):
         total = 0.0
     order_lines = _load_order_items_for_compare(str(order["id"]))
-    has_mm, mm_count = _compare_order_to_invoice(order_lines, items)
+    summary = _compare_order_to_invoice_summary(order_lines, items)
+    retail_invoice["comparison"] = summary
+    has_mm = summary["status"] == "has_diff"
+    mm_count = summary["mismatch_count"]
     return {
         "fujitsu_invoice_items": snapshot,
         "fujitsu_invoice_total": round(total, 3),
@@ -4499,7 +4737,7 @@ def fetch_system_receipt(cursor, invoice_code: str) -> Optional[dict[str, Any]]:
         return None
     invoiceno, pos_id, branch, idate = parsed
     cursor.execute(
-        """
+        f"""
         SELECT TOP 1
             h.branch, h.pos_id, h.invoiceno, h.invoicedate, h.transdate,
             LTRIM(RTRIM(ISNULL(h.transtime, ''))) AS transtime,
@@ -4516,6 +4754,7 @@ def fetch_system_receipt(cursor, invoice_code: str) -> Optional[dict[str, Any]]:
         LEFT JOIN sys_branch b WITH (NOLOCK) ON b.branch = h.branch
         WHERE h.branch = ? AND h.pos_id = ? AND h.invoiceno = ?
           AND CONVERT(date, h.invoicedate) = CONVERT(date, ?)
+          AND {_closed_invoice_where("h")}
         ORDER BY h.transdate DESC
         """,
         (branch, pos_id, invoiceno, idate),
@@ -4540,9 +4779,17 @@ def fetch_system_receipt(cursor, invoice_code: str) -> Optional[dict[str, Any]]:
         FROM sal_invoice_payments p WITH (NOLOCK)
         LEFT JOIN sys_payment s WITH (NOLOCK) ON s.payment = p.tender_type
         WHERE p.branch = ? AND p.pos_id = ? AND p.invoiceno = ?
+          AND p.transtype = ? AND p.doctype = ?
           AND CONVERT(date, p.invoicedate) = CONVERT(date, ?)
         """,
-        (inv["branch"], inv["pos_id"], inv["invoiceno"], inv["invoicedate"]),
+        (
+            inv["branch"],
+            inv["pos_id"],
+            inv["invoiceno"],
+            POS_SALES_TRANSTYPE,
+            POS_CLOSED_INVOICE_DOCTYPE,
+            inv["invoicedate"],
+        ),
     )
     payments: list[dict[str, Any]] = []
     tendered = 0.0
@@ -4614,6 +4861,8 @@ def fetch_system_receipt(cursor, invoice_code: str) -> Optional[dict[str, Any]]:
     header_discount = float(head[13] or 0)
     return {
         "ready": True,
+        "finalized": True,
+        "doctype": POS_CLOSED_INVOICE_DOCTYPE,
         "invoice_code": code,
         "store_name": STORE_NAME_FALLBACK,
         "branch_name": str(head[17] or "").strip() or None,
@@ -4767,45 +5016,17 @@ def backfill_fujitsu_invoice_snapshots(
     updated = 0
     for order in res.data or []:
         code = _normalize_invoice_code(order.get("fujitsu_invoice_code"))
-        parsed = _parse_invoice_code_parts(code)
-        if not parsed:
-            continue
-        invoiceno, pos_id, branch, idate = parsed
-        inv = {
-            "branch": branch,
-            "pos_id": pos_id,
-            "invoiceno": invoiceno,
-            "invoicedate": idate,
-            "totalvalue": None,
-        }
-        # Prefer live total from sal_invoices header when available.
         try:
-            cursor.execute(
-                """
-                SELECT TOP 1 totalvalue, invoicedate, transdate
-                FROM sal_invoices WITH (NOLOCK)
-                WHERE branch = ? AND pos_id = ? AND invoiceno = ?
-                  AND CONVERT(date, invoicedate) = CONVERT(date, ?)
-                ORDER BY transdate DESC
-                """,
-                (branch, pos_id, invoiceno, idate),
-            )
-            hdr = cursor.fetchone()
-            if hdr:
-                inv["totalvalue"] = float(hdr[0] or 0)
-                if hdr[1] is not None:
-                    inv["invoicedate"] = hdr[1]
-        except Exception:
-            pass
-        try:
+            inv = _fetch_closed_invoice_by_code(cursor, code)
+            if inv is None:
+                # Not a closed invoice: the linker repairs or clears it.
+                continue
             inv["items"] = _fetch_sal_invoice_items(cursor, inv)
         except Exception as exc:
             log(f"⚠️ backfill items failed for {code}: {exc}")
             continue
-        if inv["totalvalue"] is None:
-            inv["totalvalue"] = sum(
-                float(ln.get("line_total") or 0) for ln in inv["items"]
-            )
+        if not inv["items"]:
+            continue
         patch = _invoice_compare_patch(order, inv)
         if not patch:
             continue
@@ -4827,6 +5048,502 @@ def backfill_fujitsu_invoice_snapshots(
     return updated
 
 
+# ---------------------------------------------------------------------------
+# Permanent invoice linking across every order status
+# ---------------------------------------------------------------------------
+INVOICE_LINK_POLL_SECONDS = 15
+INVOICE_LINK_LOOKBACK_DAYS = 7
+INVOICE_LINK_MAX_GAP_HOURS = 12
+INVOICE_REQUEST_POLL_SECONDS = 2
+_INVOICE_LINK_STATUSES = (
+    "preparing",
+    "processing",
+    "ready_for_delivery",
+    "readyForDelivery",
+    "out_for_delivery",
+    "outForDelivery",
+    "delivered",
+    "completed",
+)
+_INVOICE_LINK_COLS = (
+    "id, status, created_at, prep_started_at, prep_completed_at, "
+    "total_amount, fujitsu_order_id, fujitsu_customer_no, "
+    "fujitsu_invoice_code, fujitsu_invoice_total, order_source"
+)
+_INVOICE_LINK_VERIFIED: set[str] = set()
+_INVOICE_LINK_MISSES: dict[str, float] = {}
+_INVOICE_TABLE_DISABLED_UNTIL = 0.0
+_INVOICE_REQUESTS_DISABLED_UNTIL = 0.0
+
+
+def _cleared_invoice_patch() -> dict[str, Any]:
+    return {
+        "fujitsu_invoice_code": None,
+        "fujitsu_invoice_items": None,
+        "fujitsu_invoice_total": None,
+        "invoice_has_mismatch": False,
+        "invoice_mismatch_count": 0,
+        "pos_receipt_snapshot": None,
+    }
+
+
+def _clear_order_invoice(order_id: str) -> None:
+    """Detach an invoice that proved to be open, voided or someone else's."""
+    _orders_bridge_update(order_id, _cleared_invoice_patch())
+    if _invoice_table_available():
+        try:
+            supabase.table("order_fujitsu_invoices").update(
+                {"match_status": "unlinked", "updated_at": utc_now_iso()}
+            ).eq("order_id", order_id).execute()
+        except Exception as exc:
+            _note_invoice_table_error(exc)
+
+
+def _release_invoice_code_from_others(code: str, order_id: str) -> None:
+    try:
+        res = (
+            supabase.table("orders")
+            .select("id")
+            .eq("fujitsu_invoice_code", code)
+            .neq("id", order_id)
+            .execute()
+        )
+        for row in res.data or []:
+            _clear_order_invoice(str(row["id"]))
+            _INVOICE_LINK_VERIFIED.discard(str(row["id"]))
+    except Exception as exc:
+        log(f"⚠️ could not release invoice {code}: {exc}")
+
+
+def _invoice_table_available() -> bool:
+    return time.monotonic() >= _INVOICE_TABLE_DISABLED_UNTIL
+
+
+def _note_invoice_table_error(exc: Exception) -> None:
+    global _INVOICE_TABLE_DISABLED_UNTIL
+    msg = str(exc).lower()
+    if "order_fujitsu_invoices" in msg and (
+        "does not exist" in msg or "schema cache" in msg or "pgrst205" in msg
+    ):
+        # Migration not applied yet; re-check in 5 minutes.
+        _INVOICE_TABLE_DISABLED_UNTIL = time.monotonic() + 300
+        return
+    log(f"⚠️ order_fujitsu_invoices write failed: {exc}")
+
+
+def _invoice_day_window(order: dict[str, Any]) -> tuple[datetime, datetime]:
+    created = _parse_iso_dt(order.get("created_at")) or datetime.now(timezone.utc)
+    local = created.astimezone(EGYPT_TZ)
+    day = datetime(local.year, local.month, local.day)
+    return day, day + timedelta(days=2)
+
+
+def _order_customer_code(cursor, order: dict[str, Any]) -> int:
+    code = normalize_customer_code(order.get("fujitsu_customer_no"))
+    if code:
+        return code
+    fj = _normalize_salesdoc(order.get("fujitsu_order_id"))
+    if fj.isdigit():
+        snap = _fetch_fujitsu_order_snapshots(cursor, [int(fj)]).get(int(fj)) or {}
+        return normalize_customer_code(snap.get("customer_no"))
+    return 0
+
+
+def _invoice_belongs_to_order(order: dict[str, Any], inv: dict[str, Any]) -> bool:
+    """Sanity check for an already-linked invoice."""
+    if not _is_closed_retail_invoice(inv):
+        return False
+    salesdoc = _normalize_salesdoc(inv.get("salesdoc"))
+    own = _normalize_salesdoc(order.get("fujitsu_order_id"))
+    if _salesdoc_is_order_ref(salesdoc):
+        return salesdoc == own
+    cust = normalize_customer_code(order.get("fujitsu_customer_no"))
+    if cust and inv.get("customerno") and inv["customerno"] != cust:
+        return False
+    inv_ts = _invoice_trans_utc(inv)
+    created = _parse_iso_dt(order.get("created_at"))
+    if inv_ts is None:
+        return False
+    if created is not None and inv_ts <= created:
+        return False
+    return True
+
+
+def _claimed_codes_among(codes: list[str], order_id: str) -> set[str]:
+    if not codes:
+        return set()
+    res = (
+        supabase.table("orders")
+        .select("id, fujitsu_invoice_code")
+        .in_("fujitsu_invoice_code", codes[:200])
+        .neq("id", order_id)
+        .execute()
+    )
+    return {
+        _normalize_invoice_code(r.get("fujitsu_invoice_code"))
+        for r in res.data or []
+    }
+
+
+def _next_customer_order_start(
+    order: dict[str, Any], customer: int
+) -> Optional[datetime]:
+    """Start of the same customer's next order: later receipts are theirs."""
+    created = _parse_iso_dt(order.get("created_at"))
+    if created is None or not customer:
+        return None
+    res = (
+        supabase.table("orders")
+        .select("id, created_at, prep_started_at, status")
+        .eq("fujitsu_customer_no", customer)
+        .gt("created_at", created.isoformat())
+        .lt("created_at", (created + timedelta(days=1)).isoformat())
+        .order("created_at")
+        .limit(10)
+        .execute()
+    )
+    for row in res.data or []:
+        if str(row.get("status") or "").lower() in ("cancelled", "canceled"):
+            continue
+        start = _parse_iso_dt(row.get("prep_started_at"))
+        if start is not None:
+            return start
+    return None
+
+
+def find_closed_invoice_for_order(
+    cursor, order: dict[str, Any]
+) -> Optional[tuple[dict[str, Any], str]]:
+    """(invoice, match_method) for [order], closed invoices only."""
+    day_from, day_to = _invoice_day_window(order)
+    own = _normalize_salesdoc(order.get("fujitsu_order_id"))
+    order_id = str(order.get("id") or "")
+    created = _parse_iso_dt(order.get("created_at"))
+
+    if _salesdoc_is_order_ref(own):
+        direct = _fetch_retail_invoices_by_salesdoc(
+            cursor, [own], day_from=day_from - timedelta(days=1), day_to=day_to
+        ).get(own, [])
+        for inv in direct:
+            inv_ts = _invoice_trans_utc(inv)
+            if inv_ts is None:
+                continue
+            if created is not None and inv_ts <= created:
+                continue
+            return inv, "salesdoc"
+
+    customer = _order_customer_code(cursor, order)
+    if not customer:
+        return None
+    invoices = _fetch_retail_delivery_invoices(
+        cursor, [customer], day_from=day_from, day_to=day_to
+    ).get(customer, [])
+    invoices = [i for i in invoices if not _salesdoc_is_order_ref(i.get("salesdoc"))]
+    if not invoices:
+        return None
+    claimed = _claimed_codes_among(
+        [_format_retail_invoice_code(i) for i in invoices], order_id
+    )
+    anchor = _parse_iso_dt(order.get("prep_started_at")) or created
+    next_start = _next_customer_order_start(order, customer)
+    expected = _order_total_for_match(order, None)
+    scored: list[tuple[tuple[int, float], dict[str, Any]]] = []
+    for inv in invoices:
+        inv_ts = _invoice_eligible_for_order(
+            order,
+            inv,
+            used_keys=set(),
+            claimed_codes=claimed,
+            require_fresh=False,
+        )
+        if inv_ts is None:
+            continue
+        gap = (inv_ts - anchor).total_seconds() if anchor else 0.0
+        if gap > INVOICE_LINK_MAX_GAP_HOURS * 3600:
+            continue
+        if next_start is not None and inv_ts >= next_start:
+            continue
+        delta = abs(float(inv.get("totalvalue") or 0) - expected)
+        exact = 0 if expected > 0 and delta <= INVOICE_TOTAL_EXACT_TOLERANCE else 1
+        scored.append(((exact, gap), inv))
+    if not scored:
+        return None
+    scored.sort(key=lambda x: x[0])
+    return scored[0][1], "customer"
+
+
+def persist_order_invoice(
+    cursor,
+    order: dict[str, Any],
+    inv: dict[str, Any],
+    *,
+    match_method: str,
+) -> Optional[dict[str, Any]]:
+    """Store the closed invoice snapshot + comparison. Never touches status."""
+    if not _is_closed_retail_invoice(inv):
+        return None
+    order_id = str(order["id"])
+    code = _normalize_invoice_code(_format_retail_invoice_code(inv))
+    if "items" not in inv or not inv.get("items"):
+        inv["items"] = _fetch_sal_invoice_items(cursor, inv)
+    if not inv["items"]:
+        return None
+    receipt = fetch_system_receipt(cursor, code)
+    if receipt is None:
+        return None
+    patch = _invoice_compare_patch(order, inv)
+    if not patch:
+        return None
+    comparison = inv.get("comparison") or {}
+    receipt["comparison"] = comparison
+    receipt["match_status"] = comparison.get("status")
+    if _normalize_invoice_code(order.get("fujitsu_invoice_code")) != code:
+        _release_invoice_code_from_others(code, order_id)
+        patch["fujitsu_invoice_code"] = code
+    patch["pos_receipt_snapshot"] = receipt
+    _orders_bridge_update(order_id, patch)
+    _claim_invoice_code(code)
+
+    closed = _invoice_trans_utc(inv)
+    record = {
+        "order_id": order_id,
+        "invoice_code": code,
+        "closed_at": closed.isoformat() if closed else None,
+        "customer_no": inv.get("customerno") or None,
+        "salesdoc": inv.get("salesdoc") or None,
+        "total": patch["fujitsu_invoice_total"],
+        "paid": round(float(inv.get("payedvalue") or 0), 3),
+        "totals": receipt.get("totals") or {},
+        "payments": receipt.get("payments") or [],
+        "items": patch["fujitsu_invoice_items"],
+        "receipt": receipt,
+        "match_status": comparison.get("status") or "has_diff",
+        "mismatch_count": patch["invoice_mismatch_count"],
+        "comparison": comparison,
+        "match_method": match_method,
+        "updated_at": utc_now_iso(),
+    }
+    if _invoice_table_available():
+        try:
+            supabase.table("order_fujitsu_invoices").upsert(
+                record, on_conflict="order_id"
+            ).execute()
+        except Exception as exc:
+            _note_invoice_table_error(exc)
+    _INVOICE_LINK_VERIFIED.add(order_id)
+    return {"patch": patch, "record": record}
+
+
+def link_order_invoice(cursor, order: dict[str, Any]) -> dict[str, Any]:
+    """Verify or (re)link one order's closed invoice."""
+    order_id = str(order["id"])
+    code = _normalize_invoice_code(order.get("fujitsu_invoice_code"))
+    own = _normalize_salesdoc(order.get("fujitsu_order_id"))
+    if code:
+        current = _fetch_closed_invoice_by_code(cursor, code)
+        if current is not None and _invoice_belongs_to_order(order, current):
+            method = (
+                "salesdoc"
+                if own and _normalize_salesdoc(current.get("salesdoc")) == own
+                else "customer"
+            )
+            if method == "customer":
+                better = find_closed_invoice_for_order(cursor, order)
+                if better is not None and better[1] == "salesdoc":
+                    current, method = better
+            saved = persist_order_invoice(cursor, order, current, match_method=method)
+            if saved:
+                return {"linked": True, **saved}
+            return {"linked": False, "reason": "invoice_lines_missing"}
+        _clear_order_invoice(order_id)
+        _claimed_invoice_codes.discard(code)
+        order = {**order, "fujitsu_invoice_code": None}
+        log(f"🧹 detached non-final / foreign invoice {code} from {order_id}")
+
+    found = find_closed_invoice_for_order(cursor, order)
+    if found is None:
+        return {"linked": False, "reason": "no_closed_invoice"}
+    inv, method = found
+    saved = persist_order_invoice(cursor, order, inv, match_method=method)
+    if not saved:
+        return {"linked": False, "reason": "invoice_lines_missing"}
+    log(
+        f"🧾 linked closed invoice {_format_retail_invoice_code(inv)} "
+        f"→ #{own or order_id} ({method})"
+    )
+    return {"linked": True, **saved}
+
+
+def _fetch_invoice_link_order(order_id: str) -> Optional[dict[str, Any]]:
+    res = (
+        supabase.table("orders")
+        .select(_INVOICE_LINK_COLS)
+        .eq("id", order_id)
+        .limit(1)
+        .execute()
+    )
+    return (res.data or [None])[0]
+
+
+def _invoice_already_persisted(cursor, order: dict[str, Any], code: str) -> bool:
+    """True when [code] is closed, owned and already stored in full."""
+    inv = _fetch_closed_invoice_by_code(cursor, code)
+    if inv is None or not _invoice_belongs_to_order(order, inv):
+        return False
+    oid = str(order["id"])
+    if _invoice_table_available():
+        try:
+            res = (
+                supabase.table("order_fujitsu_invoices")
+                .select("invoice_code, match_status")
+                .eq("order_id", oid)
+                .limit(1)
+                .execute()
+            )
+            row = (res.data or [None])[0]
+            return bool(
+                row
+                and row.get("invoice_code") == code
+                and row.get("match_status") in ("matched", "has_diff")
+            )
+        except Exception as exc:
+            _note_invoice_table_error(exc)
+    res = (
+        supabase.table("orders")
+        .select("finalized:pos_receipt_snapshot->>finalized, "
+                "code:pos_receipt_snapshot->>invoice_code, "
+                "status:pos_receipt_snapshot->>match_status")
+        .eq("id", oid)
+        .limit(1)
+        .execute()
+    )
+    row = (res.data or [{}])[0]
+    return (
+        row.get("finalized") == "true"
+        and row.get("code") == code
+        and bool(row.get("status"))
+    )
+
+
+def sync_order_invoice_links(cursor, *, limit: int = 12) -> int:
+    """Link / verify invoices for recent orders in every relevant status."""
+    cutoff = datetime.now(timezone.utc) - timedelta(days=INVOICE_LINK_LOOKBACK_DAYS)
+    rows: list[dict[str, Any]] = []
+    page = 500
+    start = 0
+    while start < 3000:
+        res = (
+            supabase.table("orders")
+            .select(_INVOICE_LINK_COLS)
+            .in_("status", list(_INVOICE_LINK_STATUSES))
+            .gte("created_at", cutoff.isoformat())
+            .order("created_at", desc=True)
+            .range(start, start + page - 1)
+            .execute()
+        )
+        batch = res.data or []
+        rows.extend(batch)
+        if len(batch) < page:
+            break
+        start += page
+
+    now = time.monotonic()
+    done = 0
+    # Unlinked orders first so fresh receipts show up immediately.
+    rows.sort(key=lambda r: 1 if r.get("fujitsu_invoice_code") else 0)
+    for order in rows:
+        if done >= limit:
+            break
+        oid = str(order.get("id") or "")
+        if not oid or oid in _INVOICE_LINK_VERIFIED:
+            continue
+        if str(order.get("order_source") or "").lower() == "external":
+            continue
+        fj = str(order.get("fujitsu_order_id") or "").strip()
+        if fj.upper() == "SKIPPED":
+            continue
+        status = str(order.get("status") or "").lower()
+        if (
+            status in ("preparing", "processing")
+            and not order.get("prep_completed_at")
+            and not order.get("fujitsu_invoice_code")
+        ):
+            # The cashier auto-complete owns still-open preparation.
+            continue
+        retry_at = _INVOICE_LINK_MISSES.get(oid)
+        if retry_at is not None and now < retry_at:
+            continue
+        done += 1
+        try:
+            code = _normalize_invoice_code(order.get("fujitsu_invoice_code"))
+            if code and _invoice_already_persisted(cursor, order, code):
+                _INVOICE_LINK_VERIFIED.add(oid)
+                continue
+            result = link_order_invoice(cursor, order)
+        except Exception as exc:
+            log(f"⚠️ invoice link failed for {oid}: {exc}")
+            _INVOICE_LINK_MISSES[oid] = now + 120
+            continue
+        if result.get("linked"):
+            _INVOICE_LINK_MISSES.pop(oid, None)
+        else:
+            created = _parse_iso_dt(order.get("created_at"))
+            fresh = created is not None and (
+                datetime.now(timezone.utc) - created
+            ) < timedelta(hours=6)
+            _INVOICE_LINK_MISSES[oid] = now + (30 if fresh else 1800)
+    return done
+
+
+def process_invoice_link_requests(cursor_runner: Any) -> int:
+    """Serve on-demand «سحب الفاتورة» requests queued through Supabase."""
+    global _INVOICE_REQUESTS_DISABLED_UNTIL
+    if time.monotonic() < _INVOICE_REQUESTS_DISABLED_UNTIL:
+        return 0
+    try:
+        res = (
+            supabase.table("order_fujitsu_invoice_requests")
+            .select("order_id, requested_at")
+            .eq("status", "pending")
+            .order("requested_at")
+            .limit(5)
+            .execute()
+        )
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "order_fujitsu_invoice_requests" in msg:
+            _INVOICE_REQUESTS_DISABLED_UNTIL = time.monotonic() + 300
+        else:
+            log(f"⚠️ invoice request poll failed: {exc}")
+        return 0
+    handled = 0
+    for req in res.data or []:
+        oid = str(req.get("order_id") or "")
+        status, detail = "error", None
+        try:
+            order = _fetch_invoice_link_order(oid)
+            if order is None:
+                detail = "order_not_found"
+            else:
+                result = cursor_runner(lambda cur, o=order: link_order_invoice(cur, o))
+                if result.get("linked"):
+                    status = "linked"
+                    detail = result["record"]["invoice_code"]
+                else:
+                    status = "not_found"
+                    detail = result.get("reason")
+        except Exception as exc:
+            detail = str(exc)[:300]
+        try:
+            supabase.table("order_fujitsu_invoice_requests").update(
+                {"status": status, "detail": detail, "handled_at": utc_now_iso()}
+            ).eq("order_id", oid).execute()
+        except Exception as exc:
+            log(f"⚠️ invoice request update failed for {oid}: {exc}")
+        handled += 1
+    return handled
+
+
 def apply_cashier_auto_complete(
     order: dict[str, Any],
     snap: dict[str, Any],
@@ -4843,6 +5560,8 @@ def apply_cashier_auto_complete(
     """
     if order.get("prep_completed_at"):
         return False
+    if retail_invoice is not None and not _is_closed_retail_invoice(retail_invoice):
+        retail_invoice = None
     if retail_invoice is None and not _fujitsu_hd_cashier_completed(snap):
         return False
 
@@ -4875,27 +5594,9 @@ def apply_cashier_auto_complete(
             patch["fujitsu_invoice_code"] = invoice_code
             # If a stale order wrongly claimed this code, free it first so
             # the unique index / salesdoc reassignment can succeed.
-            try:
-                # Free stolen invoice codes from other rows (bridge write).
-                supabase.table("orders").update(
-                    {
-                        "fujitsu_invoice_code": None,
-                        "updated_by_fujitsu": True,
-                    }
-                ).eq("fujitsu_invoice_code", invoice_code).neq(
-                    "id", str(order["id"])
-                ).execute()
-            except Exception:
-                try:
-                    supabase.table("orders").update(
-                        {"fujitsu_invoice_code": None}
-                    ).eq("fujitsu_invoice_code", invoice_code).neq(
-                        "id", str(order["id"])
-                    ).execute()
-                except Exception:
-                    pass
+            _release_invoice_code_from_others(invoice_code, str(order["id"]))
         # Snapshot cashier lines for admin audit («مقارنة الطلب بالسيستم»).
-        if not _FUJITSU_INVOICE_ITEMS_DISABLED:
+        if not _FUJITSU_INVOICE_ITEMS_DISABLED and retail_invoice.get("items"):
             patch.update(_invoice_compare_patch(order, retail_invoice))
 
     status_code = int(snap.get("status_code") or 0)
@@ -4960,6 +5661,8 @@ def apply_cashier_auto_complete(
 
     if invoice_code:
         _claim_invoice_code(invoice_code)
+        # The linker stores the receipt + structured comparison next pass.
+        _INVOICE_LINK_VERIFIED.discard(str(order["id"]))
 
     fj = str(order.get("fujitsu_order_id") or "").strip()
     preparer = str(
@@ -5555,6 +6258,8 @@ def _cashier_fast_loop() -> None:
         f"(every {CASHIER_POLL_SECONDS}s, dedicated supabase client)"
     )
     last_receipt_backfill = 0.0
+    last_invoice_link = 0.0
+    last_invoice_requests = 0.0
     while True:
         started = time.monotonic()
         try:
@@ -5574,6 +6279,12 @@ def _cashier_fast_loop() -> None:
                 _cashier_sql.run(
                     lambda cur: backfill_pos_receipt_snapshots(cur, limit=10)
                 )
+            if started - last_invoice_requests >= INVOICE_REQUEST_POLL_SECONDS:
+                last_invoice_requests = started
+                process_invoice_link_requests(_cashier_sql.run)
+            if started - last_invoice_link >= INVOICE_LINK_POLL_SECONDS:
+                last_invoice_link = started
+                _cashier_sql.run(lambda cur: sync_order_invoice_links(cur))
         except Exception as exc:
             if _is_transient_supabase_error(exc):
                 log(f"⚠️ cashier supabase reset after: {exc}")

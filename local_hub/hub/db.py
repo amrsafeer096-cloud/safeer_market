@@ -129,6 +129,52 @@ CREATE TABLE IF NOT EXISTS order_action_logs (
 CREATE INDEX IF NOT EXISTS order_action_logs_order_idx
   ON order_action_logs(order_id);
 
+-- «سجل حركات الطلب» (mirror of public.order_activity_logs).
+CREATE TABLE IF NOT EXISTS order_activity_logs (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL,
+  action_type TEXT NOT NULL,
+  item_name TEXT,
+  details TEXT,
+  actor_name TEXT,
+  actor_role TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS order_activity_logs_order_idx
+  ON order_activity_logs(order_id, created_at);
+
+-- Closed POS invoice + comparison (mirror of public.order_fujitsu_invoices).
+CREATE TABLE IF NOT EXISTS order_fujitsu_invoices (
+  order_id TEXT PRIMARY KEY,
+  invoice_code TEXT NOT NULL,
+  closed_at TEXT,
+  customer_no INTEGER,
+  salesdoc TEXT,
+  total REAL,
+  paid REAL,
+  match_status TEXT,
+  mismatch_count INTEGER NOT NULL DEFAULT 0,
+  match_method TEXT,
+  updated_at TEXT,
+  data_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS order_fujitsu_invoices_code_idx
+  ON order_fujitsu_invoices(invoice_code);
+
+-- Substitute requests (mirror of public.order_item_alternatives).
+CREATE TABLE IF NOT EXISTS order_item_alternatives (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL,
+  original_order_item_id TEXT,
+  status TEXT,
+  created_at TEXT,
+  available_original_qty REAL NOT NULL DEFAULT 0,
+  proposed_substitute_qty REAL,
+  data_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS order_item_alternatives_order_idx
+  ON order_item_alternatives(order_id);
+
 CREATE TABLE IF NOT EXISTS sync_outbox (
   mutation_id TEXT PRIMARY KEY,
   entity TEXT NOT NULL,
@@ -246,6 +292,7 @@ class HubDB:
             {
                 "daily_order_number": "INTEGER",
                 "items_updated_by": "TEXT",
+                "cancelled_preparer_name": "TEXT",
             },
         )
         self._add_missing_columns(c, "order_items", {"added_by": "TEXT"})

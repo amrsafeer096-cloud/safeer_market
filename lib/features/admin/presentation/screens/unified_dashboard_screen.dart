@@ -66,8 +66,10 @@ import '../widgets/order_source_badge.dart';
 import '../widgets/order_status_widgets.dart';
 import '../widgets/phone_order_column.dart';
 import '../widgets/customer_order_share_sheet.dart';
-import '../widgets/fujitsu_system_receipt_view.dart';
-import '../widgets/invoice_compare_dialog.dart';
+import '../widgets/order_invoice_actions.dart';
+import '../widgets/order_activity_log_card.dart';
+import '../widgets/preparer_my_orders_view.dart';
+import '../../data/preparer_orders_service.dart';
 import '../widgets/prep_receipt_sheet.dart';
 import '../widgets/cashier_customer_qr_card.dart';
 import '../../data/promo_program_service.dart';
@@ -1499,6 +1501,12 @@ class _UnifiedDashboardScreenState
             ),
           );
         }
+        final opened = ref.watch(myOrdersOpenedProvider);
+        final detailOrders = opened != null &&
+                '${opened['id']}' == selectedId &&
+                !orders.any((o) => '${o['id']}' == selectedId)
+            ? [...orders, opened]
+            : orders;
         if (isDesktop) {
           return ResizableColumns(
             layoutId: 'admin-order-status',
@@ -1516,7 +1524,7 @@ class _UnifiedDashboardScreenState
                 flex: 7,
                 minWidth: 360,
                 child: _OrderDetailsView(
-                    orders: orders,
+                    orders: detailOrders,
                     userRole: userRole,
                     showAdminFeatures: showAdminFeatures,
                     isDesktop: true),
@@ -1532,7 +1540,7 @@ class _UnifiedDashboardScreenState
           );
         }
         return _OrderDetailsView(
-            orders: orders,
+            orders: detailOrders,
             userRole: userRole,
             showAdminFeatures: showAdminFeatures,
             isDesktop: false);
@@ -2366,6 +2374,62 @@ class _OrdersList extends ConsumerWidget {
     );
 
     final staff = ref.watch(staffSessionProvider);
+    final isPreparer = staff?.isPreparer == true;
+    final myOrdersOpen = isPreparer && ref.watch(myOrdersOpenProvider);
+    final myOrdersToggle = !isPreparer
+        ? null
+        : Container(
+            color: palette.card,
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+            child: SegmentedButton<bool>(
+              key: const Key('my-orders-toggle'),
+              showSelectedIcon: false,
+              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+              segments: const [
+                ButtonSegment(
+                  value: false,
+                  icon: Icon(Icons.list_alt_rounded, size: 18),
+                  label: Text('كل الطلبات'),
+                ),
+                ButtonSegment(
+                  value: true,
+                  icon: Icon(Icons.person_pin_rounded, size: 18),
+                  label: Text('طلباتي', key: Key('my-orders-tab')),
+                ),
+              ],
+              selected: {myOrdersOpen},
+              onSelectionChanged: (v) =>
+                  ref.read(myOrdersOpenProvider.notifier).state = v.first,
+            ),
+          );
+    if (myOrdersOpen) {
+      final customers = ref.watch(liveOrderCustomersProvider);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          myOrdersToggle!,
+          Expanded(
+            child: PreparerMyOrdersView(
+              key: ValueKey('my-orders-${staff!.id}'),
+              staff: staff,
+              liveOrders: orders,
+              selectedId: selectedId,
+              customerNameOf: (o) {
+                final own = '${o['customer_name'] ?? ''}'.trim();
+                if (own.isNotEmpty) return own;
+                return customers['${o['user_id']}']?.fullName;
+              },
+              onOpen: (o) {
+                final id = '${o['id']}';
+                ref.read(myOrdersOpenedProvider.notifier).state = o;
+                ref.read(selectedOrderIdProvider.notifier).state = id;
+                unawaited(restoreOrderPrepChecklist(ref, id));
+              },
+            ),
+          ),
+        ],
+      );
+    }
     final switchedMine = staff?.isPreparer == true
         ? [
             for (final o in roleOrders)
@@ -2441,6 +2505,8 @@ class _OrdersList extends ConsumerWidget {
 
         return Column(
           children: [
+            if (myOrdersToggle != null)
+              SizedBox(width: double.infinity, child: myOrdersToggle),
             Container(
               width: double.infinity,
               color: palette.card,
@@ -3143,7 +3209,16 @@ class _OrderDetailsView extends ConsumerWidget {
         orders.firstWhere((o) => o['id'] == selectedId, orElse: () => {});
     if (order.isEmpty) return const SizedBox();
 
-    final customer = orderCustomerOf(ref, order);
+    var customer = orderCustomerOf(ref, order);
+    final mine = ref.watch(myOrdersOpenedProvider);
+    final fromMine = mine != null && '${mine['id']}' == selectedId;
+    if (fromMine && customer.name == null && order['user_id'] != null) {
+      final uid = '${order['user_id']}';
+      final profile = ref.watch(myOrdersCustomersProvider(uid)).valueOrNull?[uid];
+      if (profile != null) {
+        customer = (name: profile.fullName, phone: customer.phone ?? profile.phone);
+      }
+    }
     final status = OrderStatus.normalize('${order['status'] ?? ''}');
     final staff = ref.watch(staffSessionProvider);
     final itemsLocked = preparerItemsLocked(staff: staff, order: order);
@@ -3153,6 +3228,8 @@ class _OrderDetailsView extends ConsumerWidget {
         userRole != UserRole.driver;
 
     final orderId = '${order['id']}';
+    final readOnly =
+        staff?.isPreparer == true && fromMine && myOrderIsClosed(order);
     final isPhoneOrder = order['order_source'] == 'phone';
     final customerUserId = order['user_id']?.toString();
     final customerPhone = customer.phone;
@@ -3212,6 +3289,9 @@ class _OrderDetailsView extends ConsumerWidget {
                         forStaff: true,
                         staffDecision: true,
                         customerPhone: customerPhone,
+                        onResolved: () => unawaited(
+                          ref.read(liveOrdersProvider.notifier).refresh(),
+                        ),
                       ),
                       if (canCheck)
                         _CheckableProductsList(
@@ -3222,7 +3302,7 @@ class _OrderDetailsView extends ConsumerWidget {
                         )
                       else
                         for (final item in items) OrderProductTile(item: item),
-                      if (_canAddOrderItem(staff, order))
+                      if (!readOnly && _canAddOrderItem(staff, order))
                         Padding(
                           padding: const EdgeInsets.only(top: 10),
                           child: OutlinedButton.icon(
@@ -3244,6 +3324,14 @@ class _OrderDetailsView extends ConsumerWidget {
                             label: const Text('+ إضافة صنف'),
                           ),
                         ),
+                      OrderActivityLogCard(
+                        orderId: orderId,
+                        stamp: [
+                          order['items_updated_at'],
+                          order['total_amount'],
+                          items.length,
+                        ].join('|'),
+                      ),
                     ],
                   );
                 },
@@ -3277,6 +3365,17 @@ class _OrderDetailsView extends ConsumerWidget {
             ),
           )
         : null;
+    final readOnlyBanner = readOnly
+        ? const Padding(
+            padding: EdgeInsets.only(bottom: 10),
+            child: _StatusBanner(
+              key: Key('my-order-readonly'),
+              color: Colors.blueGrey,
+              icon: Icons.visibility_outlined,
+              text: 'عرض فقط — هذا الطلب منتهي',
+            ),
+          )
+        : null;
     final auditBadges = isManager ? OrderAuditBadges(order: order) : null;
     final historyPanel =
         isManager ? OrderActionHistoryPanel(order: order) : null;
@@ -3301,6 +3400,7 @@ class _OrderDetailsView extends ConsumerWidget {
         final middleColumn = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (readOnlyBanner != null) readOnlyBanner,
             if (waitingHeader != null) waitingHeader,
             if (auditBadges != null) auditBadges,
             infoCard,
@@ -3308,6 +3408,7 @@ class _OrderDetailsView extends ConsumerWidget {
               orderId: orderId,
               customerName: customer.name,
               customerCode: orderCustomerCode(order),
+              paymentMethod: order['payment_method']?.toString(),
             ),
             productsPanel,
             CustomerOrderRatingCard(orderId: orderId),
@@ -3328,6 +3429,7 @@ class _OrderDetailsView extends ConsumerWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (readOnlyBanner != null) readOnlyBanner,
             if (waitingHeader != null) waitingHeader,
             if (auditBadges != null) auditBadges,
             infoCard,
@@ -3335,6 +3437,7 @@ class _OrderDetailsView extends ConsumerWidget {
               orderId: orderId,
               customerName: customer.name,
               customerCode: orderCustomerCode(order),
+              paymentMethod: order['payment_method']?.toString(),
             ),
             productsPanel,
             const SizedBox(height: 12),
@@ -3439,19 +3542,6 @@ class _OrderDetailsView extends ConsumerWidget {
       _ => 0.0,
     };
 
-    final invoiceItems = order['fujitsu_invoice_items'];
-    final invoiceCode = order['fujitsu_invoice_code']?.toString().trim();
-    final hasInvoiceSnapshot = invoiceItems is List && invoiceItems.isNotEmpty;
-    final hasInvoiceCode =
-        invoiceCode != null && invoiceCode.isNotEmpty;
-    final canCompareInvoice = hasInvoiceSnapshot || hasInvoiceCode;
-    final invoiceMismatch = order['invoice_has_mismatch'] == true;
-    final invoiceMismatchCount = switch (order['invoice_mismatch_count']) {
-      final num n => n.toInt(),
-      final String t => int.tryParse(t) ?? 0,
-      _ => 0,
-    };
-
     // Share / print / system invoice stay hidden while a preparer's items
     // are locked on «جديد» (before «بدء التجهيز»).
     final showOrderDocs = !isDriver && !isStaffDriver && !itemsLocked;
@@ -3533,33 +3623,6 @@ class _OrderDetailsView extends ConsumerWidget {
             }
           },
         ),
-      if (showOrderDocs)
-        _ActionTile(
-          key: const Key('action-system-invoice'),
-          title: 'استخراج فاتورة السيستم',
-          subtitle: hasInvoiceCode
-              ? 'فاتورة #${invoiceCode.split('/').first}'
-              : 'في انتظار الفاتورة',
-          icon: Icons.point_of_sale_rounded,
-          color: const Color(0xFF4338CA),
-          muted: !hasInvoiceCode,
-          onTap: () {
-            if (!hasInvoiceCode) {
-              ScaffoldMessenger.of(context)
-                ..hideCurrentSnackBar()
-                ..showSnackBar(
-                  const SnackBar(
-                    content: Text(
-                      'لم تُسجَّل الفاتورة على الكاشير بعد — '
-                      'ستظهر هنا فور تحصيلها',
-                    ),
-                  ),
-                );
-              return;
-            }
-            showFujitsuSystemReceiptDialog(context, order: order);
-          },
-        ),
     ];
 
     return Column(
@@ -3569,29 +3632,21 @@ class _OrderDetailsView extends ConsumerWidget {
         // finish checking every item first. Non-admin staff still need a preparer.
         // While items are locked for a preparer on «جديد», hide share / print /
         // invoice compare so they cannot peek via PNG/PDF/receipt.
-        if (!isDriver && !isStaffDriver && !itemsLocked) ...[
-          if (canCompareInvoice) ...[
-            _ActionCard(
-              key: const Key('action-compare-fujitsu-invoice'),
-              title: 'مقارنة الطلب بالسيستم',
-              desc: invoiceMismatch
-                  ? 'يوجد اختلاف بين طلب العميل وفاتورة الكاشير'
-                  : 'مراجعة أصناف العميل مقابل فاتورة فوجيتسو',
-              icon: Icons.compare_arrows_rounded,
-              color: invoiceMismatch
-                  ? const Color(0xFFC2410C)
-                  : const Color(0xFF0F766E),
-              badge: invoiceMismatch && invoiceMismatchCount > 0
-                  ? 'فرق ($invoiceMismatchCount)'
-                  : (hasInvoiceSnapshot ? null : 'بانتظار اللقطة'),
-              badgeColor: invoiceMismatch
-                  ? Colors.red.shade700
-                  : Colors.orange.shade800,
-              onTap: () => showInvoiceCompareDialog(context, order: order),
-            ),
-            gap(),
-          ],
-        ],
+        if (showOrderDocs)
+          OrderInvoiceActions(
+            key: ValueKey('order-invoice-$orderId'),
+            order: order,
+            onLinked: (linked) {
+              final mine = ref.read(myOrdersOpenedProvider);
+              if (mine != null && '${mine['id']}' == orderId) {
+                ref.read(myOrdersOpenedProvider.notifier).state = {
+                  ...mine,
+                  ...linked,
+                };
+              }
+              unawaited(ref.read(liveOrdersProvider.notifier).refresh());
+            },
+          ),
         if (primaryTiles.isNotEmpty) ...[
           _ActionTileGrid(children: primaryTiles),
           gap(),
@@ -5673,21 +5728,16 @@ class _ActionCard extends StatelessWidget {
   final IconData icon;
   final Color color;
   final VoidCallback onTap;
-  final String? badge;
-  final Color? badgeColor;
   const _ActionCard(
       {super.key,
       required this.title,
       required this.desc,
       required this.icon,
       required this.color,
-      required this.onTap,
-      this.badge,
-      this.badgeColor});
+      required this.onTap});
   @override
   Widget build(BuildContext context) {
     final effective = color;
-    final chipColor = badgeColor ?? Colors.red.shade700;
     return InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(16),
@@ -5704,38 +5754,11 @@ class _ActionCard extends StatelessWidget {
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(title,
-                            style: TextStyle(
-                                fontWeight: FontWeight.w900,
-                                fontSize: 18,
-                                color: effective)),
-                      ),
-                      if (badge != null && badge!.trim().isNotEmpty)
-                        Container(
-                          margin:
-                              const EdgeInsetsDirectional.only(start: 8),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: chipColor.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                                color: chipColor.withValues(alpha: 0.45)),
-                          ),
-                          child: Text(
-                            badge!,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w900,
-                              fontSize: 11,
-                              color: chipColor,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+                  Text(title,
+                      style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 18,
+                          color: effective)),
                   Text(desc, style: TextStyle(color: context.palette.muted))
                 ]))
           ]),
@@ -5743,7 +5766,6 @@ class _ActionCard extends StatelessWidget {
     );
   }
 }
-
 /// 2-column grid of equal square-ish [_ActionTile]s.
 class _ActionTileGrid extends StatelessWidget {
   const _ActionTileGrid({required this.children});
@@ -5780,7 +5802,6 @@ class _ActionTile extends StatelessWidget {
     required this.color,
     this.onTap,
     this.enabled = true,
-    this.muted = false,
     this.active = false,
   });
 
@@ -5791,16 +5812,13 @@ class _ActionTile extends StatelessWidget {
   final VoidCallback? onTap;
   final bool enabled;
 
-  /// Tappable but greyed (e.g. invoice not posted yet).
-  final bool muted;
-
   /// Highlights the subtitle (e.g. «جاري التعديل الآن»).
   final bool active;
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    final effective = enabled && !muted ? color : Colors.blueGrey;
+    final effective = enabled ? color : Colors.blueGrey;
     return Opacity(
       opacity: enabled ? 1 : 0.55,
       child: Material(

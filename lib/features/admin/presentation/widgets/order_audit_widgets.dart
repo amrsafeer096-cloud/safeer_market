@@ -313,7 +313,7 @@ class OrderAuditCardChip extends StatelessWidget {
 
 // ------------------------------------------------------------ action history
 
-/// Collapsible «سجل حركات الطلب», newest first.
+/// Collapsible «سجل إجراءات الطلب», newest first.
 class OrderActionHistoryPanel extends ConsumerWidget {
   const OrderActionHistoryPanel({super.key, required this.order});
 
@@ -347,7 +347,7 @@ class OrderActionHistoryPanel extends ConsumerWidget {
           childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
           leading: Icon(Icons.history_rounded, color: palette.accent),
           title: const Text(
-            'سجل حركات الطلب',
+            'سجل إجراءات الطلب',
             style: TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
           ),
           children: [
@@ -368,7 +368,7 @@ class OrderActionHistoryPanel extends ConsumerWidget {
                     ? Padding(
                         padding: const EdgeInsets.all(8),
                         child: Text(
-                          'لا توجد حركات مسجلة على هذا الطلب',
+                          'لا توجد إجراءات مسجلة على هذا الطلب',
                           style: TextStyle(color: palette.muted),
                         ),
                       )
