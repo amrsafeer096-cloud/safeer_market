@@ -1,4 +1,5 @@
 import '../../../../core/l10n/l10n.dart';
+import '../../../../core/utils/weighted_item.dart';
 
 /// A row of the Supabase `products` table.
 class Product {
@@ -22,7 +23,7 @@ class Product {
     this.pieces = 1,
     this.posItemEan,
     this.lastCost,
-    bool isWeightBased = false,
+    bool? isWeightBased,
   }) : _isWeightBased = isWeightBased;
 
   /// For products built in code. Rows read from the database always use
@@ -86,7 +87,8 @@ class Product {
   /// آخر سعر تكلفة from the latest supplier receipt, when known.
   final double? lastCost;
 
-  final bool _isWeightBased;
+  /// Synced `is_weight_based`, or null when unknown.
+  final bool? _isWeightBased;
 
   /// Effective pack size: `products.pieces` when >1, else ERP «ك * N» in
   /// [unit].
@@ -98,13 +100,13 @@ class Product {
   /// Sold by decimal kg **only** when pack size is 1. Any barcode with
   /// `pieces > 1` (or unit `ك * N`) is a pack — never the weight picker —
   /// even if the name contains «وزن».
-  bool get isWeightBased {
-    if (effectivePieces > 1) return false;
-    return _isWeightBased ||
-        unit.trim() == weightUnit ||
-        name.contains(weightUnit) ||
-        canonicalUnit(unit) == 'كيلو';
-  }
+  bool get isWeightBased => isWeightedItem(
+        name: name,
+        barcode: barcode,
+        unit: unit,
+        pieces: effectivePieces,
+        flagged: _isWeightBased,
+      );
 
   /// Box / pack / carton packaging (`علبة`, `كرتونة`, ERP `ك * N`, pieces>1).
   bool get isBoxUnit {
@@ -196,7 +198,7 @@ class Product {
   /// «تونة صن شاين علبة»). Whole words only, so «كيلوجز» isn't read as a kilo.
   /// Otherwise a piece.
   static String unitFromName(String name) {
-    if (name.contains(weightUnit)) return weightUnit;
+    if (isWeightedProductName(name)) return weightUnit;
     final words = name.split(RegExp(r'[\s\-*/,.()]+'));
     for (final unit in const ['علبة', 'كرتونة', 'طقم', 'كيلو']) {
       if (words.any((word) => canonicalUnit(word) == unit)) return unit;

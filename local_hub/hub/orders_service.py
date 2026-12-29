@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 from .arabic import build_search_text, like_any_group, search_token_groups
 from .db import HubDB, utc_now_iso
+from .weighted_item import product_is_weighted
 
 ACTIVE_STATUSES = (
     "pending",
@@ -260,7 +261,7 @@ class OrdersService:
                     "stock_quantity": p.get("stock_quantity"),
                     "image_url": p.get("image_url"),
                     "is_weight_based": pieces <= 1
-                    and (bool(p.get("is_weight_based")) or weighted),
+                    and (product_is_weighted(p) or weighted),
                     "weight_in_grams": it.get("weight_in_grams"),
                     "quantity": 1 if weighted else qty,
                     "unit_price": round(price * 1000.0 / grams, 4) if weighted else price,

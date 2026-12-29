@@ -439,6 +439,18 @@ class _SignatureTicket extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Preview and PDF capture sit under different parents; pin one text
+    // style so both lay out identically.
+    final base = Theme.of(context).textTheme.bodyMedium ?? const TextStyle();
+    return MediaQuery.withNoTextScaling(
+      child: DefaultTextStyle(
+        style: base.copyWith(letterSpacing: 0),
+        child: _ticket(),
+      ),
+    );
+  }
+
+  Widget _ticket() {
     return LayoutBuilder(
       builder: (context, box) {
         final h = box.maxHeight;
@@ -477,7 +489,11 @@ class _SignatureTicket extends StatelessWidget {
                             ),
                           ),
                         ),
-                        child: _SignatureHeader(style: style),
+                        child: _SignatureHeader(
+                          style: style,
+                          cardW: w,
+                          edge: edge,
+                        ),
                       ),
                     ),
                   if (style.showDate && (data.validUntil ?? '').isNotEmpty)
@@ -492,7 +508,7 @@ class _SignatureTicket extends StatelessWidget {
                         height: 1,
                       ),
                     ),
-                  Expanded(child: _body(h)),
+                  Expanded(child: _body(h, w)),
                   if (style.showBarcode && data.barcode.trim().isNotEmpty)
                     Text(
                       data.barcode.trim(),
@@ -515,138 +531,172 @@ class _SignatureTicket extends StatelessWidget {
     );
   }
 
-  Widget _body(double tagH) {
-    final glow = style.textGlow
-        ? const [
-            Shadow(color: Color(0x88E53935), blurRadius: 5),
-          ]
-        : const <Shadow>[];
+  Widget _body(double tagH, double tagW) {
+    final weight = (data.weightLabel ?? '').trim();
+    final pill = weight.isEmpty
+        ? null
+        : _WeightPill(label: weight, scale: style.badgeScale, tagH: tagH);
+    final burst = _burstLabel();
     return Directionality(
       textDirection: TextDirection.ltr,
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
-            flex: 52,
-            child: Column(
+            flex: 62,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (data.showImage)
                   Expanded(
-                    flex: 62,
+                    flex: 47,
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(2, 2, 4, 2),
-                      child: Stack(
-                        children: [
-                          Positioned.fill(
-                            child: _ShelfPhoto(
-                              data: data,
-                              scale: style.imageScale,
-                            ),
-                          ),
-                          if ((data.weightLabel ?? '').trim().isNotEmpty)
-                            Positioned(
-                              left: 0,
-                              bottom: 0,
-                              child: _WeightPill(
-                                label: data.weightLabel!.trim(),
-                                scale: style.badgeScale,
-                                tagH: tagH,
+                      padding: const EdgeInsets.fromLTRB(2, 3, 3, 3),
+                      child: LayoutBuilder(
+                        builder: (context, box) => Stack(
+                          children: [
+                            Positioned.fill(
+                              child: _ShelfPhoto(
+                                data: data,
+                                scale: style.imageScale,
                               ),
                             ),
-                        ],
+                            if (pill != null)
+                              Positioned(
+                                left: 0,
+                                bottom: 0,
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: box.maxWidth,
+                                    maxHeight: box.maxHeight * 0.35,
+                                  ),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.bottomLeft,
+                                    child: pill,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
+                  )
+                else if (pill != null)
+                  Align(
+                    alignment: Alignment.bottomLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(2, 0, 4, 3),
+                      child: pill,
+                    ),
                   ),
-                Expanded(
-                  flex: data.showImage ? 38 : 100,
-                  child: Stack(
-                    children: [
-                      Center(
-                        child: Text(
-                          data.title,
-                          maxLines: style.titleLines.clamp(1, 3),
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          textDirection: TextDirection.rtl,
-                          style: TextStyle(
-                            color: Colors.black,
-                            fontWeight: style.titleBold
-                                ? FontWeight.w900
-                                : FontWeight.w700,
-                            fontSize: (tagH * 0.078 * style.titleScale)
-                                .clamp(9.0, 24.0),
-                            height: 1.05,
-                            shadows: glow,
-                          ),
-                        ),
-                      ),
-                      if (!data.showImage &&
-                          (data.weightLabel ?? '').trim().isNotEmpty)
-                        Positioned(
-                          left: 0,
-                          bottom: 0,
-                          child: _WeightPill(
-                            label: data.weightLabel!.trim(),
-                            scale: style.badgeScale,
-                            tagH: tagH,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
+                Expanded(flex: 53, child: _prices(tagH)),
               ],
             ),
           ),
           Expanded(
-            flex: 48,
-            child: Column(
-              children: [
-                Expanded(
-                  flex: 46,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: ShelfOfferPrice(
-                        key: const Key('shelf-offer-price'),
-                        value: data.offer,
-                        color: Colors.black,
-                        fontSize:
-                            (tagH * 0.28 * style.offerScale).clamp(18.0, 64.0),
-                        glow: style.textGlow,
-                      ),
-                    ),
-                  ),
-                ),
-                Expanded(
-                  flex: 22,
-                  child: showOld
-                      ? Center(
-                          child: _DiagonalOldPrice(
-                            key: const Key('shelf-old-price'),
-                            value: data.oldPrice!,
-                            fontSize: (tagH * 0.09 * style.oldPriceScale)
-                                .clamp(10.0, 26.0),
-                            color: Colors.black,
-                          ),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-                Expanded(
-                  flex: 32,
-                  child: _burstLabel() == null
-                      ? const SizedBox.shrink()
-                      : Align(
-                          alignment: Alignment.bottomRight,
-                          child: _StarburstBadge(
-                            label: _burstLabel()!,
-                            scale: style.badgeScale,
+            flex: 38,
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final pad = (tagW * 0.02).clamp(4.0, 8.0);
+                final gap = (tagW * 0.018).clamp(3.0, 6.0);
+                final base = math.min(tagW * 0.19, box.maxHeight * 0.9);
+                final side = burst == null
+                    ? 0.0
+                    : (base * style.badgeScale.clamp(0.6, 1.6))
+                        .clamp(0.0, math.min(box.maxHeight, tagW * 0.3))
+                        .toDouble();
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          pad,
+                          1,
+                          burst == null ? pad : gap,
+                          2,
+                        ),
+                        child: Directionality(
+                          textDirection: TextDirection.rtl,
+                          child: _SignatureTitle(
+                            title: data.title,
+                            maxLines: style.titleLines.clamp(1, 3),
+                            style: TextStyle(
+                              color: Colors.black,
+                              fontWeight: style.titleBold
+                                  ? FontWeight.w900
+                                  : FontWeight.w700,
+                              fontSize: (tagH * 0.078 * style.titleScale)
+                                  .clamp(9.0, 24.0),
+                              height: 1.1,
+                              shadows: style.textGlow
+                                  ? const [
+                                      Shadow(
+                                        color: Color(0x88E53935),
+                                        blurRadius: 5,
+                                      ),
+                                    ]
+                                  : const <Shadow>[],
+                            ),
                           ),
                         ),
-                ),
-              ],
+                      ),
+                    ),
+                    if (burst != null)
+                      Align(
+                        alignment: Alignment.bottomRight,
+                        child: SizedBox.square(
+                          dimension: side,
+                          child: _StarburstBadge(label: burst, scale: 1),
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _prices(double tagH) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(3, 3, 3, 2),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Flexible(
+            flex: 70,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: ShelfOfferPrice(
+                key: const Key('shelf-offer-price'),
+                value: data.offer,
+                color: Colors.black,
+                fontSize: (tagH * 0.28 * style.offerScale).clamp(18.0, 64.0),
+                glow: style.textGlow,
+              ),
+            ),
+          ),
+          if (showOld)
+            Flexible(
+              flex: 30,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: _DiagonalOldPrice(
+                    key: const Key('shelf-old-price'),
+                    value: data.oldPrice!,
+                    fontSize:
+                        (tagH * 0.09 * style.oldPriceScale).clamp(10.0, 26.0),
+                    color: Colors.black,
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -679,101 +729,209 @@ class _SignatureTicket extends StatelessWidget {
   }
 }
 
+class _SignatureTitle extends StatelessWidget {
+  const _SignatureTitle({
+    required this.title,
+    required this.maxLines,
+    required this.style,
+  });
+
+  final String title;
+  final int maxLines;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = DefaultTextStyle.of(context).style.merge(style);
+    return ListenableBuilder(
+      listenable: PaintingBinding.instance.systemFonts,
+      builder: (context, _) => _fit(base),
+    );
+  }
+
+  Widget _fit(TextStyle base) {
+    return LayoutBuilder(
+      builder: (context, box) {
+        final width = box.maxWidth;
+        final height = box.maxHeight;
+        if (width <= 0 || height <= 0) return const SizedBox.shrink();
+
+        final start = base.fontSize ?? 14;
+        final floor = math.max(6.0, start * 0.6);
+        var size = start;
+        var fitted = false;
+        while (true) {
+          final painter = TextPainter(
+            text: TextSpan(text: title, style: base.copyWith(fontSize: size)),
+            textDirection: TextDirection.rtl,
+            textAlign: TextAlign.center,
+            maxLines: maxLines,
+          )..layout(maxWidth: width);
+          fitted = !painter.didExceedMaxLines && painter.height <= height;
+          painter.dispose();
+          if (fitted || size <= floor) break;
+          size = math.max(floor, size * 0.94);
+        }
+
+        final text = Text(
+          title,
+          key: const Key('shelf-signature-title'),
+          maxLines: maxLines,
+          overflow: TextOverflow.clip,
+          textAlign: TextAlign.center,
+          textDirection: TextDirection.rtl,
+          style: base.copyWith(fontSize: size),
+        );
+        if (fitted) return Center(child: SizedBox(width: width, child: text));
+
+        // Still too long at the floor: lay out wider and scale the whole
+        // block down so every word stays visible.
+        var layoutW = width;
+        while (layoutW < width * 6) {
+          layoutW *= 1.1;
+          final painter = TextPainter(
+            text: TextSpan(text: title, style: base.copyWith(fontSize: size)),
+            textDirection: TextDirection.rtl,
+            textAlign: TextAlign.center,
+            maxLines: maxLines,
+          )..layout(maxWidth: layoutW);
+          final ratio = width / layoutW;
+          final ok =
+              !painter.didExceedMaxLines && painter.height * ratio <= height;
+          painter.dispose();
+          if (ok) break;
+        }
+        return Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: SizedBox(width: layoutW, child: text),
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _SignatureHeader extends StatelessWidget {
-  const _SignatureHeader({required this.style});
+  const _SignatureHeader({
+    required this.style,
+    required this.cardW,
+    required this.edge,
+  });
 
   final ShelfTagStyle style;
+  final double cardW;
+  final double edge;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, box) {
-        final logoH = (box.maxHeight * 0.88 * style.logoScale)
-            .clamp(0.0, box.maxHeight)
-            .toDouble();
-        final word = (box.maxHeight * 0.34 * style.logoScale).clamp(7.0, 20.0);
+        final w = box.maxWidth;
+        final h = box.maxHeight;
+        final scale = style.logoScale.clamp(0.6, 2.0);
+        final logoH = (h * 0.88 * scale).clamp(0.0, h).toDouble();
+        final logoW = style.showLogo
+            ? math.min(logoH * 1.65, cardW * (0.26 * scale).clamp(0.16, 0.4))
+            : 0.0;
+        final word = (h * 0.34 * scale).clamp(7.0, 22.0).toDouble();
+        final gap = (cardW * 0.015).clamp(2.0, 6.0).toDouble();
+        final zoneEnd = math.max(0.0, (w - logoW) / 2 - gap);
+        final tabRight = 1.2 + _SafeerFramePainter.tabWidth(cardW);
+        final leftStart = math.max(gap, tabRight - edge + gap);
+        final rightStart = (cardW * 0.02).clamp(3.0, 8.0).toDouble();
+
+        Widget zone(double left, double right, Widget child) {
+          final width = math.max(0.0, w - left - right);
+          return Positioned(
+            left: left,
+            width: width,
+            top: 0,
+            bottom: 2,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.center,
+              child: child,
+            ),
+          );
+        }
+
         return Directionality(
           textDirection: TextDirection.ltr,
-          child: Padding(
-            padding: EdgeInsets.only(left: box.maxWidth * 0.04),
-            child: Row(
-              children: [
-                Expanded(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'SAFEER',
-                          style: TextStyle(
-                            color: safeerTicketNavy,
-                            fontWeight: FontWeight.w900,
-                            fontSize: word,
-                            height: 1,
-                            letterSpacing: 0.4,
-                          ),
-                        ),
-                        Text(
-                          'MARKET',
-                          style: TextStyle(
-                            color: safeerTicketRed,
-                            fontWeight: FontWeight.w800,
-                            fontSize: word * 0.72,
-                            height: 1.05,
-                          ),
-                        ),
-                      ],
-                    ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              zone(
+                leftStart,
+                w - zoneEnd,
+                _wordmark(
+                  direction: TextDirection.ltr,
+                  first: 'SAFEER',
+                  firstColor: safeerTicketNavy,
+                  second: 'MARKET',
+                  secondColor: safeerTicketRed,
+                  size: word,
+                ),
+              ),
+              zone(
+                w - zoneEnd,
+                rightStart,
+                _wordmark(
+                  direction: TextDirection.rtl,
+                  first: 'سفير',
+                  firstColor: safeerTicketRed,
+                  second: 'ماركت',
+                  secondColor: safeerTicketNavy,
+                  size: word * 1.15,
+                ),
+              ),
+              if (style.showLogo)
+                Align(
+                  alignment: Alignment.center,
+                  child: SizedBox(
+                    key: const Key('shelf-signature-logo'),
+                    width: logoW,
+                    height: logoH,
+                    child: _signatureLogo(),
                   ),
                 ),
-                if (style.showLogo)
-                  Flexible(
-                    flex: 2,
-                    child: SizedBox(
-                      height: logoH,
-                      child: _signatureLogo(),
-                    ),
-                  ),
-                Expanded(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerRight,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text(
-                          'سفير',
-                          textDirection: TextDirection.rtl,
-                          style: TextStyle(
-                            color: safeerTicketRed,
-                            fontWeight: FontWeight.w900,
-                            fontSize: word * 1.15,
-                            height: 1,
-                          ),
-                        ),
-                        Text(
-                          'ماركت',
-                          textDirection: TextDirection.rtl,
-                          style: TextStyle(
-                            color: safeerTicketNavy,
-                            fontWeight: FontWeight.w800,
-                            fontSize: word * 0.78,
-                            height: 1.05,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            ],
           ),
         );
       },
+    );
+  }
+
+  Widget _wordmark({
+    required TextDirection direction,
+    required String first,
+    required Color firstColor,
+    required String second,
+    required Color secondColor,
+    required double size,
+  }) {
+    Widget part(String text, Color color) => Text(
+          text,
+          maxLines: 1,
+          softWrap: false,
+          textDirection: direction,
+          style: TextStyle(
+            color: color,
+            fontWeight: FontWeight.w900,
+            fontSize: size,
+            height: 1.15,
+          ),
+        );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      textDirection: direction,
+      crossAxisAlignment: CrossAxisAlignment.baseline,
+      textBaseline: TextBaseline.alphabetic,
+      children: [
+        part(first, firstColor),
+        SizedBox(width: size * 0.28),
+        part(second, secondColor),
+      ],
     );
   }
 
@@ -1079,6 +1237,8 @@ class _StarburstPainter extends CustomPainter {
 class _SafeerFramePainter extends CustomPainter {
   const _SafeerFramePainter();
 
+  static double tabWidth(double cardW) => (cardW * 0.055).clamp(6.0, 22.0);
+
   @override
   void paint(Canvas canvas, Size size) {
     final outer = Paint()
@@ -1102,13 +1262,13 @@ class _SafeerFramePainter extends CustomPainter {
       inner,
     );
 
-    final headerH = size.height * 0.24;
+    final tabW = tabWidth(size.width);
+    final tabH = size.height * 0.24 * 0.3;
     final tab = Path()
       ..moveTo(outerRect.left, outerRect.top)
-      ..lineTo(outerRect.left + size.width * 0.14, outerRect.top)
-      ..lineTo(
-          outerRect.left + size.width * 0.09, outerRect.top + headerH * 0.38)
-      ..lineTo(outerRect.left, outerRect.top + headerH * 0.38)
+      ..lineTo(outerRect.left + tabW, outerRect.top)
+      ..lineTo(outerRect.left + tabW * 0.55, outerRect.top + tabH)
+      ..lineTo(outerRect.left, outerRect.top + tabH)
       ..close();
     canvas.drawPath(tab, Paint()..color = safeerTicketRed);
   }

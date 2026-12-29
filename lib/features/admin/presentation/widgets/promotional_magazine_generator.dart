@@ -125,22 +125,9 @@ double? _magazineListPrice(Product product) {
   );
 }
 
-final _scaleBarcode = RegExp(r'^2\d{12}$');
-
-/// Sold by weight: flagged, scale barcode, kg unit, or «وزن» in the name.
-bool _isWeightedItem(Product product, [PromoItemOverride? o]) {
-  if (o?.weightDisplayUnit != null || product.isWeightBased) return true;
-  final unit = product.unit.toLowerCase();
-  if (unit.contains('كيلو') ||
-      unit.contains('كجم') ||
-      unit.contains('kg') ||
-      unit.contains('وزن')) {
-    return true;
-  }
-  if (product.name.contains('وزن')) return true;
-  final barcode = product.barcode?.trim() ?? '';
-  return _scaleBarcode.hasMatch(barcode);
-}
+/// Sold by weight: an explicit card override, else [Product.isWeightBased].
+bool _isWeightedItem(Product product, [PromoItemOverride? o]) =>
+    o?.weightDisplayUnit != null || product.isWeightBased;
 
 /// Page defaults for the weight badge; cards override field by field.
 class _WeightBadgeDefaults {

@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/backend/hub_backend.dart';
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/notifications/order_push_dispatcher.dart';
+import '../../../../core/utils/weighted_item.dart';
 import '../../domain/entities/admin_order.dart';
 import '../../domain/entities/order_status.dart';
 import '../../domain/repositories/admin_orders_repository.dart';
@@ -124,9 +125,14 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
       };
       final pieces = (piecesRaw == null || piecesRaw < 1) ? 1 : piecesRaw;
       final weightBased = pieces <= 1 &&
-          (product?['is_weight_based'] == true ||
-              positiveWeight != null ||
-              _unitLooksWeighted(unit));
+          (positiveWeight != null ||
+              isWeightedItem(
+                name: _text(product?['name']),
+                barcode: barcode,
+                unit: unit,
+                pieces: pieces,
+                flagged: parseWeightFlag(product?['is_weight_based']),
+              ));
       num? stock = switch (product?['stock_quantity']) {
         final num n => n,
         final String t => num.tryParse(t),
@@ -373,16 +379,5 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
   static String? _text(Object? value) {
     final text = value?.toString().trim();
     return text == null || text.isEmpty ? null : text;
-  }
-
-  static bool _unitLooksWeighted(String? unit) {
-    if (unit == null || unit.isEmpty) return false;
-    final u = unit.toLowerCase();
-    return u.contains('كجم') ||
-        u.contains('كيلو') ||
-        u.contains('جرام') ||
-        u.contains('وزن') ||
-        u.contains('kg') ||
-        u.contains('gram');
   }
 }

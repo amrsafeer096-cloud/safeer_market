@@ -23,6 +23,7 @@ import '../../../../core/notifications/system_alerts_service.dart';
 import '../../../../core/providers/settings_providers.dart';
 import '../../../../core/routing/app_routes.dart';
 import '../../../../core/utils/keyboard_layout_converter.dart';
+import '../../../../core/utils/weighted_item.dart';
 import '../../../../core/widgets/resizable_columns.dart';
 import '../../../../core/widgets/top_countdown_notification.dart';
 import '../../../../l10n/app_localizations.dart';
@@ -6029,7 +6030,7 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
         final String t => int.tryParse(t) ?? 1,
         _ => 1,
       },
-      isWeightBased: p['is_weight_based'] == true,
+      isWeightBased: parseWeightFlag(p['is_weight_based']),
     );
   }
 

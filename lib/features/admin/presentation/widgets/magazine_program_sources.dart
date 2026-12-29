@@ -1,3 +1,4 @@
+import '../../../../core/utils/weighted_item.dart';
 import '../../../home/domain/entities/product.dart';
 import '../../data/promo_program_service.dart';
 
@@ -105,6 +106,13 @@ Product magazineProductFromLine(
       posItemEan: line.itemEan,
       lastCost: line.lastCost,
       pieces: line.pieces,
+      isWeightBased: isWeightedItem(
+        name: line.name,
+        barcode: line.barcode,
+        unit: line.unit,
+        unitCode: line.unitCode,
+        pieces: line.pieces,
+      ),
     );
 
 /// Global page numbering of [programs] laid out in order, with the editor-only

@@ -3938,6 +3938,10 @@ def _format_prep_minutes(duration_seconds: int) -> str:
 # ---------------------------------------------------------------------------
 
 _WEIGHT_UNIT_CODES = {2001}  # sys_unit: كيلوجرام
+_WEIGHT_UNIT_NAMES = {
+    "وزن", "بالوزن", "الوزن", "كيلو", "كجم", "كيلوجرام", "كيلوغرام",
+    "kg", "kgs", "kilo", "kilogram",
+}
 # ±50g on weight lines (scale pack variance). Piece/box stay exact.
 _WEIGHT_QTY_TOLERANCE_KG = 0.050
 _FUJITSU_INVOICE_ITEMS_DISABLED = False
@@ -4036,12 +4040,10 @@ def _fetch_sal_invoice_items(
         is_promo = line_discount > 0.005 or (
             abs(qty) > 1e-9 and base_unit_price * qty - line_total > 0.05
         )
-        unit_l = unit_name.lower()
+        unit_l = unit_name.strip().lower()
         is_weight = (
             unit_code in _WEIGHT_UNIT_CODES
-            or "كيلو" in unit_name
-            or "وزن" in unit_name
-            or unit_l in ("kg", "kilo")
+            or unit_l in _WEIGHT_UNIT_NAMES
             or (pieces <= 1 and abs(qty - round(qty)) > 1e-6 and qty > 0)
         )
         # Delivery / service lines are not compared to customer order items.

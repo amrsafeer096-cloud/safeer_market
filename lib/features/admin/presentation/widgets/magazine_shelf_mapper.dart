@@ -747,7 +747,9 @@ Product? _product(Object? raw) {
     discountPrice: num_(raw['discountPrice']),
     pieces: int.tryParse('${raw['pieces'] ?? ''}') ?? 1,
     posItemEan: raw['posItemEan']?.toString(),
-    isWeightBased: raw['isWeightBased'] == true,
+    isWeightBased: raw['isWeightBased'] is bool
+        ? raw['isWeightBased'] as bool
+        : null,
   );
 }
 

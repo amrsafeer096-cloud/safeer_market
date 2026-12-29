@@ -71,7 +71,7 @@ Map<String, dynamic> _productJson(Product p) => {
       'pieces': p.pieces,
       if (p.posItemEan != null) 'posItemEan': p.posItemEan,
       if (p.lastCost != null) 'lastCost': p.lastCost,
-      if (p.isWeightBased) 'isWeightBased': true,
+      'isWeightBased': p.isWeightBased,
     };
 
 Product? _productFromJson(Object? raw) {
@@ -98,7 +98,9 @@ Product? _productFromJson(Object? raw) {
     pieces: _jsonInt(raw['pieces']) ?? 1,
     posItemEan: raw['posItemEan']?.toString(),
     lastCost: _jsonDouble(raw['lastCost']),
-    isWeightBased: raw['isWeightBased'] == true,
+    isWeightBased: raw['isWeightBased'] is bool
+        ? raw['isWeightBased'] as bool
+        : null,
   );
 }
 

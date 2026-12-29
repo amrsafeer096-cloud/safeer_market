@@ -1,3 +1,5 @@
+import '../../../core/utils/weighted_item.dart';
+
 /// Shared packing / weight quantity badge text for prep receipt + order status.
 String orderItemQuantityLabel({
   required int quantity,
@@ -45,7 +47,7 @@ String orderItemQuantityLabel({
     return '$quantity علبة $pack قطعة';
   }
 
-  if (u.isEmpty || _looksLikeWeightUnit(u)) return '$quantity قطعة';
+  if (u.isEmpty || isWeightUnit(u)) return '$quantity قطعة';
   return '$quantity $u';
 }
 
@@ -55,14 +57,4 @@ int? _piecesPerCarton(String unit) {
   final match = _cartonCode.firstMatch(unit.trim());
   final count = match == null ? null : int.tryParse(match.group(1)!);
   return count == null || count <= 0 ? null : count;
-}
-
-bool _looksLikeWeightUnit(String unit) {
-  final u = unit.toLowerCase();
-  return u.contains('كجم') ||
-      u.contains('كيلو') ||
-      u.contains('جرام') ||
-      u.contains('وزن') ||
-      u.contains('kg') ||
-      u.contains('gram');
 }

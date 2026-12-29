@@ -5,6 +5,7 @@ import '../../../core/backend/hub_backend.dart';
 import '../../../core/network/postgrest_helpers.dart';
 import '../../../core/network/supabase_providers.dart';
 import '../../../core/utils/keyboard_layout_converter.dart';
+import '../../../core/utils/weighted_item.dart';
 import '../../admin/data/order_action_log_service.dart';
 import '../../admin/domain/product_search_filter.dart';
 import '../../admin/domain/staff_session.dart';
@@ -51,15 +52,18 @@ class OrderEditService {
       final discount = _num(product['discount_price']);
       final charged = _num(row['price_at_time']);
       final unit = '${product['unit'] ?? Product.defaultUnit}'.trim();
-      final flaggedWeight = product['is_weight_based'] == true;
+      final flaggedWeight = parseWeightFlag(product['is_weight_based']);
       final grams = switch (row['weight_in_grams']) {
         final num g when g > 0 => g.round(),
         _ => null,
       };
-      final byWeight = flaggedWeight ||
-          unit == Product.weightUnit ||
-          name.contains(Product.weightUnit) ||
-          grams != null;
+      final byWeight = grams != null ||
+          isWeightedItem(
+            name: name,
+            barcode: _textOrNull(product['barcode']),
+            unit: unit,
+            flagged: flaggedWeight,
+          );
       return OrderEditLine(
         productId: productId,
         productName: name.isEmpty ? 'منتج' : name,

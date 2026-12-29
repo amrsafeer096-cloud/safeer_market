@@ -1,3 +1,4 @@
+import '../../../../core/utils/weighted_item.dart';
 import '../../domain/entities/product.dart';
 
 class ProductModel {
@@ -7,6 +8,7 @@ class ProductModel {
   /// counts as 0) and `is_active` (true unless the row says otherwise).
   static Product fromJson(Map<String, dynamic> json) {
     final name = (json['name'] ?? '').toString().trim();
+    final weightFlag = parseWeightFlag(json['is_weight_based']);
     return Product(
       id: json['id'].toString(),
       name: name,
@@ -16,7 +18,7 @@ class ProductModel {
       // just reads as null.
       unit: _parseText(json['unit']) ??
           _parseText(json['uom']) ??
-          Product.unitFromName(name),
+          _unitFromName(name, weightFlag),
       description: _parseText(json['description']),
       categoryId: _parseText(json['category_id']?.toString()),
       category: _parseText(json['category']),
@@ -33,8 +35,16 @@ class ProductModel {
       posItemEan: _parseText(json['pos_item_ean']?.toString()),
       lastCost: _parseNumber(json['last_cost']),
       // Persist DB flag; [Product.isWeightBased] still enforces pieces<=1.
-      isWeightBased: json['is_weight_based'] == true,
+      isWeightBased: weightFlag,
     );
+  }
+
+  static String _unitFromName(String name, bool? weightFlag) {
+    final inferred = Product.unitFromName(name);
+    if (weightFlag == false && isWeightUnit(inferred)) {
+      return Product.defaultUnit;
+    }
+    return inferred;
   }
 
   /// Column names match the `products` table, so the output round-trips

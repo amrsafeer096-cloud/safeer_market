@@ -889,7 +889,7 @@ class SupabasePhoneOrdersRepository implements PhoneOrdersRepository {
       'barcode': row['barcode'],
       'stock_quantity': row['stock_quantity'],
       'is_active': row['is_active'],
-      'is_weight_based': row['is_weight_based'] == true,
+      'is_weight_based': row['is_weight_based'],
     });
   }
 

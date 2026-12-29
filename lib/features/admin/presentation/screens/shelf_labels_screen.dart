@@ -10,6 +10,8 @@ import 'package:flutter/rendering.dart';
 import 'package:image/image.dart' as img;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+
+import '../../../../core/utils/weighted_item.dart';
 import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -400,11 +402,13 @@ class _ShelfLabelsScreenState extends State<ShelfLabelsScreen> {
         if (line.offerInvalid) continue;
         final id = '${program.id}:${magazineLineId(line)}';
         if (!seen.add(id)) continue;
-        final unit = line.unit;
-        final weighted = unit.contains('وزن') ||
-            unit.contains('كيلو') ||
-            unit.contains('كجم') ||
-            line.name.contains('وزن');
+        final weighted = isWeightedItem(
+          name: line.name,
+          barcode: line.barcode,
+          unit: line.unit,
+          unitCode: line.unitCode,
+          pieces: line.pieces,
+        );
         final pageName = program.pageNames[line.pageNumber] ?? '';
         out.add(_ShelfItem(
           id: id,

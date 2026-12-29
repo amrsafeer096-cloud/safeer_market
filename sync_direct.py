@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import pyodbc
+import re
 import time
 from datetime import datetime
 
@@ -238,6 +239,63 @@ def unit_stock_from_base(base_stock: int, pieces: int, *, is_weight_based: bool)
     if base <= 0:
         return 0
     return math.floor(base / pack)
+
+
+# Fujitsu sys_unit 2001 = كيلوجرام.
+WEIGHT_UNIT_CODES = {"2001"}
+WEIGHT_UNITS = {
+    "وزن", "بالوزن", "الوزن", "كيلو", "كجم", "كيلوجرام", "كيلوغرام",
+    "kg", "kgs", "kilo", "kilogram",
+}
+# In-store scale items: 23 + 5-digit PLU + 00000 + check digit.
+SCALE_BARCODE_RE = re.compile(r"^23\d{5}00000\d$")
+# Whole words only: «ثاوزند» and «فروزن» contain «وزن» but are piece items.
+WEIGHTED_NAME_RE = re.compile(
+    r'(?:^|[\s\-/(),.+])(?:وزن|بالوزن|سائب|سايب)(?:$|[\s\-/(),.+])'
+)
+
+
+def is_weight_unit(unit, unit_code=None) -> bool:
+    if unit_code is not None and str(unit_code).strip() in WEIGHT_UNIT_CODES:
+        return True
+    return str(unit or "").strip().lower() in WEIGHT_UNITS
+
+
+def is_scale_barcode(barcode) -> bool:
+    return bool(SCALE_BARCODE_RE.match(str(barcode or "").strip()))
+
+
+def is_weighted_product_name(name) -> bool:
+    return bool(WEIGHTED_NAME_RE.search(str(name or "")))
+
+
+def is_weighted_item(name, *, barcode=None, unit=None, unit_code=None, pieces=1) -> bool:
+    """Per-barcode rule: weighted ONLY when pieces <= 1.
+
+    Pieces > 1 is always a pack/sack (integer qty), even if the item name
+    says «وزن» or the sibling barcode is sold by kg.
+    """
+    if pieces and pieces > 1:
+        return False
+    return (
+        is_weight_unit(unit, unit_code)
+        or is_scale_barcode(barcode)
+        or is_weighted_product_name(name)
+    )
+
+
+def classify_product_unit(name, *, barcode, unit, unit_code=None, pieces=1):
+    """Return ``(unit, is_weight_based)`` for the Supabase product row."""
+    weighted = is_weighted_item(
+        name, barcode=barcode, unit=unit, unit_code=unit_code, pieces=pieces
+    )
+    if weighted:
+        return "وزن", True
+    if pieces > 1:
+        # Prefer ERP carton code «ك * N» so Flutter pack helpers work.
+        if not (unit.startswith("ك") and any(ch.isdigit() for ch in unit)):
+            unit = f"ك * {pieces}"
+    return unit, False
 
 
 def get_exact_app_category(subcat_raw, sec_raw):
@@ -856,27 +914,13 @@ def sync_active_with_categories(*, purge_missing: bool = False, full_sync: bool 
             if pieces < 1:
                 pieces = 1
 
-            # Per-barcode rule: weighted ONLY when pieces <= 1.
-            # Pieces > 1 is always a pack/sack (integer qty), even if the
-            # item name contains «وزن» or the sibling barcode is sold by kg.
-            unit_l = final_unit.lower()
-            looks_weight_unit = (
-                "كيلو" in final_unit
-                or unit_l in ("kg", "kilo", "كجم")
-                or final_unit.strip() == "وزن"
+            final_unit, is_weighted = classify_product_unit(
+                full_item_name,
+                barcode=barcode_val,
+                unit=final_unit,
+                unit_code=uom_code,
+                pieces=pieces,
             )
-            looks_weight_name = "وزن" in full_item_name
-            is_weighted = pieces <= 1 and (looks_weight_unit or looks_weight_name)
-
-            if is_weighted:
-                final_unit = "وزن"
-            elif pieces > 1:
-                # Prefer ERP carton code «ك * N» so Flutter pack helpers work.
-                if not (
-                    final_unit.startswith("ك")
-                    and any(ch.isdigit() for ch in final_unit)
-                ):
-                    final_unit = f"ك * {pieces}"
 
             raw_sec = str(row.section_name or "").strip()
             raw_grp = str(row.group_name or "").strip()
@@ -1121,6 +1165,32 @@ def _self_check_unit_stock() -> None:
         "✅ unit_stock + offer-price checks OK "
         "(25÷12=2, 1÷18=0, promo 144.95)"
     )
+
+    def classify(name, barcode="", unit="قطعة", pieces=1):
+        return classify_product_unit(name, barcode=barcode, unit=unit, pieces=pieces)
+
+    for name, barcode in (
+        ("جود فرانس صوص ثاوزند ايلند 500 جم", "6224009463107"),
+        ("بطاطس فروزن 1 كجم", ""),
+        ("فراولة فروزن 400 جم", ""),
+        ("فروزن فراولة 400 جم", ""),
+        ("واتسونز سبراي سو سيكسى 150 مل", "2392020029689"),
+    ):
+        assert classify(name, barcode) == ("قطعة", False), name
+    for name, barcode in (
+        ("سفير براميلي سادة وزن", "2300601000002"),
+        ("شيدر اصفر نيوزلاندي وزن", ""),
+        ("قرنفل حب وزن", ""),
+        ("جبنة رومي (وزن)", ""),
+        ("زيتون اسود بالوزن", ""),
+        ("لب سوبر بالوزن", ""),
+        ("زيتون اخضر (وزن)", ""),
+    ):
+        assert classify(name, barcode) == ("وزن", True), name
+    assert classify("شيدر", "2300664000001") == ("وزن", True)
+    assert classify("شيدر", unit="كيلوجرام") == ("وزن", True)
+    assert classify("ارز دمياطي عريض وزن", pieces=25) == ("ك * 25", False)
+    print("✅ weighted-item checks OK (ثاوزند/فروزن = قطعة, وزن = وزن)")
 
 
 def run_sync_loop(

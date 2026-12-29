@@ -19,6 +19,7 @@ from .arabic import build_search_text, normalize_arabic_search, phone_digits
 from .cloud import Cloud
 from .config import Settings
 from .db import HubDB, utc_now_iso
+from .weighted_item import product_is_weighted
 
 ACTIVE_STATUSES = (
     "pending",
@@ -262,7 +263,7 @@ class Mirror:
                     "category_id": r.get("category_id"),
                     "unit": r.get("unit"),
                     "pieces": r.get("pieces"),
-                    "is_weight_based": _bool_int(r.get("is_weight_based")),
+                    "is_weight_based": _bool_int(product_is_weighted(r)),
                     "image_url": r.get("image_url"),
                     "updated_at": utc_now_iso(),
                     "search_text": normalize_arabic_search(
