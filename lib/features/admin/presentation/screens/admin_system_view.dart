@@ -5,6 +5,7 @@ import '../../domain/admin_permissions.dart';
 import '../providers/staff_session_providers.dart';
 import '../providers/system_admin_providers.dart';
 import '../widgets/admin_section_widgets.dart';
+import '../widgets/preparer_queue_widgets.dart';
 import 'admin_customers_section.dart';
 import 'admin_loyalty_settings_section.dart';
 import 'admin_staff_section.dart';
@@ -27,7 +28,9 @@ enum _SystemSection {
       'متلقي الطلبات', Icons.headset_mic_rounded, AdminPermission.manageUsers),
   managers('المديرين', Icons.shield_rounded, AdminPermission.manageUsers),
   zones('المناطق', Icons.map_rounded, AdminPermission.manageZones),
-  loyalty('نقاط الولاء', Icons.stars_rounded, AdminPermission.manageSystem);
+  loyalty('نقاط الولاء', Icons.stars_rounded, AdminPermission.manageSystem),
+  alerts('إعدادات التنبيهات', Icons.notifications_active_rounded,
+      AdminPermission.manageSystem);
 
   const _SystemSection(this.label, this.icon, this.permission);
 
@@ -94,6 +97,18 @@ class _AdminSystemViewState extends ConsumerState<AdminSystemView> {
           _SystemSection.managers => const AdminStaffSection(role: 'admin'),
           _SystemSection.zones => const AdminZonesSection(),
           _SystemSection.loyalty => const AdminLoyaltySettingsSection(),
+          _SystemSection.alerts => ListView(
+              key: const Key('system-alert-settings'),
+              padding: const EdgeInsets.all(16),
+              children: const [
+                Card(
+                  child: PreparerSwitchNotificationToggle(
+                    contentPadding:
+                        EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  ),
+                ),
+              ],
+            ),
         },
       ),
     );

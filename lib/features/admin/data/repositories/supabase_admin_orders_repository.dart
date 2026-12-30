@@ -62,11 +62,11 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
         'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
         'is_prepared, created_at, '
         'products(name, image_url, barcode, pos_item_ean, unit, pieces, price, '
-        'discount_price, is_weight_based, stock_quantity)';
+        'discount_price, is_weight_based, stock_quantity, category, subcategory)';
     const withoutPrepared =
         'id, product_id, quantity, price_at_time, weight_in_grams, notes, '
         'products(name, image_url, barcode, pos_item_ean, unit, pieces, price, '
-        'discount_price, is_weight_based, stock_quantity)';
+        'discount_price, is_weight_based, stock_quantity, category, subcategory)';
 
     final hub = HubApi.instance;
     List<dynamic> rows;
@@ -102,8 +102,6 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
     }
 
     final items = <AdminOrderItem>[];
-    final missingStockIds = <String>{};
-    final missingStockBarcodes = <String>{};
 
     for (final row in rows) {
       final product = _single(row['products']);
@@ -138,12 +136,6 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
         final String t => num.tryParse(t),
         _ => null,
       };
-      if (stock == null) {
-        if (productId != null) missingStockIds.add(productId);
-        if (barcode != null && barcode.isNotEmpty) {
-          missingStockBarcodes.add(barcode);
-        }
-      }
       final shelf = switch (product?['price']) {
         final num n => n.toDouble(),
         final String t => double.tryParse(t),
@@ -169,81 +161,73 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
         stockQuantity: stock,
         isPrepared: row['is_prepared'] == true,
         createdAt: row['created_at']?.toString(),
+        category: _text(product?['category']),
+        subcategory: _text(product?['subcategory']),
       ));
     }
 
-    // One batch fallback when the embed omitted stock (deleted join / RLS).
-    if (missingStockIds.isNotEmpty || missingStockBarcodes.isNotEmpty) {
-      final stockById = <String, num>{};
-      final stockByBarcode = <String, num>{};
+    final needsMeta = [
+      for (final item in items)
+        if (item.stockQuantity == null || item.category == null) item,
+    ];
+    if (needsMeta.isNotEmpty) {
+      final metaById = <String, Map<String, dynamic>>{};
+      final metaByBarcode = <String, Map<String, dynamic>>{};
       try {
-        void ingest(List<Map<String, dynamic>> stockRows) {
-          for (final row in stockRows) {
-            final stock = switch (row['stock_quantity']) {
+        void ingest(List<Map<String, dynamic>> rows) {
+          for (final row in rows) {
+            final id = row['id']?.toString();
+            final code = (row['barcode'] as String?)?.trim();
+            if (id != null) metaById[id] = row;
+            if (code != null && code.isNotEmpty) metaByBarcode[code] = row;
+          }
+        }
+
+        final ids = {
+          for (final item in needsMeta)
+            if (item.productId != null) item.productId!,
+        };
+        if (ids.isNotEmpty) {
+          ingest(await _client
+              .from('products')
+              .select('id, barcode, stock_quantity, category, subcategory')
+              .inFilter('id', ids.toList()));
+        }
+        final codes = {
+          for (final item in needsMeta)
+            if (item.barcode != null &&
+                item.barcode!.isNotEmpty &&
+                !metaByBarcode.containsKey(item.barcode))
+              item.barcode!,
+        };
+        if (codes.isNotEmpty) {
+          ingest(await _client
+              .from('products')
+              .select('id, barcode, stock_quantity, category, subcategory')
+              .inFilter('barcode', codes.toList()));
+        }
+      } catch (_) {
+        // Prep UI still works without stock or category badges.
+      }
+
+      for (var i = 0; i < items.length; i++) {
+        final item = items[i];
+        final meta =
+            (item.productId != null ? metaById[item.productId!] : null) ??
+                (item.barcode != null ? metaByBarcode[item.barcode!] : null);
+        if (meta == null) continue;
+        final stock = item.stockQuantity ??
+            switch (meta['stock_quantity']) {
               final num n => n,
               final String t => num.tryParse(t),
               _ => null,
             };
-            if (stock == null) continue;
-            final id = row['id']?.toString();
-            final code = (row['barcode'] as String?)?.trim();
-            if (id != null) stockById[id] = stock;
-            if (code != null && code.isNotEmpty) {
-              stockByBarcode[code] = stock;
-            }
-          }
-        }
-
-        if (missingStockIds.isNotEmpty) {
-          ingest(await _client
-              .from('products')
-              .select('id, barcode, stock_quantity')
-              .inFilter('id', missingStockIds.toList()));
-        }
-        final stillMissingCodes = [
-          for (final code in missingStockBarcodes)
-            if (!stockByBarcode.containsKey(code)) code,
-        ];
-        if (stillMissingCodes.isNotEmpty) {
-          ingest(await _client
-              .from('products')
-              .select('id, barcode, stock_quantity')
-              .inFilter('barcode', stillMissingCodes));
-        }
-      } catch (_) {
-        // Prep UI still works without the badge.
+        items[i] = item.copyWith(
+          stockQuantity: stock,
+          category: item.category ?? _text(meta['category']),
+          subcategory: item.subcategory ?? _text(meta['subcategory']),
+        );
       }
-
-      return [
-        for (final item in items)
-          if (item.stockQuantity != null)
-            item
-          else
-            AdminOrderItem(
-              id: item.id,
-              productId: item.productId,
-              productName: item.productName,
-              barcode: item.barcode,
-              itemCode: item.itemCode,
-              imageUrl: item.imageUrl,
-              unit: item.unit,
-              pieces: item.pieces,
-              listPrice: item.listPrice,
-              quantity: item.quantity,
-              price: item.price,
-              weightInGrams: item.weightInGrams,
-              notes: item.notes,
-              isWeightBased: item.isWeightBased,
-              stockQuantity: (item.productId != null
-                      ? stockById[item.productId!]
-                      : null) ??
-                  (item.barcode != null
-                      ? stockByBarcode[item.barcode!]
-                      : null),
-              isPrepared: item.isPrepared,
-              createdAt: item.createdAt,
-            ),
-      ];
     }
 
     items.sort((a, b) {
@@ -291,8 +275,7 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
       try {
         await _client
             .from('order_items')
-            .update({'is_prepared': prepared})
-            .eq('id', itemId);
+            .update({'is_prepared': prepared}).eq('id', itemId);
       } on PostgrestException {
         throw AdminFailure(error.message);
       }
@@ -307,8 +290,7 @@ class SupabaseAdminOrdersRepository implements AdminOrdersRepository {
           .select('id, status')
           .eq('id', orderId)
           .maybeSingle();
-      final previousStatus =
-          (existing?['status'] ?? 'pending').toString();
+      final previousStatus = (existing?['status'] ?? 'pending').toString();
       final updated = await _client
           .from('orders')
           .update({'status': status.value})

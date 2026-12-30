@@ -56,10 +56,10 @@ Address _address({
 final _home = _address(kmNorthOfStore: 1.45);
 
 class _FakeCheckoutRepository implements CheckoutRepository {
-  _FakeCheckoutRepository({this.failure, this.suggestedPhone = '01012345678'});
+  _FakeCheckoutRepository({this.failure});
 
   final CheckoutFailure? failure;
-  final String? suggestedPhone;
+  final String? suggestedPhone = '01012345678';
   List<CartItem>? placedItems;
   String? placedBy;
   String? addressDetails;

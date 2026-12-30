@@ -47,6 +47,10 @@ import '../../domain/order_hold_switch.dart';
 import '../../domain/order_prep_timer.dart';
 import '../../domain/prep_time.dart';
 import '../widgets/preparer_zoom.dart';
+import '../../domain/preparer_queue_rules.dart';
+import '../../data/preparer_queue_service.dart';
+import '../widgets/preparer_queue_widgets.dart';
+import '../../../../services/preparer_switch_notifications.dart';
 import '../widgets/voice_notification_controls.dart';
 import '../../domain/staff_session.dart';
 import '../../../profile/presentation/providers/profile_providers.dart';
@@ -71,7 +75,8 @@ import '../widgets/order_activity_log_card.dart';
 import '../widgets/preparer_my_orders_view.dart';
 import '../../data/preparer_orders_service.dart';
 import '../widgets/prep_receipt_sheet.dart';
-import '../widgets/cashier_customer_qr_card.dart';
+import '../widgets/order_customer_header_drawer.dart';
+import '../widgets/order_item_category_list.dart';
 import '../../data/promo_program_service.dart';
 import '../widgets/magazine_program_sources.dart';
 import '../widgets/promotional_magazine_generator.dart';
@@ -128,7 +133,6 @@ abstract final class AdminMenu {
   ];
 }
 
-
 final localAdminModeProvider = StateProvider<bool>((ref) => false);
 final adminMenuProvider = StateProvider<int>((ref) => AdminMenu.receiveOrders);
 
@@ -144,6 +148,7 @@ Future<void> restoreOrderPrepChecklist(WidgetRef ref, String orderId) async {
   if (ref.read(selectedOrderIdProvider) != orderId) return;
   ref.read(orderPrepChecklistProvider.notifier).state = saved;
 }
+
 final orderSeenItemIdsProvider =
     StateProvider.family<Set<String>?, String>((ref, orderId) => null);
 
@@ -224,6 +229,14 @@ class LiveOrdersNotifier
           'limit': '$_limit',
         });
         _hitLimit = list.length >= _limit;
+        if (_hitLimit) {
+          // Keep older open orders visible so the preparer queue is complete.
+          final all = await hub.list('/api/orders', query: {
+            'since': cutoff,
+            'limit': '1000',
+          });
+          _mergeOpenOrders(list, all);
+        }
         fillMissingDailyOrderNumbers(list);
         return list;
       } catch (error) {
@@ -240,8 +253,31 @@ class LiveOrdersNotifier
         .limit(_limit);
     final list = List<Map<String, dynamic>>.from(rows);
     _hitLimit = list.length >= _limit;
+    if (_hitLimit) {
+      final open = await client
+          .from('orders')
+          .select('*, order_items(count)')
+          .gte('created_at', cutoff)
+          .inFilter('status', openPrepStatuses)
+          .order('created_at', ascending: false)
+          .limit(1000);
+      _mergeOpenOrders(list, open);
+    }
     fillMissingDailyOrderNumbers(list);
     return list;
+  }
+
+  void _mergeOpenOrders(
+    List<Map<String, dynamic>> list,
+    Iterable<Map<String, dynamic>> extra,
+  ) {
+    final seen = {for (final o in list) '${o['id']}'};
+    for (final o in extra) {
+      final status = OrderStatus.normalize('${o['status'] ?? ''}');
+      final open = status == OrderStatus.pending.value ||
+          status == OrderStatus.preparing.value;
+      if (open && seen.add('${o['id']}')) list.add(o);
+    }
   }
 
   void _scheduleBusinessDayRollover() {
@@ -293,8 +329,7 @@ class LiveOrdersNotifier
           try {
             // Rollover while the tab stays open past 06:00.
             final expected = BusinessDay.start();
-            if (_scopedDayStart != null &&
-                expected.isAfter(_scopedDayStart!)) {
+            if (_scopedDayStart != null && expected.isAfter(_scopedDayStart!)) {
               _limit = 200;
             }
             onData(await _fetchScoped(client));
@@ -448,7 +483,8 @@ Future<String?> _pickReasonDialog(
                     children: [
                       for (final chip in chips)
                         ChoiceChip(
-                          label: Text(chip, style: const TextStyle(fontSize: 12)),
+                          label:
+                              Text(chip, style: const TextStyle(fontSize: 12)),
                           selected: selected == chip,
                           onSelected: (_) => setLocal(() {
                             selected = chip;
@@ -508,8 +544,8 @@ final activeStaffProvider =
 
 /// Extra Product Management filters (drive server-side offer fetches).
 final adminProductOffersOnlyProvider = StateProvider<bool>((ref) => false);
-final adminProductStockScopeProvider =
-    StateProvider<ProductSearchFilterMode>((ref) => ProductSearchFilterMode.allItems);
+final adminProductStockScopeProvider = StateProvider<ProductSearchFilterMode>(
+    (ref) => ProductSearchFilterMode.allItems);
 final adminProductPacksProvider = StateProvider<Set<String>>((ref) => {});
 final adminProductCategoryIdProvider = StateProvider<String?>((ref) => null);
 
@@ -752,7 +788,10 @@ final adminProductsProvider =
         offersOnly: offersOnly,
       );
       if (!offersOnly) return rows;
-      return [for (final row in rows) if (_rowLooksLikeOffer(row)) row];
+      return [
+        for (final row in rows)
+          if (_rowLooksLikeOffer(row)) row
+      ];
     }
 
     final request = applyCommon(
@@ -817,7 +856,8 @@ Future<List<Map<String, dynamic>>> fetchProductsByBarcodes(
       out.addAll(await run(_adminProductColumnsWithOffers));
     } on PostgrestException catch (error) {
       final msg = error.message.toLowerCase();
-      if (!msg.contains('offer_start_date') && !msg.contains('offer_end_date')) {
+      if (!msg.contains('offer_start_date') &&
+          !msg.contains('offer_end_date')) {
         rethrow;
       }
       out.addAll(await run(_adminProductColumnsPlain));
@@ -856,7 +896,10 @@ Future<List<Map<String, dynamic>>> fetchAllAdminOfferRows({
       applyFilters: apply,
       offersOnly: true,
     );
-    return [for (final row in rows) if (_rowLooksLikeOffer(row)) row];
+    return [
+      for (final row in rows)
+        if (_rowLooksLikeOffer(row)) row
+    ];
   }
 
   try {
@@ -898,6 +941,7 @@ class _UnifiedDashboardScreenState
     // Capture Esc at the platform level so GoRouter / the previous
     // «المزيد» route never see it while this dashboard is mounted.
     HardwareKeyboard.instance.addHandler(_onHardwareEscape);
+    unawaited(PreparerSwitchNotifications.instance.load());
     _selectedOrderNotifier = ref.read(selectedOrderIdProvider.notifier);
   }
 
@@ -1037,11 +1081,9 @@ class _UnifiedDashboardScreenState
     _locallyPlacedOrderIds.removeWhere((id) => !pendingIds.contains(id));
 
     final muted = ref.read(adminOrderAlarmMutedProvider);
-    final placingPhoneOrder =
-        ref.read(phoneOrderControllerProvider).submitting;
-    final currentPending = pendingIds
-        .where((id) => !_locallyPlacedOrderIds.contains(id))
-        .length;
+    final placingPhoneOrder = ref.read(phoneOrderControllerProvider).submitting;
+    final currentPending =
+        pendingIds.where((id) => !_locallyPlacedOrderIds.contains(id)).length;
 
     // While this device is placing a phone order, skip the ring (the new
     // row often lands in the live feed before we know its id) but keep
@@ -1083,22 +1125,30 @@ class _UnifiedDashboardScreenState
     final detail = log.actionType == OrderActionType.changePreparer
         ? 'غيّر المحضر (${log.previousValue ?? '—'} ← ${log.newValue ?? '—'})'
         : 'بدّل الأوردر${log.reason == null ? '' : ' — ${log.reason}'}';
+    void banner() => unawaited(TopCountdownNotification.show(
+          context,
+          key: const Key('order-action-alert'),
+          tone: TopNotificationTone.info,
+          title: log.actionType == OrderActionType.changePreparer
+              ? 'تم تغيير المحضّر للأوردر'
+              : 'تم تبديل الأوردر',
+          message: '${log.actorName} $detail • #$shortId',
+          actionLabel: 'عرض',
+          onAction: () {
+            if (!mounted) return;
+            ref.read(adminMenuProvider.notifier).state = AdminMenu.orderStatus;
+            ref.read(selectedOrderIdProvider.notifier).state = log.orderId;
+          },
+        ));
+    if (log.actionType == OrderActionType.switchOrder) {
+      PreparerSwitchNotifications.instance.dispatch(
+        sound: AppSoundService.instance.playBeep,
+        banner: banner,
+      );
+      return;
+    }
     AppSoundService.instance.playBeep();
-    unawaited(TopCountdownNotification.show(
-      context,
-      key: const Key('order-action-alert'),
-      tone: TopNotificationTone.info,
-      title: log.actionType == OrderActionType.changePreparer
-          ? 'تم تغيير المحضّر للأوردر'
-          : 'تم تبديل الأوردر',
-      message: '${log.actorName} $detail • #$shortId',
-      actionLabel: 'عرض',
-      onAction: () {
-        if (!mounted) return;
-        ref.read(adminMenuProvider.notifier).state = AdminMenu.orderStatus;
-        ref.read(selectedOrderIdProvider.notifier).state = log.orderId;
-      },
-    ));
+    banner();
   }
 
   void _syncHoldReminderTimer(List<Map<String, dynamic>> orders) {
@@ -1126,6 +1176,8 @@ class _UnifiedDashboardScreenState
     List<Map<String, dynamic>> held,
   ) async {
     if (!mounted || _holdReminderDialogOpen || held.isEmpty) return;
+    // The periodic timer keeps running, so re-enabling resumes next cycle.
+    if (!PreparerSwitchNotifications.instance.enabled) return;
     _holdReminderDialogOpen = true;
     try {
       AppSoundService.instance.unlock();
@@ -1347,14 +1399,12 @@ class _UnifiedDashboardScreenState
     final userRole = ref.watch(userRoleProvider).value;
     final selectedId = ref.watch(selectedOrderIdProvider);
 
-
     final bool isSuperAdmin = userRole == UserRole.admin;
     // Staff session drives tabs; profile admin / PIN still unlocks sidebar tools.
     final bool showAdminFeatures =
         isAdmin || isSuperAdmin || staffSession.isAdmin || staffSession.isTaker;
     // Preparers share the same order-status workspace + new-order alarm bell.
-    final bool showOrderAlarms =
-        showAdminFeatures || staffSession.isPreparer;
+    final bool showOrderAlarms = showAdminFeatures || staffSession.isPreparer;
     // Same blue management chrome for takers/admins and preparers.
     final bool useManagementChrome =
         showAdminFeatures || staffSession.isPreparer;
@@ -1446,172 +1496,173 @@ class _UnifiedDashboardScreenState
         _handleEscape(allowExit: true);
       },
       child: LayoutBuilder(builder: (context, constraints) {
-      final bool isDesktop = constraints.maxWidth >= 850;
-      final sidebarVisible = ref.watch(adminSidebarVisibleProvider);
-      final splitReceiveOrders =
-          constraints.maxWidth >= receiveOrdersSplitMinWidth;
+        final bool isDesktop = constraints.maxWidth >= 850;
+        final sidebarVisible = ref.watch(adminSidebarVisibleProvider);
+        final splitReceiveOrders =
+            constraints.maxWidth >= receiveOrdersSplitMinWidth;
 
-      // At the start edge (the right, in Arabic): ☰ first, then back.
-      // AppBar ← uses the same step-back path as the system back button.
-      final showDashboardBack =
-          selectedId != null || (GoRouter.maybeOf(context)?.canPop() ?? false);
-      final leading = <Widget>[
-        if (showSystemSidebar)
-          Builder(
-            builder: (c) => IconButton(
-              key: const Key('admin-menu-toggle'),
-              tooltip: l10n.adminToggleMenu,
-              icon: const Icon(Icons.menu),
-              onPressed: () => isDesktop
-                  ? ref.read(adminSidebarVisibleProvider.notifier).state =
-                      !sidebarVisible
-                  : Scaffold.of(c).openDrawer(),
+        // At the start edge (the right, in Arabic): ☰ first, then back.
+        // AppBar ← uses the same step-back path as the system back button.
+        final showDashboardBack = selectedId != null ||
+            (GoRouter.maybeOf(context)?.canPop() ?? false);
+        final leading = <Widget>[
+          if (showSystemSidebar)
+            Builder(
+              builder: (c) => IconButton(
+                key: const Key('admin-menu-toggle'),
+                tooltip: l10n.adminToggleMenu,
+                icon: const Icon(Icons.menu),
+                onPressed: () => isDesktop
+                    ? ref.read(adminSidebarVisibleProvider.notifier).state =
+                        !sidebarVisible
+                    : Scaffold.of(c).openDrawer(),
+              ),
             ),
-          ),
-        if (showDashboardBack)
-          BackButton(
-            key: const Key('admin-dashboard-back'),
-            onPressed: () => _handleEscape(allowExit: true),
-          ),
-      ];
+          if (showDashboardBack)
+            BackButton(
+              key: const Key('admin-dashboard-back'),
+              onPressed: () => _handleEscape(allowExit: true),
+            ),
+        ];
 
-      Widget orderStatusBody() {
-        // Never show RealtimeSubscribeException / WebSocket failures: keep
-        // the last HTTP snapshot on screen (or a spinner on first load).
-        final orders = liveOrdersAsync.valueOrNull ?? const <Map<String, dynamic>>[];
-        final waitingFirstLoad =
-            liveOrdersAsync.isLoading && liveOrdersAsync.valueOrNull == null;
-        if (waitingFirstLoad) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        // Only a true first-load HTTP failure has no list yet.
-        if (liveOrdersAsync.valueOrNull == null && liveOrdersAsync.hasError) {
-          return Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(l10n.adminErrorWithDetails('${liveOrdersAsync.error}')),
-                const SizedBox(height: 12),
-                FilledButton(
-                  onPressed: () =>
-                      ref.read(liveOrdersProvider.notifier).refresh(),
-                  child: Text(l10n.retry),
+        Widget orderStatusBody() {
+          // Never show RealtimeSubscribeException / WebSocket failures: keep
+          // the last HTTP snapshot on screen (or a spinner on first load).
+          final orders =
+              liveOrdersAsync.valueOrNull ?? const <Map<String, dynamic>>[];
+          final waitingFirstLoad =
+              liveOrdersAsync.isLoading && liveOrdersAsync.valueOrNull == null;
+          if (waitingFirstLoad) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          // Only a true first-load HTTP failure has no list yet.
+          if (liveOrdersAsync.valueOrNull == null && liveOrdersAsync.hasError) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(l10n.adminErrorWithDetails('${liveOrdersAsync.error}')),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: () =>
+                        ref.read(liveOrdersProvider.notifier).refresh(),
+                    child: Text(l10n.retry),
+                  ),
+                ],
+              ),
+            );
+          }
+          final opened = ref.watch(myOrdersOpenedProvider);
+          final detailOrders = opened != null &&
+                  '${opened['id']}' == selectedId &&
+                  !orders.any((o) => '${o['id']}' == selectedId)
+              ? [...orders, opened]
+              : orders;
+          if (isDesktop) {
+            return ResizableColumns(
+              layoutId: 'admin-order-status',
+              columns: [
+                ResizableColumn(
+                  flex: 3,
+                  minWidth: 240,
+                  child: _OrdersList(
+                    orders: orders,
+                    userRole: userRole,
+                    deliveryOnly: staffSession.deliveryOrdersOnly,
+                  ),
+                ),
+                ResizableColumn(
+                  flex: 7,
+                  minWidth: 360,
+                  child: _OrderDetailsView(
+                      orders: detailOrders,
+                      userRole: userRole,
+                      showAdminFeatures: showAdminFeatures,
+                      isDesktop: true),
                 ),
               ],
-            ),
-          );
+            );
+          }
+          if (selectedId == null) {
+            return _OrdersList(
+              orders: orders,
+              userRole: userRole,
+              deliveryOnly: staffSession.deliveryOrdersOnly,
+            );
+          }
+          return _OrderDetailsView(
+              orders: detailOrders,
+              userRole: userRole,
+              showAdminFeatures: showAdminFeatures,
+              isDesktop: false);
         }
-        final opened = ref.watch(myOrdersOpenedProvider);
-        final detailOrders = opened != null &&
-                '${opened['id']}' == selectedId &&
-                !orders.any((o) => '${o['id']}' == selectedId)
-            ? [...orders, opened]
-            : orders;
-        if (isDesktop) {
-          return ResizableColumns(
-            layoutId: 'admin-order-status',
-            columns: [
-              ResizableColumn(
-                flex: 3,
-                minWidth: 240,
-                child: _OrdersList(
-                  orders: orders,
-                  userRole: userRole,
-                  deliveryOnly: staffSession.deliveryOrdersOnly,
-                ),
-              ),
-              ResizableColumn(
-                flex: 7,
-                minWidth: 360,
-                child: _OrderDetailsView(
-                    orders: detailOrders,
-                    userRole: userRole,
-                    showAdminFeatures: showAdminFeatures,
-                    isDesktop: true),
-              ),
-            ],
-          );
-        }
-        if (selectedId == null) {
-          return _OrdersList(
-            orders: orders,
-            userRole: userRole,
-            deliveryOnly: staffSession.deliveryOrdersOnly,
-          );
-        }
-        return _OrderDetailsView(
-            orders: detailOrders,
-            userRole: userRole,
-            showAdminFeatures: showAdminFeatures,
-            isDesktop: false);
-      }
 
-      final canReceive =
-          allowed.contains(AdminMenu.receiveOrders) && showAdminFeatures;
-      final canStatus = allowed.contains(AdminMenu.orderStatus);
-      final canSearch = allowed.contains(AdminMenu.search);
-      final canReports = allowed.contains(AdminMenu.reports);
-      final canSystem = allowed.contains(AdminMenu.staff);
-      bool can(int menu) => allowed.contains(menu);
+        final canReceive =
+            allowed.contains(AdminMenu.receiveOrders) && showAdminFeatures;
+        final canStatus = allowed.contains(AdminMenu.orderStatus);
+        final canSearch = allowed.contains(AdminMenu.search);
+        final canReports = allowed.contains(AdminMenu.reports);
+        final canSystem = allowed.contains(AdminMenu.staff);
+        bool can(int menu) => allowed.contains(menu);
 
-      // Never fall through to the orders list: a section that is not granted
-      // shows a spinner (redirecting / loading) or the no-permissions state.
-      final Widget lockedBody = permissionsPending
-          ? const Center(child: CircularProgressIndicator())
-          : allowed.isEmpty
-              ? const _NoPermissionsView()
-              : const Center(child: CircularProgressIndicator());
+        // Never fall through to the orders list: a section that is not granted
+        // shows a spinner (redirecting / loading) or the no-permissions state.
+        final Widget lockedBody = permissionsPending
+            ? const Center(child: CircularProgressIndicator())
+            : allowed.isEmpty
+                ? const _NoPermissionsView()
+                : const Center(child: CircularProgressIndicator());
 
-      final Widget menuBody = switch (activeMenu) {
-        AdminMenu.receiveOrders when canReceive => PhoneOrderColumn(
-            key: const Key('admin-receive-orders'),
-            splitLayout: splitReceiveOrders,
-            onPlaced: _selectPlacedOrder,
-            onOpenPendingAlternatives: () {
-              final pending = ref
-                      .read(pendingAlternativeOrderIdsProvider)
-                      .valueOrNull ??
-                  const <String>{};
-              final live = ref.read(liveOrdersProvider).valueOrNull ??
-                  const <Map<String, dynamic>>[];
-              String? firstId;
-              for (final order in live) {
-                final id = '${order['id']}';
-                if (pending.contains(id)) {
-                  firstId = id;
-                  break;
+        final Widget menuBody = switch (activeMenu) {
+          AdminMenu.receiveOrders when canReceive => PhoneOrderColumn(
+              key: const Key('admin-receive-orders'),
+              splitLayout: splitReceiveOrders,
+              onPlaced: _selectPlacedOrder,
+              onOpenPendingAlternatives: () {
+                final pending =
+                    ref.read(pendingAlternativeOrderIdsProvider).valueOrNull ??
+                        const <String>{};
+                final live = ref.read(liveOrdersProvider).valueOrNull ??
+                    const <Map<String, dynamic>>[];
+                String? firstId;
+                for (final order in live) {
+                  final id = '${order['id']}';
+                  if (pending.contains(id)) {
+                    firstId = id;
+                    break;
+                  }
                 }
-              }
-              firstId ??= pending.isEmpty ? null : pending.first;
-              ref.read(pendingSubstituteOnlyProvider.notifier).state = true;
-              ref.read(focusPendingAlternativesProvider.notifier).state = true;
-              ref.read(orderStatusFilterProvider.notifier).state = null;
-              ref.read(selectedOrderIdProvider.notifier).state = firstId;
-              ref.read(adminMenuProvider.notifier).state =
-                  AdminMenu.orderStatus;
-            },
-          ),
-        AdminMenu.orderStatus when canStatus => orderStatusBody(),
-        AdminMenu.products when can(AdminMenu.products) =>
-          const _ProductsGridView(),
-        AdminMenu.promotions when can(AdminMenu.promotions) =>
-          const _PromoProgramsView(),
-        AdminMenu.staff when canSystem => const AdminSystemView(),
-        AdminMenu.search when canSearch => const AdminOrderSearchView(),
-        AdminMenu.reports when canReports => const AdminReportsView(),
-        AdminMenu.magazines when can(AdminMenu.magazines) =>
-          const AdminMagazinesView(),
-        AdminMenu.support when can(AdminMenu.support) =>
-          const AdminSupportView(),
-        AdminMenu.notifications when can(AdminMenu.notifications) =>
-          const AdminNotificationsView(),
-        AdminMenu.pendingSubscriptions
-            when can(AdminMenu.pendingSubscriptions) =>
-          const AdminPendingSubscriptionsView(),
-        _ => lockedBody,
-      };
+                firstId ??= pending.isEmpty ? null : pending.first;
+                ref.read(pendingSubstituteOnlyProvider.notifier).state = true;
+                ref.read(focusPendingAlternativesProvider.notifier).state =
+                    true;
+                ref.read(orderStatusFilterProvider.notifier).state = null;
+                ref.read(selectedOrderIdProvider.notifier).state = firstId;
+                ref.read(adminMenuProvider.notifier).state =
+                    AdminMenu.orderStatus;
+              },
+            ),
+          AdminMenu.orderStatus when canStatus => orderStatusBody(),
+          AdminMenu.products when can(AdminMenu.products) =>
+            const _ProductsGridView(),
+          AdminMenu.promotions when can(AdminMenu.promotions) =>
+            const _PromoProgramsView(),
+          AdminMenu.staff when canSystem => const AdminSystemView(),
+          AdminMenu.search when canSearch => const AdminOrderSearchView(),
+          AdminMenu.reports when canReports => const AdminReportsView(),
+          AdminMenu.magazines when can(AdminMenu.magazines) =>
+            const AdminMagazinesView(),
+          AdminMenu.support when can(AdminMenu.support) =>
+            const AdminSupportView(),
+          AdminMenu.notifications when can(AdminMenu.notifications) =>
+            const AdminNotificationsView(),
+          AdminMenu.pendingSubscriptions
+              when can(AdminMenu.pendingSubscriptions) =>
+            const AdminPendingSubscriptionsView(),
+          _ => lockedBody,
+        };
 
-      return Focus(
+        return Focus(
           // Do NOT autofocus / steal keys from TextFields (تلقي الطلبات search).
           // Esc is already handled by HardwareKeyboard above; this only
           // catches bubbling Esc and ignores every other key.
@@ -1626,245 +1677,246 @@ class _UnifiedDashboardScreenState
             return KeyEventResult.ignored;
           },
           child: Scaffold(
-        resizeToAvoidBottomInset: true,
-        backgroundColor:
-            palette.isDark ? palette.background : const Color(0xFFF4F6F8),
-        drawer: (!isDesktop && showSystemSidebar)
-            ? const Drawer(
-                child: SafeArea(child: _SidebarMenu(isDesktop: false)))
-            : null,
-        appBar: AppBar(
-          titleSpacing:
-              MediaQuery.sizeOf(context).width < 768 ? 4 : null,
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                useManagementChrome
-                    ? l10n.adminAppBarTitleManagement(l10n.appTitle)
-                    : l10n.adminAppBarTitleWorkspace(l10n.appTitle),
-                maxLines:
-                    MediaQuery.sizeOf(context).width < 768 ? 1 : null,
-                overflow: MediaQuery.sizeOf(context).width < 768
-                    ? TextOverflow.ellipsis
-                    : null,
-                style: TextStyle(
-                    fontWeight: FontWeight.w900,
-                    fontSize:
-                        MediaQuery.sizeOf(context).width < 768 ? 15 : 18),
-              ),
-              const SizedBox(height: 3),
-              _AdminHeaderBadges(
-                mobile: MediaQuery.sizeOf(context).width < 768,
-                staff: Container(
-                    key: const Key('active-staff-badge'),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.35),
+            resizeToAvoidBottomInset: true,
+            backgroundColor:
+                palette.isDark ? palette.background : const Color(0xFFF4F6F8),
+            drawer: (!isDesktop && showSystemSidebar)
+                ? const Drawer(
+                    child: SafeArea(child: _SidebarMenu(isDesktop: false)))
+                : null,
+            appBar: AppBar(
+              titleSpacing: MediaQuery.sizeOf(context).width < 768 ? 4 : null,
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    useManagementChrome
+                        ? l10n.adminAppBarTitleManagement(l10n.appTitle)
+                        : l10n.adminAppBarTitleWorkspace(l10n.appTitle),
+                    maxLines: MediaQuery.sizeOf(context).width < 768 ? 1 : null,
+                    overflow: MediaQuery.sizeOf(context).width < 768
+                        ? TextOverflow.ellipsis
+                        : null,
+                    style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize:
+                            MediaQuery.sizeOf(context).width < 768 ? 15 : 18),
+                  ),
+                  const SizedBox(height: 3),
+                  _AdminHeaderBadges(
+                    mobile: MediaQuery.sizeOf(context).width < 768,
+                    staff: Container(
+                      key: const Key('active-staff-badge'),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Text(
+                        staffSession.activeBadgeLabel,
+                        maxLines:
+                            MediaQuery.sizeOf(context).width < 768 ? 1 : null,
+                        overflow: MediaQuery.sizeOf(context).width < 768
+                            ? TextOverflow.ellipsis
+                            : null,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          height: 1.2,
+                        ),
                       ),
                     ),
-                    child: Text(
-                      staffSession.activeBadgeLabel,
-                      maxLines: MediaQuery.sizeOf(context).width < 768
-                          ? 1
-                          : null,
-                      overflow: MediaQuery.sizeOf(context).width < 768
-                          ? TextOverflow.ellipsis
-                          : null,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        height: 1.2,
+                    status: HubStatusPill(
+                      onSynced: () => unawaited(
+                        ref.read(liveOrdersProvider.notifier).refresh(),
                       ),
                     ),
                   ),
-                status: HubStatusPill(
-                    onSynced: () => unawaited(
-                      ref.read(liveOrdersProvider.notifier).refresh(),
-                    ),
-                  ),
+                ],
               ),
-            ],
-          ),
-          backgroundColor: useManagementChrome
-              ? Colors.blue.shade900
-              : AppColors.primaryDark,
-          foregroundColor: Colors.white,
-          elevation: 0,
-          automaticallyImplyLeading: false,
-          bottom: hasTopTabs ? _AdminTopTabs(allowedMenus: allowed) : null,
-          leadingWidth: MediaQuery.sizeOf(context).width < 768
-              ? leading.length * 40.0
-              : leading.length * 48.0 + 8,
-          leading: leading.isEmpty
-              ? null
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: MediaQuery.sizeOf(context).width < 768
-                      ? [
-                          for (final item in leading)
-                            SizedBox(width: 40, child: item),
-                        ]
-                      : leading),
-          actions: _responsiveAdminActions([
-            // «−  100%  +» for the open order page (hidden when none is).
-            if (staffSession.isPreparer) const PreparerZoomBar(),
-            if (staffSession.isPreparer)
-              const Padding(
-                padding: EdgeInsetsDirectional.only(end: 4),
-                child: _PreparerScoreBadge(),
-              ),
-            if (showOrderAlarms) const VoiceNotificationButton(),
-            if (showOrderAlarms) ...[
-              Builder(builder: (context) {
-                final muted = ref.watch(adminOrderAlarmMutedProvider);
-                return IconButton(
-                  key: const Key('admin-alarm-mute'),
-                  tooltip: muted
-                      ? 'تشغيل منبّه الطلبات'
-                      : 'كتم منبّه الطلبات',
-                  icon: Badge(
-                    isLabelVisible: muted,
-                    backgroundColor: Colors.orange.shade700,
-                    smallSize: 10,
-                    child: Icon(
-                      muted
-                          ? Icons.notifications_off_rounded
-                          : Icons.notifications_active_rounded,
-                    ),
+              backgroundColor: useManagementChrome
+                  ? Colors.blue.shade900
+                  : AppColors.primaryDark,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              automaticallyImplyLeading: false,
+              bottom: hasTopTabs ? _AdminTopTabs(allowedMenus: allowed) : null,
+              leadingWidth: MediaQuery.sizeOf(context).width < 768
+                  ? leading.length * 40.0
+                  : leading.length * 48.0 + 8,
+              leading: leading.isEmpty
+                  ? null
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: MediaQuery.sizeOf(context).width < 768
+                          ? [
+                              for (final item in leading)
+                                SizedBox(width: 40, child: item),
+                            ]
+                          : leading),
+              actions: _responsiveAdminActions([
+                // «−  100%  +» for the open order page (hidden when none is).
+                if (staffSession.isPreparer) const PreparerZoomBar(),
+                if (staffSession.isPreparer)
+                  const Padding(
+                    padding: EdgeInsetsDirectional.only(end: 4),
+                    child: _PreparerScoreBadge(),
                   ),
-                  onPressed: _onBellPressed,
-                );
-              }),
-              if (allowed.contains(AdminMenu.support))
+                if (showOrderAlarms) const VoiceNotificationButton(),
+                if (showOrderAlarms) ...[
+                  Builder(builder: (context) {
+                    final muted = ref.watch(adminOrderAlarmMutedProvider);
+                    return IconButton(
+                      key: const Key('admin-alarm-mute'),
+                      tooltip: muted
+                          ? 'تشغيل منبّه الطلبات (اضغط مطولاً لإعدادات التنبيهات)'
+                          : 'كتم منبّه الطلبات (اضغط مطولاً لإعدادات التنبيهات)',
+                      icon: Badge(
+                        isLabelVisible: muted,
+                        backgroundColor: Colors.orange.shade700,
+                        smallSize: 10,
+                        child: Icon(
+                          muted
+                              ? Icons.notifications_off_rounded
+                              : Icons.notifications_active_rounded,
+                        ),
+                      ),
+                      onPressed: _onBellPressed,
+                      onLongPress: () => unawaited(
+                          showPreparerSwitchNotificationMenu(context)),
+                    );
+                  }),
+                  if (allowed.contains(AdminMenu.support))
+                    IconButton(
+                      key: const Key('support-inbox'),
+                      tooltip: l10n.supportCenterTitle,
+                      onPressed: _openSupportCenter,
+                      icon: Badge(
+                        isLabelVisible: supportUnread > 0,
+                        backgroundColor: Colors.red,
+                        label: Text(
+                          unreadLabel(supportUnread),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 11,
+                          ),
+                        ),
+                        child: const Icon(Icons.forum_rounded),
+                      ),
+                    ),
+                ],
                 IconButton(
-                  key: const Key('support-inbox'),
-                  tooltip: l10n.supportCenterTitle,
-                  onPressed: _openSupportCenter,
-                  icon: Badge(
-                    isLabelVisible: supportUnread > 0,
-                    backgroundColor: Colors.red,
-                    label: Text(
-                      unreadLabel(supportUnread),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 11,
-                      ),
-                    ),
-                    child: const Icon(Icons.forum_rounded),
-                  ),
-                ),
-            ],
-            IconButton(
-              key: const Key('staff-switch'),
-              tooltip: 'تبديل الموظف',
-              icon: const Icon(Icons.switch_account_rounded),
-              onPressed: () async {
-                await ref.read(staffSessionProvider.notifier).switchStaff();
-                ref.read(adminMenuProvider.notifier).state =
-                    AdminMenu.orderStatus;
-                ref.read(localAdminModeProvider.notifier).state = false;
-              },
-            ),
-            IconButton(
-              key: const Key('staff-logout'),
-              tooltip: 'تسجيل خروج',
-              icon: const Icon(Icons.logout_rounded),
-              onPressed: () async {
-                final confirmed = await showDialog<bool>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Text('تسجيل الخروج'),
-                    content: const Text(
-                      'سيتم إنهاء جلسة الموظف وتسجيل الخروج من حساب التطبيق بالكامل.',
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(ctx, false),
-                        child: const Text('إلغاء'),
-                      ),
-                      FilledButton(
-                        onPressed: () => Navigator.pop(ctx, true),
-                        child: const Text('تسجيل خروج'),
-                      ),
-                    ],
-                  ),
-                );
-                if (confirmed != true) return;
-                await ref.read(staffSessionProvider.notifier).logoutDevice();
-                ref.read(adminMenuProvider.notifier).state =
-                    AdminMenu.orderStatus;
-                ref.read(localAdminModeProvider.notifier).state = false;
-                if (context.mounted) context.go('/home');
-              },
-            ),
-            if (!isSuperAdmin && staffSession.isAdmin)
-              IconButton(
-                tooltip: isAdmin
-                    ? l10n.adminCloseManagement
-                    : l10n.adminEnableManagement,
-                icon: Icon(
-                    isAdmin ? Icons.lock_open_rounded : Icons.lock_rounded),
-                onPressed: () {
-                  if (isAdmin) {
-                    ref.read(localAdminModeProvider.notifier).state = false;
+                  key: const Key('staff-switch'),
+                  tooltip: 'تبديل الموظف',
+                  icon: const Icon(Icons.switch_account_rounded),
+                  onPressed: () async {
+                    await ref.read(staffSessionProvider.notifier).switchStaff();
                     ref.read(adminMenuProvider.notifier).state =
-                        AdminMenu.receiveOrders;
-                  } else {
-                    _showPinDialog();
-                  }
-                },
-              ),
-            IconButton(
-                tooltip: l10n.adminExitToStore,
-                icon: const Icon(Icons.exit_to_app_rounded),
-                onPressed: () => context.go('/home')),
-            const SizedBox(width: 8),
-          ], MediaQuery.sizeOf(context).width < 768),
-        ),
-        body: Listener(
-          behavior: HitTestBehavior.translucent,
-          onPointerDown: (_) {
-            if (kIsWeb) AppSoundService.instance.unlock();
-          },
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (isDesktop && showSystemSidebar)
-                AnimatedContainer(
-                  key: const Key('admin-sidebar'),
-                  duration: const Duration(milliseconds: 250),
-                  curve: Curves.easeInOutCubic,
-                  width: sidebarVisible ? _SidebarMenu.width : 0,
-                  clipBehavior: Clip.hardEdge,
-                  decoration: const BoxDecoration(),
-                  child: const OverflowBox(
-                    alignment: AlignmentDirectional.centerStart,
-                    minWidth: _SidebarMenu.width,
-                    maxWidth: _SidebarMenu.width,
-                    child: _SidebarMenu(isDesktop: true),
+                        AdminMenu.orderStatus;
+                    ref.read(localAdminModeProvider.notifier).state = false;
+                  },
+                ),
+                IconButton(
+                  key: const Key('staff-logout'),
+                  tooltip: 'تسجيل خروج',
+                  icon: const Icon(Icons.logout_rounded),
+                  onPressed: () async {
+                    final confirmed = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('تسجيل الخروج'),
+                        content: const Text(
+                          'سيتم إنهاء جلسة الموظف وتسجيل الخروج من حساب التطبيق بالكامل.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, false),
+                            child: const Text('إلغاء'),
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(ctx, true),
+                            child: const Text('تسجيل خروج'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirmed != true) return;
+                    await ref
+                        .read(staffSessionProvider.notifier)
+                        .logoutDevice();
+                    ref.read(adminMenuProvider.notifier).state =
+                        AdminMenu.orderStatus;
+                    ref.read(localAdminModeProvider.notifier).state = false;
+                    if (context.mounted) context.go('/home');
+                  },
+                ),
+                if (!isSuperAdmin && staffSession.isAdmin)
+                  IconButton(
+                    tooltip: isAdmin
+                        ? l10n.adminCloseManagement
+                        : l10n.adminEnableManagement,
+                    icon: Icon(
+                        isAdmin ? Icons.lock_open_rounded : Icons.lock_rounded),
+                    onPressed: () {
+                      if (isAdmin) {
+                        ref.read(localAdminModeProvider.notifier).state = false;
+                        ref.read(adminMenuProvider.notifier).state =
+                            AdminMenu.receiveOrders;
+                      } else {
+                        _showPinDialog();
+                      }
+                    },
                   ),
-                ),
-              Expanded(
-                child: Column(
-                  children: [
-                    const VoiceUnlockBanner(),
-                    const OrderVoiceListener(),
-                    Expanded(child: menuBody),
-                  ],
-                ),
+                IconButton(
+                    tooltip: l10n.adminExitToStore,
+                    icon: const Icon(Icons.exit_to_app_rounded),
+                    onPressed: () => context.go('/home')),
+                const SizedBox(width: 8),
+              ], MediaQuery.sizeOf(context).width < 768),
+            ),
+            body: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (_) {
+                if (kIsWeb) AppSoundService.instance.unlock();
+              },
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (isDesktop && showSystemSidebar)
+                    AnimatedContainer(
+                      key: const Key('admin-sidebar'),
+                      duration: const Duration(milliseconds: 250),
+                      curve: Curves.easeInOutCubic,
+                      width: sidebarVisible ? _SidebarMenu.width : 0,
+                      clipBehavior: Clip.hardEdge,
+                      decoration: const BoxDecoration(),
+                      child: const OverflowBox(
+                        alignment: AlignmentDirectional.centerStart,
+                        minWidth: _SidebarMenu.width,
+                        maxWidth: _SidebarMenu.width,
+                        child: _SidebarMenu(isDesktop: true),
+                      ),
+                    ),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        const VoiceUnlockBanner(),
+                        const OrderVoiceListener(),
+                        Expanded(child: menuBody),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
-      ),
-      );
-    }),
+        );
+      }),
     );
   }
 }
@@ -2311,10 +2363,9 @@ class _PendingSubstituteFilterChip extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final count =
-        (ref.watch(pendingAlternativeOrderIdsProvider).valueOrNull ??
-                const <String>{})
-            .length;
+    final count = (ref.watch(pendingAlternativeOrderIdsProvider).valueOrNull ??
+            const <String>{})
+        .length;
     return Padding(
       padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
       child: Align(
@@ -2503,6 +2554,13 @@ class _OrdersList extends ConsumerWidget {
           }
         }
 
+        final queueHead = oldestWaitingOrder(roleOrders, now);
+        final queueHeadId = queueHead == null ? null : '${queueHead['id']}';
+        final workload = staff != null && staff.isPreparer
+            ? PreparerQueue(roleOrders, preparerName: staff.name, now: now)
+                .workloadBlock
+            : null;
+
         return Column(
           children: [
             if (myOrdersToggle != null)
@@ -2535,7 +2593,9 @@ class _OrdersList extends ConsumerWidget {
                       tooltip: 'بحث سريع',
                       visualDensity: VisualDensity.compact,
                       icon: Icon(
-                        searchOpen ? Icons.search_off_rounded : Icons.search_rounded,
+                        searchOpen
+                            ? Icons.search_off_rounded
+                            : Icons.search_rounded,
                         color: searchOpen ? palette.accent : palette.muted,
                       ),
                       onPressed: () {
@@ -2558,6 +2618,21 @@ class _OrdersList extends ConsumerWidget {
               ),
             if (ref.watch(pendingSubstituteOnlyProvider))
               const _PendingSubstituteFilterChip(),
+            if (workload != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+                child: PreparerBlockBanner(
+                  key: const Key('preparer-queue-banner'),
+                  block: workload,
+                  onTap: workload.order == null
+                      ? null
+                      : () {
+                          final id = '${workload.order!['id']}';
+                          ref.read(selectedOrderIdProvider.notifier).state = id;
+                          unawaited(restoreOrderPrepChecklist(ref, id));
+                        },
+                ),
+              ),
             if (switchedMine.isNotEmpty)
               Material(
                 color: Colors.deepOrange.shade50,
@@ -2601,7 +2676,8 @@ class _OrdersList extends ConsumerWidget {
                               patch['hold_started_at'] = null;
                             }
                             try {
-                              await updateOrderRow(Supabase.instance.client, orderId, patch);
+                              await updateOrderRow(
+                                  Supabase.instance.client, orderId, patch);
                               unawaited(logOrderAction(
                                 Supabase.instance.client,
                                 orderId: orderId,
@@ -2610,9 +2686,8 @@ class _OrdersList extends ConsumerWidget {
                                 previousValue: 'مبدّل',
                                 newValue: 'استكمال',
                               ));
-                              ref
-                                  .read(selectedOrderIdProvider.notifier)
-                                  .state = orderId;
+                              ref.read(selectedOrderIdProvider.notifier).state =
+                                  orderId;
                             } catch (_) {}
                           },
                           child: const Text('استكمال الأوردر'),
@@ -2665,6 +2740,8 @@ class _OrdersList extends ConsumerWidget {
                           order: order,
                           now: now,
                           isSelected: order['id'] == selectedId,
+                          queueHead: queueHead,
+                          isQueueHead: '${order['id']}' == queueHeadId,
                         );
                       },
                     ),
@@ -2736,7 +2813,8 @@ class _OrderQuickSearchBarState extends ConsumerState<_OrderQuickSearchBar> {
               onChanged: _onChanged,
               decoration: InputDecoration(
                 isDense: true,
-                hintText: 'ابحث برقم الطلب، كود العميل، الاسم، الهاتف، أو الشارع...',
+                hintText:
+                    'ابحث برقم الطلب، كود العميل، الاسم، الهاتف، أو الشارع...',
                 prefixIcon: const Icon(Icons.search_rounded, size: 20),
                 suffixIcon: IconButton(
                   key: const Key('orders-quick-search-clear'),
@@ -2782,11 +2860,15 @@ class _OrderCard extends ConsumerWidget {
     required this.order,
     required this.now,
     required this.isSelected,
+    this.queueHead,
+    this.isQueueHead = false,
   });
 
   final Map<String, dynamic> order;
   final DateTime now;
   final bool isSelected;
+  final Map<String, dynamic>? queueHead;
+  final bool isQueueHead;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -2796,9 +2878,8 @@ class _OrderCard extends ConsumerWidget {
     final customerName = orderCustomerOf(ref, order).name;
     final id = order['id'].toString();
     final daily = storedDailyOrderNumber(order);
-    final displayId = daily != null
-        ? '$daily'
-        : (id.length >= 6 ? id.substring(0, 6) : id);
+    final displayId =
+        daily != null ? '$daily' : (id.length >= 6 ? id.substring(0, 6) : id);
     // Hide item-count-based countdown on locked «جديد» cards so preparers
     // cannot infer order size from the allowed prep window.
     final status = OrderStatus.normalize('${order['status'] ?? ''}');
@@ -2807,9 +2888,8 @@ class _OrderCard extends ConsumerWidget {
             order['prep_completed_at'] == null);
     // Countdown only while the order is new or still being prepared.
     // After prep closes, show the order creation time instead.
-    final countdown = (itemsLocked || !prepStillOpen)
-        ? null
-        : orderPrepCountdown(order, now);
+    final countdown =
+        (itemsLocked || !prepStillOpen) ? null : orderPrepCountdown(order, now);
     final createdStamp =
         prepStillOpen ? null : adminOrderCreatedStamp(order['created_at']);
     final preparerName = order['preparer_name']?.toString().trim();
@@ -2875,15 +2955,14 @@ class _OrderCard extends ConsumerWidget {
               if (countdown != null)
                 Positioned.fill(child: PrepCardFill(countdown: countdown)),
               Padding(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 14, vertical: 12),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
-                        Text(
-                            daily != null ? 'طلب #$displayId' : '#$displayId',
+                        Text(daily != null ? 'طلب #$displayId' : '#$displayId',
                             style: const TextStyle(
                                 fontWeight: FontWeight.w900, fontSize: 16)),
                         if (daily != null)
@@ -3056,9 +3135,45 @@ class _OrderCard extends ConsumerWidget {
                         padding: const EdgeInsets.only(top: 6),
                         child: Align(
                           alignment: AlignmentDirectional.centerStart,
-                          child: OrderWaitingBadge(
-                            createdAt: order['created_at'],
-                            now: now,
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              OrderWaitingBadge(
+                                createdAt: order['created_at'],
+                                now: now,
+                              ),
+                              if (isQueueHead)
+                                FifoPriorityBadge(
+                                    key: Key('fifo-priority-$id')),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (itemsLocked &&
+                        queueHead != null &&
+                        !isQueueHead &&
+                        isWaitingForPreparer(order, now))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: InkWell(
+                          key: Key('fifo-locked-$id'),
+                          onTap: () => showPreparerBlockSnack(
+                            context,
+                            PreparerBlock(
+                              PreparerBlockReason.fifo,
+                              fifoClaimMessage(queueHead!),
+                              order: queueHead,
+                            ),
+                          ),
+                          child: Text(
+                            fifoLockedLabel(queueHead!),
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.blueGrey.shade700,
+                            ),
                           ),
                         ),
                       ),
@@ -3161,8 +3276,7 @@ class _OrderCard extends ConsumerWidget {
                                   ? const SizedBox.shrink()
                                   : FittedBox(
                                       fit: BoxFit.scaleDown,
-                                      alignment:
-                                          AlignmentDirectional.centerEnd,
+                                      alignment: AlignmentDirectional.centerEnd,
                                       child: paymentBadge,
                                     ),
                             ),
@@ -3179,6 +3293,7 @@ class _OrderCard extends ConsumerWidget {
     );
   }
 }
+
 // ==========================================
 // 5. عرض تفاصيل الطلب (بطاقة مضغوطة بالوسط + إجراءات لأعلى)
 // ==========================================
@@ -3214,9 +3329,11 @@ class _OrderDetailsView extends ConsumerWidget {
     final fromMine = mine != null && '${mine['id']}' == selectedId;
     if (fromMine && customer.name == null && order['user_id'] != null) {
       final uid = '${order['user_id']}';
-      final profile = ref.watch(myOrdersCustomersProvider(uid)).valueOrNull?[uid];
+      final profile =
+          ref.watch(myOrdersCustomersProvider(uid)).valueOrNull?[uid];
       if (profile != null) {
-        customer = (name: profile.fullName, phone: customer.phone ?? profile.phone);
+        customer =
+            (name: profile.fullName, phone: customer.phone ?? profile.phone);
       }
     }
     final status = OrderStatus.normalize('${order['status'] ?? ''}');
@@ -3233,6 +3350,10 @@ class _OrderDetailsView extends ConsumerWidget {
     final isPhoneOrder = order['order_source'] == 'phone';
     final customerUserId = order['user_id']?.toString();
     final customerPhone = customer.phone;
+    final queueOrders = ref.watch(liveOrdersProvider).valueOrNull ?? orders;
+    final queueHead = status == OrderStatus.pending.value
+        ? oldestWaitingOrder(queueOrders, DateTime.now())
+        : null;
 
     // وسط: المنتجات المطلوبة للتجهيز.
     // Preparers cannot peek at items on «جديد» until «بدء التجهيز».
@@ -3241,8 +3362,14 @@ class _OrderDetailsView extends ConsumerWidget {
       title: 'المنتجات المطلوبة للتجهيز',
       icon: Icons.shopping_basket_outlined,
       child: itemsLocked
-          ? _PreparerItemsLockedCard(
-              onStartPrep: () => _onStartPreparing(context, ref, orderId),
+          ? LiveClock(
+              active: true,
+              builder: (context, now) => _PreparerItemsLockedCard(
+                onStartPrep: () => _onStartPreparing(context, ref, orderId),
+                block: PreparerQueue(queueOrders,
+                        preparerName: staff!.name, now: now)
+                    .claimBlock(orderId),
+              ),
             )
           : Consumer(builder: (context, ref, child) {
               final itemsAsync = ref.watch(adminOrderItemsProvider(orderId));
@@ -3254,8 +3381,7 @@ class _OrderDetailsView extends ConsumerWidget {
                 error: (e, _) => Text(l10n.failedToLoadProducts),
                 data: (items) {
                   if (items.isEmpty) return Text(l10n.adminNoItemsInOrder);
-                  final prepNote =
-                      order['admin_note']?.toString().trim();
+                  final prepNote = order['admin_note']?.toString().trim();
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -3301,7 +3427,14 @@ class _OrderDetailsView extends ConsumerWidget {
                           customerUserId: customerUserId,
                         )
                       else
-                        for (final item in items) OrderProductTile(item: item),
+                        OrderItemCategoryList(
+                          items: items,
+                          checkedIds: {
+                            for (final item in items)
+                              if (item.isPrepared) item.id,
+                          },
+                          itemBuilder: (item) => OrderProductTile(item: item),
+                        ),
                       if (!readOnly && _canAddOrderItem(staff, order))
                         Padding(
                           padding: const EdgeInsets.only(top: 10),
@@ -3313,8 +3446,9 @@ class _OrderDetailsView extends ConsumerWidget {
                                 orderId: orderId,
                               );
                               if (!added) return;
-                              ref.read(orderLocalItemEditProvider.notifier).state =
-                                  orderId;
+                              ref
+                                  .read(orderLocalItemEditProvider.notifier)
+                                  .state = orderId;
                               ref.invalidate(adminOrderItemsProvider(orderId));
                               unawaited(
                                 ref.read(liveOrdersProvider.notifier).refresh(),
@@ -3354,13 +3488,23 @@ class _OrderDetailsView extends ConsumerWidget {
             padding: const EdgeInsets.only(bottom: 10),
             child: Align(
               alignment: AlignmentDirectional.centerStart,
-              child: LiveClock(
-                active: true,
-                builder: (context, now) => OrderWaitingBadge(
-                  createdAt: order['created_at'],
-                  now: now,
-                  large: true,
-                ),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  LiveClock(
+                    active: true,
+                    builder: (context, now) => OrderWaitingBadge(
+                      createdAt: order['created_at'],
+                      now: now,
+                      large: true,
+                    ),
+                  ),
+                  if (queueHead != null && '${queueHead['id']}' == orderId)
+                    const FifoPriorityBadge(
+                        key: Key('fifo-priority-header'), large: true),
+                ],
               ),
             ),
           )
@@ -3384,71 +3528,75 @@ class _OrderDetailsView extends ConsumerWidget {
     // last row (0 at 100 % and for every other role).
     Widget page(double extraBottom, [ScrollPhysics? physics]) =>
         SingleChildScrollView(
-      key: const Key('order-details-scroll'),
-      physics: physics,
-      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + extraBottom),
-      child: LayoutBuilder(builder: (context, constraints) {
-        final sideBySide = constraints.maxWidth >= 640;
-        final infoCard = OrderInfoCard(
-          order: order,
-          customerName: customer.name,
-          customerPhone: customer.phone,
-          // Dense card lives only in the middle column on desktop.
-          compact: sideBySide,
-          hideTotal: itemsLocked,
-        );
-        final middleColumn = Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (readOnlyBanner != null) readOnlyBanner,
-            if (waitingHeader != null) waitingHeader,
-            if (auditBadges != null) auditBadges,
-            infoCard,
-            CashierCustomerQrCard(
-              orderId: orderId,
+          key: const Key('order-details-scroll'),
+          physics: physics,
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + extraBottom),
+          child: LayoutBuilder(builder: (context, constraints) {
+            final sideBySide = constraints.maxWidth >= 640;
+            final infoCard = OrderInfoCard(
+              order: order,
               customerName: customer.name,
-              customerCode: orderCustomerCode(order),
-              paymentMethod: order['payment_method']?.toString(),
-            ),
-            productsPanel,
-            CustomerOrderRatingCard(orderId: orderId),
-            if (historyPanel != null) historyPanel,
-          ],
-        );
+              customerPhone: customer.phone,
+              // Dense card lives only in the middle column on desktop.
+              compact: sideBySide,
+              hideTotal: itemsLocked,
+            );
+            final middleColumn = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (readOnlyBanner != null) readOnlyBanner,
+                if (waitingHeader != null) waitingHeader,
+                if (auditBadges != null) auditBadges,
+                OrderCustomerHeaderDrawer(
+                  key: ValueKey('customer-header-$orderId'),
+                  initiallyExpanded: staff?.isPreparer != true,
+                  customerName: customer.name,
+                  paymentMethod: order['payment_method']?.toString(),
+                  infoCard: infoCard,
+                  orderId: orderId,
+                  customerCode: orderCustomerCode(order),
+                ),
+                productsPanel,
+                CustomerOrderRatingCard(orderId: orderId),
+                if (historyPanel != null) historyPanel,
+              ],
+            );
 
-        if (sideBySide) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(flex: 3, child: middleColumn),
-              const SizedBox(width: 16),
-              Expanded(flex: 2, child: actionsPanel),
-            ],
-          );
-        }
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (readOnlyBanner != null) readOnlyBanner,
-            if (waitingHeader != null) waitingHeader,
-            if (auditBadges != null) auditBadges,
-            infoCard,
-            CashierCustomerQrCard(
-              orderId: orderId,
-              customerName: customer.name,
-              customerCode: orderCustomerCode(order),
-              paymentMethod: order['payment_method']?.toString(),
-            ),
-            productsPanel,
-            const SizedBox(height: 12),
-            CustomerOrderRatingCard(orderId: orderId),
-            const SizedBox(height: 16),
-            actionsPanel,
-            if (historyPanel != null) historyPanel,
-          ],
+            if (sideBySide) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(flex: 3, child: middleColumn),
+                  const SizedBox(width: 16),
+                  Expanded(flex: 2, child: actionsPanel),
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (readOnlyBanner != null) readOnlyBanner,
+                if (waitingHeader != null) waitingHeader,
+                if (auditBadges != null) auditBadges,
+                OrderCustomerHeaderDrawer(
+                  key: ValueKey('customer-header-$orderId'),
+                  initiallyExpanded: staff?.isPreparer != true,
+                  customerName: customer.name,
+                  paymentMethod: order['payment_method']?.toString(),
+                  infoCard: infoCard,
+                  orderId: orderId,
+                  customerCode: orderCustomerCode(order),
+                ),
+                productsPanel,
+                const SizedBox(height: 12),
+                CustomerOrderRatingCard(orderId: orderId),
+                const SizedBox(height: 16),
+                actionsPanel,
+                if (historyPanel != null) historyPanel,
+              ],
+            );
+          }),
         );
-      }),
-    );
 
     // The preparer's whole order page zooms together (image, name, barcode,
     // unit, quantity): pinch, or the header's − / 100% / + buttons. A new
@@ -3536,6 +3684,45 @@ class _OrderDetailsView extends ConsumerWidget {
         !prepDone &&
         canChangePreparer;
     final beingEdited = order['is_being_edited'] == true;
+
+    // Preparer-only: re-evaluated every second so an order turning overdue
+    // locks the button without a reload.
+    Widget preparerGated({
+      required Key key,
+      required String title,
+      required PreparerBlock? Function(PreparerQueue queue) check,
+      required Widget child,
+    }) {
+      if (staff == null || !staff.isPreparer) return child;
+      final queueOrders = ref.watch(liveOrdersProvider).valueOrNull ?? orders;
+      return LiveClock(
+        active: true,
+        builder: (context, now) {
+          final block = check(
+              PreparerQueue(queueOrders, preparerName: staff.name, now: now));
+          if (block == null) return child;
+          final locked =
+              PreparerLockedButton(key: key, title: title, block: block);
+          if (block.reason != PreparerBlockReason.overdue) return locked;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              PreparerBlockBanner(
+                block: block,
+                onTap: () {
+                  final id = '${block.order!['id']}';
+                  ref.read(selectedOrderIdProvider.notifier).state = id;
+                  unawaited(restoreOrderPrepChecklist(ref, id));
+                },
+              ),
+              const SizedBox(height: 8),
+              locked,
+            ],
+          );
+        },
+      );
+    }
+
     final deliveryFee = switch (order['delivery_fee']) {
       final num n => n.toDouble(),
       final String t => double.tryParse(t) ?? 0,
@@ -3560,8 +3747,7 @@ class _OrderDetailsView extends ConsumerWidget {
           final isAdminLike = isStaffAdmin || ref.watch(isRealAdminProvider);
           final checkedIds = ref.watch(orderPrepChecklistProvider);
           final itemsAsync = ref.watch(adminOrderItemsProvider(orderId));
-          final prepItems =
-              itemsAsync.valueOrNull ?? const <AdminOrderItem>[];
+          final prepItems = itemsAsync.valueOrNull ?? const <AdminOrderItem>[];
           final totalItems = prepItems.length;
           final preparedCount = prepItems
               .where((i) => i.isPrepared || checkedIds.contains(i.id))
@@ -3655,13 +3841,18 @@ class _OrderDetailsView extends ConsumerWidget {
             !isDriver &&
             !isStaffDriver &&
             canStartPrep) ...[
-          _ActionCard(
-            key: const Key('action-start-prep'),
+          preparerGated(
+            key: const Key('action-start-prep-locked'),
             title: l10n.startPreparing,
-            desc: l10n.adminOrderAwaitingPreparer,
-            icon: Icons.play_circle_fill,
-            color: Colors.orange,
-            onTap: () => _onStartPreparing(context, ref, orderId),
+            check: (q) => q.claimBlock(orderId),
+            child: _ActionCard(
+              key: const Key('action-start-prep'),
+              title: l10n.startPreparing,
+              desc: l10n.adminOrderAwaitingPreparer,
+              icon: Icons.play_circle_fill,
+              color: Colors.orange,
+              onTap: () => _onStartPreparing(context, ref, orderId),
+            ),
           ),
           gap(),
         ],
@@ -3713,7 +3904,7 @@ class _OrderDetailsView extends ConsumerWidget {
                 context,
                 ref,
                 orderId,
-                currentPreparer: preparerName ?? '',
+                currentPreparer: preparerName,
               ),
               icon: const Icon(Icons.swap_horiz_rounded, size: 20),
               label: const Text('تغيير المحضر'),
@@ -3744,13 +3935,18 @@ class _OrderDetailsView extends ConsumerWidget {
                   onTap: () => _resumeSwitchedOrder(context, ref, order),
                 )
               else
-                _ActionCard(
-                  key: const Key('action-switch-order'),
+                preparerGated(
+                  key: const Key('action-switch-order-locked'),
                   title: 'تبديل الأوردر',
-                  desc: 'فتح طلب آخر والعداد يظل شغال على هذا الأوردر',
-                  icon: Icons.swap_horiz_rounded,
-                  color: const Color(0xFFE65100),
-                  onTap: () => _switchOrder(context, ref, order),
+                  check: (q) => q.pauseBlock(orderId),
+                  child: _ActionCard(
+                    key: const Key('action-switch-order'),
+                    title: 'تبديل الأوردر',
+                    desc: 'فتح طلب آخر والعداد يظل شغال على هذا الأوردر',
+                    icon: Icons.swap_horiz_rounded,
+                    color: const Color(0xFFE65100),
+                    onTap: () => _switchOrder(context, ref, order),
+                  ),
                 ),
             ],
             if (canHoldOrder) ...[
@@ -3765,13 +3961,18 @@ class _OrderDetailsView extends ConsumerWidget {
                   onTap: () => _releaseOrderHold(context, ref, order),
                 )
               else
-                _ActionCard(
-                  key: const Key('action-hold-order'),
+                preparerGated(
+                  key: const Key('action-hold-order-locked'),
                   title: 'تعليق الأوردر',
-                  desc: 'إيقاف العداد مؤقتاً بدون خصم من نسبة الانتظام',
-                  icon: Icons.pause_circle_filled_rounded,
-                  color: const Color(0xFFF9A825),
-                  onTap: () => _putOrderOnHold(context, ref, order),
+                  check: (q) => q.pauseBlock(orderId),
+                  child: _ActionCard(
+                    key: const Key('action-hold-order'),
+                    title: 'تعليق الأوردر',
+                    desc: 'إيقاف العداد مؤقتاً بدون خصم من نسبة الانتظام',
+                    icon: Icons.pause_circle_filled_rounded,
+                    color: const Color(0xFFF9A825),
+                    onTap: () => _putOrderOnHold(context, ref, order),
+                  ),
                 ),
             ],
           ],
@@ -3868,7 +4069,8 @@ class _OrderDetailsView extends ConsumerWidget {
                 final id = order['id'].toString();
                 final previous =
                     (order['status'] ?? 'out_for_delivery').toString();
-                await updateOrderRow(Supabase.instance.client, id, <String, dynamic>{
+                await updateOrderRow(
+                    Supabase.instance.client, id, <String, dynamic>{
                   'status': OrderStatus.delivered.value,
                 });
                 dispatchOrderPush(
@@ -3927,54 +4129,12 @@ class _OrderDetailsView extends ConsumerWidget {
     StaffSession staff,
   ) async {
     final messenger = ScaffoldMessenger.of(context);
+    final live = ref.read(liveOrdersProvider.notifier);
+    final queue = ref.read(preparerQueueServiceProvider);
     try {
-      // Only unfinished prep counts: «إتمام تجهيز الطلب» stamps
-      // prep_completed_at while status stays «preparing» until a driver
-      // is assigned — those must not block the next order.
-      // Switched orders unlock the workspace — only a non-switched active
-      // prep blocks starting another order.
-      final busy = await Supabase.instance.client
-          .from('orders')
-          .select('id')
-          .eq('status', OrderStatus.preparing.value)
-          .eq('preparer_name', staff.name)
-          .isFilter('prep_completed_at', null)
-          .eq('is_switched', false)
-          .limit(1);
-      if ((busy as List).isNotEmpty) {
-        messenger.showSnackBar(const SnackBar(
-          content: Text(
-            'لديك طلب قيد التجهيز حالياً، بدّل الأوردر أولاً أو أتمّ تجهيزه قبل بدء طلب جديد',
-          ),
-          backgroundColor: AppColors.secondary,
-        ));
-        return;
-      }
-
-      final patch = <String, dynamic>{
-        'status': OrderStatus.preparing.value,
-        'preparer_name': staff.name,
-        'prep_started_at': DateTime.now().toUtc().toIso8601String(),
-        if (staff.profileId != null && staff.profileId!.isNotEmpty)
-          'preparer_id': staff.profileId,
-      };
-      Map<String, dynamic>? existing;
-      for (final o in orders) {
-        if ('${o['id']}' == orderId) {
-          existing = o;
-          break;
-        }
-      }
-      final taker = existing?['taker_name']?.toString().trim();
-      if (taker == null || taker.isEmpty) {
-        patch['taker_name'] = staff.name;
-      }
-      // Don't overwrite an earlier start if the row was already preparing.
-      if (existing?['prep_started_at'] != null) {
-        patch.remove('prep_started_at');
-      }
       OrderVoiceSelfActions.mark(orderId);
-      await updateOrderRow(Supabase.instance.client, orderId, patch);
+      await queue.claim(orderId, staff);
+      unawaited(live.refresh());
       dispatchOrderPush(
         Supabase.instance.client,
         orderId: orderId,
@@ -3982,12 +4142,31 @@ class _OrderDetailsView extends ConsumerWidget {
         previousStatus: OrderStatus.pending.value,
       );
       AppSoundService.instance.playAcceptOrder();
+    } on PreparerQueueRejected catch (error) {
+      unawaited(live.refresh());
+      _showQueueRejection(messenger, error);
     } on PostgrestException catch (error) {
       messenger.showSnackBar(SnackBar(
         content: Text(error.message),
         backgroundColor: AppColors.secondary,
       ));
+    } catch (error) {
+      messenger.showSnackBar(SnackBar(
+        content: Text('تعذّر استلام الطلب: $error'),
+        backgroundColor: AppColors.secondary,
+      ));
     }
+  }
+
+  void _showQueueRejection(
+    ScaffoldMessengerState messenger,
+    PreparerQueueRejected error,
+  ) {
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(error.message),
+      backgroundColor: Colors.red.shade700,
+    ));
   }
 
   Future<void> _switchOrder(
@@ -4006,14 +4185,22 @@ class _OrderDetailsView extends ConsumerWidget {
     final overlay = TopCountdownNotification.overlayOf(context);
     final staff = ref.read(staffSessionProvider);
     final client = Supabase.instance.client;
+    final live = ref.read(liveOrdersProvider.notifier);
     try {
       OrderVoiceSelfActions.mark('${order['id']}');
-      await updateOrderRow(client, '${order['id']}', <String, dynamic>{
-        'is_switched': true,
-        'switch_reason': reason.isEmpty ? null : reason,
-        'last_switched_by': staff?.name,
-        'last_switched_at': DateTime.now().toUtc().toIso8601String(),
-      });
+      if (staff != null && staff.isPreparer) {
+        await ref
+            .read(preparerQueueServiceProvider)
+            .switchOrder('${order['id']}', staff, reason);
+      } else {
+        await updateOrderRow(client, '${order['id']}', <String, dynamic>{
+          'is_switched': true,
+          'switch_reason': reason.isEmpty ? null : reason,
+          'last_switched_by': staff?.name,
+          'last_switched_at': DateTime.now().toUtc().toIso8601String(),
+        });
+      }
+      unawaited(live.refresh());
       unawaited(logOrderAction(
         client,
         orderId: '${order['id']}',
@@ -4023,14 +4210,19 @@ class _OrderDetailsView extends ConsumerWidget {
         reason: reason,
       ));
       ref.read(selectedOrderIdProvider.notifier).state = null;
-      unawaited(TopCountdownNotification.show(
-        null,
-        overlay: overlay,
-        tone: TopNotificationTone.info,
-        title: 'تم تبديل الأوردر',
-        message:
-            'العداد يظل شغال عليه، ويمكنك بدء طلب آخر ثم الرجوع لاستكماله',
-      ));
+      PreparerSwitchNotifications.instance.dispatch(
+        banner: () => unawaited(TopCountdownNotification.show(
+          null,
+          overlay: overlay,
+          tone: TopNotificationTone.info,
+          title: 'تم تبديل الأوردر',
+          message:
+              'العداد يظل شغال عليه، ويمكنك بدء طلب آخر ثم الرجوع لاستكماله',
+        )),
+      );
+    } on PreparerQueueRejected catch (error) {
+      unawaited(live.refresh());
+      _showQueueRejection(messenger, error);
     } on PostgrestException catch (error) {
       messenger.showSnackBar(SnackBar(
         content: Text(error.message),
@@ -4092,13 +4284,22 @@ class _OrderDetailsView extends ConsumerWidget {
     );
     if (reason == null) return;
     final messenger = ScaffoldMessenger.of(context);
+    final staff = ref.read(staffSessionProvider);
+    final live = ref.read(liveOrdersProvider.notifier);
     try {
       OrderVoiceSelfActions.mark('${order['id']}');
-      await updateOrderRow(Supabase.instance.client, '${order['id']}', <String, dynamic>{
-        'is_on_hold': true,
-        'hold_reason': reason.isEmpty ? null : reason,
-        'hold_started_at': DateTime.now().toUtc().toIso8601String(),
-      });
+      if (staff != null && staff.isPreparer) {
+        await ref
+            .read(preparerQueueServiceProvider)
+            .hold('${order['id']}', staff, reason);
+      } else {
+        await updateOrderRow(
+            Supabase.instance.client, '${order['id']}', <String, dynamic>{
+          'is_on_hold': true,
+          'hold_reason': reason.isEmpty ? null : reason,
+          'hold_started_at': DateTime.now().toUtc().toIso8601String(),
+        });
+      }
       unawaited(logOrderAction(
         Supabase.instance.client,
         orderId: '${order['id']}',
@@ -4106,10 +4307,16 @@ class _OrderDetailsView extends ConsumerWidget {
         staff: ref.read(staffSessionProvider),
         reason: reason,
       ));
-      messenger.showSnackBar(const SnackBar(
-        content: Text('تم تعليق الأوردر — العداد موقوف ولن يُحتسب على نسبة الانتظام'),
-        backgroundColor: AppColors.success,
-      ));
+      PreparerSwitchNotifications.instance.dispatch(
+        banner: () => messenger.showSnackBar(const SnackBar(
+          content: Text(
+              'تم تعليق الأوردر — العداد موقوف ولن يُحتسب على نسبة الانتظام'),
+          backgroundColor: AppColors.success,
+        )),
+      );
+    } on PreparerQueueRejected catch (error) {
+      unawaited(live.refresh());
+      _showQueueRejection(messenger, error);
     } on PostgrestException catch (error) {
       messenger.showSnackBar(SnackBar(
         content: Text(error.message),
@@ -4125,7 +4332,8 @@ class _OrderDetailsView extends ConsumerWidget {
   ) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await updateOrderRow(Supabase.instance.client, '${order['id']}', <String, dynamic>{
+      await updateOrderRow(
+          Supabase.instance.client, '${order['id']}', <String, dynamic>{
         'total_hold_seconds': orderHoldSeconds(order),
         'is_on_hold': false,
         'hold_started_at': null,
@@ -4364,8 +4572,7 @@ class _OrderDetailsView extends ConsumerWidget {
                 );
               }
               final preparers = [
-                for (final p
-                    in snapshot.data ?? const <Map<String, dynamic>>[])
+                for (final p in snapshot.data ?? const <Map<String, dynamic>>[])
                   if (p['is_active'] != false) p,
               ];
               if (preparers.isEmpty) {
@@ -4395,6 +4602,7 @@ class _OrderDetailsView extends ConsumerWidget {
                               Navigator.pop(ctx);
                               await _reassignPreparer(
                                 context,
+                                queue: ref.read(preparerQueueServiceProvider),
                                 orderId: orderId,
                                 previousPreparerName: currentPreparer,
                                 newPreparerName: '${p['name']}',
@@ -4419,6 +4627,7 @@ class _OrderDetailsView extends ConsumerWidget {
 
   Future<void> _reassignPreparer(
     BuildContext context, {
+    required PreparerQueueService queue,
     required String orderId,
     required String previousPreparerName,
     required String newPreparerName,
@@ -4427,16 +4636,22 @@ class _OrderDetailsView extends ConsumerWidget {
     final messenger = ScaffoldMessenger.of(context);
     final overlay = TopCountdownNotification.overlayOf(context);
     final client = Supabase.instance.client;
-    final previous =
-        previousPreparerName.trim().isEmpty ? null : previousPreparerName.trim();
+    final previous = previousPreparerName.trim().isEmpty
+        ? null
+        : previousPreparerName.trim();
     try {
       OrderVoiceSelfActions.mark(orderId);
-      await updateOrderRow(client, orderId, <String, dynamic>{
+      final patch = <String, dynamic>{
         'preparer_name': newPreparerName,
         'last_preparer_changed_by': staff?.name,
         'last_preparer_changed_at': DateTime.now().toUtc().toIso8601String(),
         'last_preparer_from': previous,
-      });
+      };
+      if (staff != null && staff.isPreparer) {
+        await queue.reassign(orderId, staff, patch);
+      } else {
+        await updateOrderRow(client, orderId, patch);
+      }
       unawaited(logOrderAction(
         client,
         orderId: orderId,
@@ -4455,6 +4670,8 @@ class _OrderDetailsView extends ConsumerWidget {
             ? 'المحضّر الحالي: $newPreparerName'
             : 'من $previous إلى $newPreparerName',
       ));
+    } on PreparerQueueRejected catch (error) {
+      _showQueueRejection(messenger, error);
     } on PostgrestException catch (error) {
       messenger.showSnackBar(SnackBar(
         content: Text(error.message),
@@ -4530,7 +4747,8 @@ class _OrderDetailsView extends ConsumerWidget {
                             if (existing?['prep_started_at'] != null) {
                               patch.remove('prep_started_at');
                             }
-                            await updateOrderRow(Supabase.instance.client, orderId, patch);
+                            await updateOrderRow(
+                                Supabase.instance.client, orderId, patch);
                             dispatchOrderPush(
                               Supabase.instance.client,
                               orderId: orderId,
@@ -4568,37 +4786,62 @@ class _PreparerScoreBadge extends ConsumerWidget {
     if (name.isEmpty) return const SizedBox.shrink();
     final scoreAsync = ref.watch(preparerOverallScoreProvider(name));
     final score = scoreAsync.valueOrNull;
+    // An open preparer order also shows the zoom bar. On a phone the full
+    // «تقييمك» label pushes that bar off the 360px AppBar.
+    final compact = MediaQuery.sizeOf(context).width < 420;
+    final label = score == null
+        ? (compact ? '—' : 'تقييمك: —')
+        : (compact
+            ? '${score.toStringAsFixed(0)}%'
+            : 'تقييمك: ${score.toStringAsFixed(1)}%');
+    final fullLabel =
+        score == null ? 'تقييمك: —' : 'تقييمك: ${score.toStringAsFixed(1)}%';
     if (score == null) {
-      return Container(
-        key: const Key('preparer-score-badge-empty'),
-        margin: const EdgeInsets.symmetric(vertical: 10),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: const Text(
-          'تقييمك: —',
-          style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5),
+      return Tooltip(
+        message: fullLabel,
+        child: Container(
+          key: const Key('preparer-score-badge-empty'),
+          margin: const EdgeInsets.symmetric(vertical: 10),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 6 : 10,
+            vertical: 6,
+          ),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontWeight: FontWeight.w900,
+              fontSize: compact ? 12 : 12.5,
+            ),
+          ),
         ),
       );
     }
     final color = _colorFor(score);
-    return Container(
-      key: const Key('preparer-score-badge'),
-      margin: const EdgeInsets.symmetric(vertical: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.95),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
-      ),
-      child: Text(
-        'تقييمك: ${score.toStringAsFixed(1)}%',
-        style: const TextStyle(
-          fontWeight: FontWeight.w900,
-          fontSize: 12.5,
-          color: Colors.white,
+    return Tooltip(
+      message: fullLabel,
+      child: Container(
+        key: const Key('preparer-score-badge'),
+        margin: const EdgeInsets.symmetric(vertical: 10),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 6 : 10,
+          vertical: 6,
+        ),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.95),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontWeight: FontWeight.w900,
+            fontSize: compact ? 12 : 12.5,
+            color: Colors.white,
+          ),
         ),
       ),
     );
@@ -4674,9 +4917,10 @@ class _StatusBanner extends StatelessWidget {
 
 /// Placeholder while a preparer has not yet accepted a «جديد» order.
 class _PreparerItemsLockedCard extends StatelessWidget {
-  const _PreparerItemsLockedCard({required this.onStartPrep});
+  const _PreparerItemsLockedCard({required this.onStartPrep, this.block});
 
   final VoidCallback onStartPrep;
+  final PreparerBlock? block;
 
   @override
   Widget build(BuildContext context) {
@@ -4716,20 +4960,32 @@ class _PreparerItemsLockedCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 20),
-          FilledButton.icon(
-            key: const Key('preparer-locked-start-prep'),
-            onPressed: onStartPrep,
-            icon: const Icon(Icons.play_circle_fill_rounded),
-            label: const Text(
-              'بدء التجهيز',
-              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+          if (block case final blocked?) ...[
+            if (blocked.reason == PreparerBlockReason.overdue) ...[
+              PreparerBlockBanner(block: blocked),
+              const SizedBox(height: 8),
+            ],
+            PreparerLockedButton(
+              key: const Key('preparer-locked-start-prep-blocked'),
+              title: 'بدء التجهيز',
+              block: blocked,
             ),
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.orange.shade700,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+          ] else
+            FilledButton.icon(
+              key: const Key('preparer-locked-start-prep'),
+              onPressed: onStartPrep,
+              icon: const Icon(Icons.play_circle_fill_rounded),
+              label: const Text(
+                'بدء التجهيز',
+                style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+              ),
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.orange.shade700,
+                foregroundColor: Colors.white,
+                padding:
+                    const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -4812,7 +5068,8 @@ class _AdminForceFinishPrepButton extends ConsumerWidget {
         final done = DateTime.now().toUtc();
         final holdSecs = orderHoldSeconds(order, done);
         final net = orderNetPrepDuration(order, completedAt: done);
-        await updateOrderRow(Supabase.instance.client, '${order['id']}', <String, dynamic>{
+        await updateOrderRow(
+            Supabase.instance.client, '${order['id']}', <String, dynamic>{
           'prep_completed_at': done.toIso8601String(),
           'status': OrderStatus.readyForDelivery.value,
           'is_switched': false,
@@ -4958,8 +5215,7 @@ class _AdminDriverAssignerState extends ConsumerState<_AdminDriverAssigner> {
       final previous = (widget.order['status'] ?? 'preparing').toString();
       await updateOrderRow(Supabase.instance.client, orderId, <String, dynamic>{
         'driver_name': selectedDriver,
-        if (widget.startDelivery)
-          'status': OrderStatus.readyForDelivery.value,
+        if (widget.startDelivery) 'status': OrderStatus.readyForDelivery.value,
       });
       if (widget.startDelivery) {
         dispatchOrderPush(
@@ -5044,14 +5300,15 @@ class _AdminDriverAssignerState extends ConsumerState<_AdminDriverAssigner> {
             child: FilledButton.icon(
               key: const Key('action-start-delivery'),
               style: FilledButton.styleFrom(backgroundColor: Colors.blue),
-              onPressed: widget.enabled && value != null && !_saving
-                  ? _submit
-                  : null,
+              onPressed:
+                  widget.enabled && value != null && !_saving ? _submit : null,
               icon: Icon(widget.startDelivery
                   ? Icons.delivery_dining_rounded
                   : Icons.person_add_alt_1_rounded),
               label: Text(
-                widget.startDelivery ? 'بدء التوصيل' : l10n.adminAssignToSelectedDriver,
+                widget.startDelivery
+                    ? 'بدء التوصيل'
+                    : l10n.adminAssignToSelectedDriver,
                 style: const TextStyle(fontWeight: FontWeight.w900),
               ),
             ),
@@ -5078,11 +5335,7 @@ class _CheckableProductsList extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final checkedItemIds = ref.watch(orderPrepChecklistProvider);
-    final items = [...this.items]..sort((a, b) {
-      final byTime = (a.createdAt ?? '').compareTo(b.createdAt ?? '');
-      if (byTime != 0) return byTime;
-      return a.id.compareTo(b.id);
-    });
+    final items = this.items;
     final palette = context.palette;
     final pendingAlts =
         ref.watch(pendingOrderAlternativesProvider(orderId)).valueOrNull ??
@@ -5158,85 +5411,88 @@ class _CheckableProductsList extends ConsumerWidget {
       });
     }
 
-    return Column(
-      children: [
+    return OrderItemCategoryList(
+      items: items,
+      checkedIds: {
+        ...checkedItemIds,
         for (final item in items)
-          _PrepItemCard(
+          if (item.isPrepared) item.id,
+      },
+      itemBuilder: (item) => _PrepItemCard(
+        item: item,
+        isNew: seen != null && !seen.contains(item.id),
+        isChecked: checkedItemIds.contains(item.id) || item.isPrepared,
+        hasPendingAlternatives: pendingItemIds.contains(item.id),
+        insistOnOriginal: () {
+          final at = ref.watch(originalItemRequiredProvider)[item.id];
+          return at != null &&
+              DateTime.now().difference(at) < const Duration(minutes: 10);
+        }(),
+        onToggle: (checked) async {
+          // Optimistic local update, then persist for live Admin viewers.
+          if (checked) {
+            ref
+                .read(orderPrepChecklistProvider.notifier)
+                .update((state) => {...state, item.id});
+          } else {
+            ref
+                .read(orderPrepChecklistProvider.notifier)
+                .update((state) => {...state}..remove(item.id));
+          }
+          unawaited(OrderPrepChecklistStore.save(
+            orderId,
+            ref.read(orderPrepChecklistProvider),
+          ));
+          try {
+            await ref
+                .read(adminOrdersRepositoryProvider)
+                .setItemPrepared(item.id, checked);
+          } catch (error) {
+            if (!context.mounted) return;
+            // Revert optimistic flip on failure.
+            if (checked) {
+              ref
+                  .read(orderPrepChecklistProvider.notifier)
+                  .update((state) => {...state}..remove(item.id));
+            } else {
+              ref
+                  .read(orderPrepChecklistProvider.notifier)
+                  .update((state) => {...state, item.id});
+            }
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text('$error'),
+              backgroundColor: AppColors.secondary,
+            ));
+          }
+        },
+        onSendAlternatives: () async {
+          final sent = await showSendAlternativesSheet(
+            context,
+            orderId: orderId,
             item: item,
-            isNew: seen != null && !seen.contains(item.id),
-            isChecked: checkedItemIds.contains(item.id) || item.isPrepared,
-            hasPendingAlternatives: pendingItemIds.contains(item.id),
-            insistOnOriginal: () {
-              final at = ref.watch(originalItemRequiredProvider)[item.id];
-              return at != null &&
-                  DateTime.now().difference(at) < const Duration(minutes: 10);
-            }(),
-            onToggle: (checked) async {
-              // Optimistic local update, then persist for live Admin viewers.
-              if (checked) {
-                ref
-                    .read(orderPrepChecklistProvider.notifier)
-                    .update((state) => {...state, item.id});
-              } else {
-                ref
-                    .read(orderPrepChecklistProvider.notifier)
-                    .update((state) => {...state}..remove(item.id));
-              }
-              unawaited(OrderPrepChecklistStore.save(
-                orderId,
-                ref.read(orderPrepChecklistProvider),
-              ));
-              try {
-                await ref
-                    .read(adminOrdersRepositoryProvider)
-                    .setItemPrepared(item.id, checked);
-              } catch (error) {
-                if (!context.mounted) return;
-                // Revert optimistic flip on failure.
-                if (checked) {
-                  ref
-                      .read(orderPrepChecklistProvider.notifier)
-                      .update((state) => {...state}..remove(item.id));
-                } else {
-                  ref
-                      .read(orderPrepChecklistProvider.notifier)
-                      .update((state) => {...state, item.id});
-                }
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                  content: Text('$error'),
-                  backgroundColor: AppColors.secondary,
-                ));
-              }
-            },
-            onSendAlternatives: () async {
-              final sent = await showSendAlternativesSheet(
-                context,
-                orderId: orderId,
-                item: item,
-                notifyCustomer: notifyCustomer,
-                customerUserId: customerUserId,
-              );
-              if (!sent) return;
-              ref.invalidate(orderAlternativesProvider(orderId));
-              ref.invalidate(pendingOrderAlternativesProvider(orderId));
-              ref.invalidate(pendingAlternativeOrderIdsProvider);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                  content: Text(
-                    notifyCustomer
-                        ? 'تم إرسال البدائل للعميل'
-                        : 'تم إرسال البدائل للمتلقي',
-                  ),
-                  backgroundColor: AppColors.success,
-                ));
-              }
-            },
-            canSendAlternatives: _canSendSubstitutes(
-              ref.watch(staffSessionProvider),
-            ),
-            palette: palette,
-          ),
-      ],
+            notifyCustomer: notifyCustomer,
+            customerUserId: customerUserId,
+          );
+          if (!sent) return;
+          ref.invalidate(orderAlternativesProvider(orderId));
+          ref.invalidate(pendingOrderAlternativesProvider(orderId));
+          ref.invalidate(pendingAlternativeOrderIdsProvider);
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(
+                notifyCustomer
+                    ? 'تم إرسال البدائل للعميل'
+                    : 'تم إرسال البدائل للمتلقي',
+              ),
+              backgroundColor: AppColors.success,
+            ));
+          }
+        },
+        canSendAlternatives: _canSendSubstitutes(
+          ref.watch(staffSessionProvider),
+        ),
+        palette: palette,
+      ),
     );
   }
 }
@@ -5511,6 +5767,7 @@ class _PrepItemCard extends StatelessWidget {
             Transform.scale(
               scale: 1.25,
               child: Checkbox(
+                key: Key('prep-item-check-${item.id}'),
                 value: isChecked,
                 activeColor: AppColors.success,
                 visualDensity: VisualDensity.compact,
@@ -5627,6 +5884,7 @@ class _PrepItemCard extends StatelessWidget {
             Transform.scale(
               scale: 1.3,
               child: Checkbox(
+                key: Key('prep-item-check-${item.id}'),
                 value: isChecked,
                 activeColor: AppColors.success,
                 shape: RoundedRectangleBorder(
@@ -5739,33 +5997,34 @@ class _ActionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final effective = color;
     return InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-              color: effective.withValues(alpha: 0.1),
-              border: Border.all(color: effective.withValues(alpha: 0.3)),
-              borderRadius: BorderRadius.circular(16)),
-          child: Row(children: [
-            Icon(icon, color: effective, size: 40),
-            const SizedBox(width: 16),
-            Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Text(title,
-                      style: TextStyle(
-                          fontWeight: FontWeight.w900,
-                          fontSize: 18,
-                          color: effective)),
-                  Text(desc, style: TextStyle(color: context.palette.muted))
-                ]))
-          ]),
-        ),
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+            color: effective.withValues(alpha: 0.1),
+            border: Border.all(color: effective.withValues(alpha: 0.3)),
+            borderRadius: BorderRadius.circular(16)),
+        child: Row(children: [
+          Icon(icon, color: effective, size: 40),
+          const SizedBox(width: 16),
+          Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                Text(title,
+                    style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 18,
+                        color: effective)),
+                Text(desc, style: TextStyle(color: context.palette.muted))
+              ]))
+        ]),
+      ),
     );
   }
 }
+
 /// 2-column grid of equal square-ish [_ActionTile]s.
 class _ActionTileGrid extends StatelessWidget {
   const _ActionTileGrid({required this.children});
@@ -5880,7 +6139,8 @@ class _ActionTile extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
-                          fontWeight: active ? FontWeight.w900 : FontWeight.w600,
+                          fontWeight:
+                              active ? FontWeight.w900 : FontWeight.w600,
                           color: active ? color : palette.muted,
                         ),
                       ),
@@ -6134,8 +6394,7 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
       _toast('جاري تحميل صفحات برامج الترويج…');
       final sources = <MagazineProgramSource>[];
       try {
-        final options =
-            await ref.read(adminPromoProgramsFilterProvider.future);
+        final options = await ref.read(adminPromoProgramsFilterProvider.future);
         final service = PromoProgramService();
         for (final option in options) {
           if (!programIds.contains(option.id)) continue;
@@ -6273,9 +6532,7 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
                 FilledButton(
                   onPressed: () => Navigator.pop(ctx, draft),
                   child: Text(
-                    draft.isEmpty
-                        ? 'تطبيق'
-                        : 'تطبيق (${draft.length})',
+                    draft.isEmpty ? 'تطبيق' : 'تطبيق (${draft.length})',
                   ),
                 ),
               ],
@@ -7417,4 +7674,3 @@ class _ProductsGridViewState extends ConsumerState<_ProductsGridView> {
     );
   }
 }
-

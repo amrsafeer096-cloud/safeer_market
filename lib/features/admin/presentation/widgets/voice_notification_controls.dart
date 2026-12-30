@@ -8,12 +8,14 @@ import '../../../../core/backend/hub_backend.dart';
 import '../../../../core/theme/app_palette.dart';
 import '../../../../core/widgets/top_countdown_notification.dart';
 import '../../../../services/order_voice_announcement_formatter.dart';
+import '../../../../services/preparer_switch_notifications.dart';
 import '../../../../services/voice_notification_service.dart';
 import '../../data/order_action_log_service.dart';
 import '../providers/admin_providers.dart';
 import '../providers/order_alternatives_providers.dart';
 import '../providers/staff_session_providers.dart';
 import '../screens/unified_dashboard_screen.dart';
+import 'preparer_queue_widgets.dart';
 
 /// Orders this device just changed, so the actor does not hear their own echo.
 class OrderVoiceSelfActions {
@@ -384,6 +386,7 @@ class _VoiceSettingsDialogState extends State<_VoiceSettingsDialog> {
                           onChanged: (v) =>
                               unawaited(_service.setAnnouncePrepStart(v)),
                         ),
+                        const PreparerSwitchNotificationToggle(),
                         Row(
                           children: [
                             FilledButton.icon(
@@ -514,6 +517,7 @@ class _OrderVoiceListenerState extends ConsumerState<OrderVoiceListener> {
   void initState() {
     super.initState();
     unawaited(VoiceNotificationService.instance.load());
+    unawaited(PreparerSwitchNotifications.instance.load());
     _subscribeAlternatives();
   }
 
@@ -712,7 +716,14 @@ class _OrderVoiceListenerState extends ConsumerState<OrderVoiceListener> {
           VoiceNotificationService.instance.includeOrderNumberInVoice,
     );
     if (phrase == null) return;
-    VoiceNotificationService.instance.announce(phrase.text, eventKey: phrase.key);
+    void announce() => VoiceNotificationService.instance
+        .announce(phrase.text, eventKey: phrase.key);
+    if (event.kind == OrderVoiceKind.waitingWarehouse ||
+        event.kind == OrderVoiceKind.warehouseProvided) {
+      PreparerSwitchNotifications.instance.dispatch(voice: announce);
+      return;
+    }
+    announce();
   }
 
   @override

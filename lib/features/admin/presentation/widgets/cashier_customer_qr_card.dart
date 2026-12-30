@@ -14,6 +14,7 @@ class CashierCustomerQrCard extends StatefulWidget {
     this.customerCode,
     this.paymentMethod,
     this.loadReceipt,
+    this.onPayloadChanged,
   });
 
   final String orderId;
@@ -26,11 +27,14 @@ class CashierCustomerQrCard extends StatefulWidget {
   /// Defaults to [fetchPrepReceipt], the same loader «طباعة الإيصال» uses.
   final Future<PrepReceipt> Function(String orderId)? loadReceipt;
 
+  /// Fires after each load so a collapsed header can show Quick-QR.
+  final VoidCallback? onPayloadChanged;
+
   @override
-  State<CashierCustomerQrCard> createState() => _CashierCustomerQrCardState();
+  State<CashierCustomerQrCard> createState() => CashierCustomerQrCardState();
 }
 
-class _CashierCustomerQrCardState extends State<CashierCustomerQrCard> {
+class CashierCustomerQrCardState extends State<CashierCustomerQrCard> {
   PrepReceipt? _receipt;
   var _loading = true;
 
@@ -62,16 +66,24 @@ class _CashierCustomerQrCardState extends State<CashierCustomerQrCard> {
         _receipt = receipt;
         _loading = false;
       });
+      widget.onPayloadChanged?.call();
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _receipt = null;
         _loading = false;
       });
+      widget.onPayloadChanged?.call();
     }
   }
 
   String get _payload => _receipt?.cashierQrPayload.trim() ?? '';
+
+  /// True when a cashier QR can be enlarged, including while the card is hidden.
+  bool get hasPayload => !_loading && _payload.isNotEmpty;
+
+  /// Opens the enlarged cashier QR + payment dialog.
+  void enlarge() => _enlarge();
 
   String? get _code {
     final fromReceipt = _receipt?.fujitsuCustomerNo?.trim();
@@ -146,7 +158,8 @@ class _CashierCustomerQrCardState extends State<CashierCustomerQrCard> {
                 Text(
                   _code!,
                   textDirection: TextDirection.ltr,
-                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w900, fontSize: 18),
                 ),
               ],
               TextButton(
@@ -175,7 +188,8 @@ class _CashierCustomerQrCardState extends State<CashierCustomerQrCard> {
         padding: EdgeInsets.only(bottom: 8),
         child: Text(
           'لا يوجد كود عميل لهذا الطلب',
-          style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF64748B)),
+          style:
+              TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF64748B)),
         ),
       );
     }
@@ -274,21 +288,36 @@ class CashierPaymentBadge extends StatelessWidget {
 
   static (String, Color, IconData) styleOf(String method) =>
       switch (method.trim().toLowerCase()) {
-        'cash' || 'cash_on_delivery' =>
-          ('كاش عند الاستلام', const Color(0xFF166534), Icons.payments_rounded),
-        'visa_on_delivery' =>
-          ('فيزا عند الاستلام', const Color(0xFF1D4ED8), Icons.credit_card_rounded),
-        'card' || 'visa' || 'online' =>
-          ('دفع أونلاين (فيزا)', const Color(0xFF0F766E), Icons.language_rounded),
-        'instapay' =>
-          ('إنستا باي', const Color(0xFF6B21A8), Icons.bolt_rounded),
+        'cash' || 'cash_on_delivery' => (
+            'كاش عند الاستلام',
+            const Color(0xFF166534),
+            Icons.payments_rounded
+          ),
+        'visa_on_delivery' => (
+            'فيزا عند الاستلام',
+            const Color(0xFF1D4ED8),
+            Icons.credit_card_rounded
+          ),
+        'card' || 'visa' || 'online' => (
+            'دفع أونلاين (فيزا)',
+            const Color(0xFF0F766E),
+            Icons.language_rounded
+          ),
+        'instapay' => (
+            'إنستا باي',
+            const Color(0xFF6B21A8),
+            Icons.bolt_rounded
+          ),
         'wallet' || 'fawry' => (
             'فوري / محفظة',
             const Color(0xFFB45309),
             Icons.account_balance_wallet_rounded
           ),
-        'paid_in_store' =>
-          ('مدفوع في المحل', const Color(0xFF334155), Icons.storefront_rounded),
+        'paid_in_store' => (
+            'مدفوع في المحل',
+            const Color(0xFF334155),
+            Icons.storefront_rounded
+          ),
         final other => (other, const Color(0xFF334155), Icons.payment_rounded),
       };
 

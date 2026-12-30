@@ -20,11 +20,11 @@ import 'package:safeer_market/l10n/app_localizations.dart';
 // ------------------------------------------------------------------ fakes
 
 class _FakeReports implements ReportDataSource {
-  _FakeReports(this.orderRows, {this.ratingRows = const []});
+  _FakeReports(this.orderRows);
 
   final List<Map<String, dynamic>> orderRows;
   final List<Map<String, dynamic>> itemRows = const [];
-  final List<OrderRating> ratingRows;
+  final List<OrderRating> ratingRows = const [];
   final requested = <ReportFilters>[];
 
   @override

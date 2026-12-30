@@ -333,7 +333,9 @@ class _PreparerZoomableState extends ConsumerState<PreparerZoomable>
             child: widget.builder(
               context,
               _extraBottom,
-              _pinchLock ? const NeverScrollableScrollPhysics() : _scrollPhysics,
+              _pinchLock
+                  ? const NeverScrollableScrollPhysics()
+                  : _scrollPhysics,
             ),
           ),
         );
@@ -359,7 +361,9 @@ class PreparerZoomBar extends ConsumerWidget {
           textDirection: TextDirection.ltr,
           child: Container(
             key: const Key('preparer-zoom-bar'),
-            margin: const EdgeInsets.symmetric(horizontal: 4),
+            margin: EdgeInsets.symmetric(
+              horizontal: MediaQuery.sizeOf(context).width < 420 ? 1 : 4,
+            ),
             decoration: BoxDecoration(
               color: Colors.white.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(99),
@@ -433,7 +437,14 @@ class _ZoomButton extends StatelessWidget {
       onPressed: onPressed,
       visualDensity: VisualDensity.compact,
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        minimumSize: const Size(34, 34),
+        fixedSize: const Size(34, 34),
+        padding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+      ),
+      constraints: const BoxConstraints.tightFor(width: 34, height: 34),
       iconSize: 20,
       color: Colors.white,
       disabledColor: Colors.white38,

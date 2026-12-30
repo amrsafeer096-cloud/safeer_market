@@ -762,7 +762,7 @@ def api_patch_order(
 ) -> dict[str, Any]:
     h = hub()
     patch = body.get("patch") if isinstance(body.get("patch"), dict) else body
-    data = h.orders.patch_order(order_id, dict(patch))
+    data = h.orders.patch_order(order_id, dict(patch), staff=_staff)
     h.trigger_sync()
     return data
 

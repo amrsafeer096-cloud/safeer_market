@@ -184,10 +184,33 @@ class OrdersService:
             "WHERE i.order_id = ? ORDER BY i.created_at, i.id",
             (order_id,),
         )
-        out = []
+        parsed: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        missing_barcodes: list[str] = []
         for r in rows:
             item = json.loads(r["data_json"])
             product = json.loads(r["product_json"]) if r["product_json"] else {}
+            parsed.append((item, product))
+            if not product:
+                barcode = _blank(item.get("barcode"))
+                if barcode:
+                    missing_barcodes.append(barcode)
+        by_barcode: dict[str, dict[str, Any]] = {}
+        if missing_barcodes:
+            placeholders = ",".join("?" for _ in missing_barcodes)
+            for prow in self.db.query(
+                "SELECT barcode, data_json FROM products "
+                f"WHERE barcode IN ({placeholders})",
+                tuple(missing_barcodes),
+            ):
+                code = _blank(prow["barcode"])
+                if code and prow["data_json"]:
+                    by_barcode[code] = json.loads(prow["data_json"])
+        out = []
+        for item, product in parsed:
+            if not product:
+                barcode = _blank(item.get("barcode"))
+                if barcode:
+                    product = by_barcode.get(barcode) or {}
             item["products"] = {
                 k: product.get(k)
                 for k in (
@@ -202,6 +225,7 @@ class OrdersService:
                     "is_weight_based",
                     "stock_quantity",
                     "category",
+                    "subcategory",
                     "last_cost",
                 )
             }
@@ -515,7 +539,53 @@ class OrdersService:
         )
         return data
 
-    def patch_order(self, order_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    def _check_preparer_queue(
+        self, c: Any, order_id: str, patch: dict[str, Any], staff: dict[str, Any]
+    ) -> None:
+        from .auth import normalize_role
+        from .preparer_queue import QueueBlock, check_preparer_patch, preparer_action
+
+        if normalize_role(staff.get("role")) != "preparer":
+            return
+        row = c.execute(
+            "SELECT data_json, item_count, daily_order_number FROM orders WHERE id = ?",
+            (order_id,),
+        ).fetchone()
+        if row is None:
+            return
+
+        def shape(r: Any) -> dict[str, Any]:
+            data = json.loads(r[0])
+            data["order_items"] = [{"count": int(r[1] or 0)}]
+            if not data.get("daily_order_number") and r[2]:
+                data["daily_order_number"] = r[2]
+            return data
+
+        target = shape(row)
+        if preparer_action(target, patch) is None:
+            return
+        rows = c.execute(
+            "SELECT data_json, item_count, daily_order_number FROM orders "
+            "WHERE created_at >= ? AND origin != 'superseded'",
+            (business_day_start().isoformat(),),
+        ).fetchall()
+        orders = [shape(r) for r in rows]
+        self._fill_daily_numbers(orders)
+        for o in orders:
+            if str(o.get("id")) == order_id:
+                target = o
+                break
+        try:
+            check_preparer_patch(orders, target, patch, str(staff.get("name") or ""))
+        except QueueBlock as block:
+            raise OrderError(409, block.code, block.message) from block
+
+    def patch_order(
+        self,
+        order_id: str,
+        patch: dict[str, Any],
+        staff: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
         bad = sorted(set(patch) - PATCHABLE_COLUMNS)
         if bad:
             raise OrderError(
@@ -530,6 +600,8 @@ class OrdersService:
         if closed_key:
             local.setdefault(closed_key, utc_now_iso())
         with self.db.tx() as c:
+            if staff is not None:
+                self._check_preparer_queue(c, order_id, patch, staff)
             data = self._apply_local_patch(c, order_id, local)
             self.db.enqueue(
                 c,

@@ -79,6 +79,8 @@ class AdminOrderItem {
     this.stockQuantity,
     this.isPrepared = false,
     this.createdAt,
+    this.category,
+    this.subcategory,
   });
 
   /// `order_items.id`.
@@ -120,6 +122,39 @@ class AdminOrderItem {
 
   /// `order_items.created_at`, used to keep a stable checklist order.
   final String? createdAt;
+
+  /// Live `products.category` (الأقسام) at fetch time.
+  final String? category;
+
+  /// Live `products.subcategory` when the catalog stores one.
+  final String? subcategory;
+
+  AdminOrderItem copyWith({
+    num? stockQuantity,
+    String? category,
+    String? subcategory,
+  }) =>
+      AdminOrderItem(
+        id: id,
+        productName: productName,
+        quantity: quantity,
+        price: price,
+        productId: productId,
+        barcode: barcode,
+        itemCode: itemCode,
+        imageUrl: imageUrl,
+        unit: unit,
+        pieces: pieces,
+        listPrice: listPrice,
+        weightInGrams: weightInGrams,
+        notes: notes,
+        isWeightBased: isWeightBased,
+        stockQuantity: stockQuantity ?? this.stockQuantity,
+        isPrepared: isPrepared,
+        createdAt: createdAt,
+        category: category ?? this.category,
+        subcategory: subcategory ?? this.subcategory,
+      );
 
   String? get trimmedNotes {
     final t = notes?.trim();

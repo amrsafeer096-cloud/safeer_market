@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../../l10n/app_localizations.dart';
-import '../../domain/repositories/loyalty_repository.dart';
 import '../providers/rewards_providers.dart';
 
 /// Dark-blue «رصيدك الحالي» card with points-only progress to redeem.
